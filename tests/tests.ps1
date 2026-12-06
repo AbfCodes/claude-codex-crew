@@ -1,0 +1,104 @@
+# End-to-end tests for the crew scripts. Run through tests/run.sh, which sets up an isolated home folder.
+param([string]$Pkg)
+$ErrorActionPreference = 'Continue'
+$pass = 0; $fail = 0
+function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
+  if ($Ok) { $script:pass++; Write-Output "PASS  $Name" } else { $script:fail++; Write-Output "FAIL  $Name  $Detail" }
+}
+$claudeDir = $env:CLAUDE_CONFIG_DIR
+$crew = Join-Path $claudeDir 'codex-crew'
+$task = Join-Path $crew 'codex-task.ps1'
+
+# Fake Codex session log with plan limits (10% of the 5-hour window used).
+$day = Join-Path $env:CODEX_HOME 'sessions' (Get-Date).ToString('yyyy') (Get-Date).ToString('MM') (Get-Date).ToString('dd')
+New-Item -ItemType Directory -Force $day | Out-Null
+$reset = [DateTimeOffset]::Now.AddHours(1).ToUnixTimeSeconds(); $wreset = [DateTimeOffset]::Now.AddDays(3).ToUnixTimeSeconds()
+'{"timestamp":"' + (Get-Date).ToUniversalTime().ToString('o') + '","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":10.0,"window_minutes":300,"resets_at":' + $reset + '},"secondary":{"used_percent":4.0,"window_minutes":10080,"resets_at":' + $wreset + '},"rate_limit_reached_type":null}}}' |
+  Set-Content (Join-Path $day 'rollout-test.jsonl')
+
+Write-Output '=== install ==='
+$out = pwsh -NoProfile -File (Join-Path $Pkg 'install.ps1') -SetCodexModel 2>&1 | Out-String
+Check 'installer finishes' ($out -match 'Done') $out
+Check 'scripts copied' (Test-Path (Join-Path $crew 'crew-lib.ps1'))
+$md = Get-Content (Join-Path $claudeDir 'CLAUDE.md') -Raw
+Check 'rules added once' (([regex]::Matches($md, 'codex-crew:start')).Count -eq 1)
+Check 'rules use forward-slash paths' ($md -match [regex]::Escape("$crew/codex-task.ps1") -and $md -notmatch '\\codex-task') ''
+$st = (Get-Content (Join-Path $claudeDir 'settings.json') -Raw | ConvertFrom-Json).statusLine.command
+Check 'status line set' ($st -match 'crew-statusline.ps1') $st
+Check 'codex model set' ((Get-Content (Join-Path $env:CODEX_HOME 'config.toml') -Raw) -match 'model = ')
+$out2 = pwsh -NoProfile -File (Join-Path $Pkg 'install.ps1') 2>&1 | Out-String
+$md2 = Get-Content (Join-Path $claudeDir 'CLAUDE.md') -Raw
+Check 'reinstall keeps one rules block' (([regex]::Matches($md2, 'codex-crew:start')).Count -eq 1)
+
+Write-Output '=== usage ==='
+$u = pwsh -NoProfile -File (Join-Path $crew 'crew-usage.ps1') 2>&1 | Out-String
+Check 'reads Codex usage from session log' ($u -match 'Codex\s+5 h 10%') $u
+Check 'mode normal' ($u -match 'Mode:\s+normal') $u
+
+Write-Output '=== read job ==='
+$work = Join-Path $env:HOME 'work'; New-Item -ItemType Directory -Force $work | Out-Null
+'Summarise the folder.' | Set-Content (Join-Path $env:HOME 'brief.md')
+$r = pwsh -NoProfile -File $task -Name 'read test' -Repo $work -Mode read -Tier bulk -BriefFile (Join-Path $env:HOME 'brief.md') -Session t 2>&1 | Out-String
+Check 'read job done' ($r -match 'DONE' -and $LASTEXITCODE -eq 0) $r
+Check 'tokens parsed' ($r -match 'tokens: 1234') $r
+
+Write-Output '=== write job in a git worktree ==='
+$repo = Join-Path $env:HOME 'repo'; New-Item -ItemType Directory -Force $repo | Out-Null
+'print(1)' | Set-Content (Join-Path $repo 'a.py'); git -C $repo init -q -b main; git -C $repo add -A; git -C $repo commit -q -m init
+$w = pwsh -NoProfile -File $task -Name 'write test' -Repo $repo -Mode write -Tier standard -BriefFile (Join-Path $env:HOME 'brief.md') -Session t 2>&1 | Out-String
+Check 'write job done' ($w -match 'DONE') $w
+Check 'worktree created' ((git -C $repo worktree list | Measure-Object).Count -ge 2)
+
+Write-Output '=== two jobs at once (locking) ==='
+$env:STUB_SLEEP = '4'
+$p1 = Start-Process pwsh -ArgumentList @('-NoProfile', '-File', $task, '-Name', 'para1', '-Repo', $work, '-Mode', 'read', '-Tier', 'bulk', '-BriefFile', (Join-Path $env:HOME 'brief.md')) -PassThru -RedirectStandardOutput (Join-Path $env:HOME 'p1.txt')
+$p2 = Start-Process pwsh -ArgumentList @('-NoProfile', '-File', $task, '-Name', 'para2', '-Repo', $work, '-Mode', 'read', '-Tier', 'bulk', '-BriefFile', (Join-Path $env:HOME 'brief.md')) -PassThru -RedirectStandardOutput (Join-Path $env:HOME 'p2.txt')
+$p1.WaitForExit(60000) | Out-Null; $p2.WaitForExit(60000) | Out-Null
+Check 'parallel jobs both done' (((Get-Content (Join-Path $env:HOME 'p1.txt') -Raw) -match 'DONE') -and ((Get-Content (Join-Path $env:HOME 'p2.txt') -Raw) -match 'DONE'))
+$env:STUB_SLEEP = '2'
+
+Write-Output '=== limit hit mid-run is requeued ==='
+Set-Content (Join-Path $env:HOME 'stub-limit') 'on'
+$l = pwsh -NoProfile -File $task -Name 'limit test' -Repo $work -Mode read -Tier bulk -BriefFile (Join-Path $env:HOME 'brief.md') -Session t 2>&1 | Out-String
+$code = $LASTEXITCODE
+Remove-Item (Join-Path $env:HOME 'stub-limit')
+Check 'limit hit -> requeued (exit 6)' ($code -eq 6) "exit $code $l"
+Check 'limit marker written' (Test-Path (Join-Path $crew 'codex-limited.json'))
+
+Write-Output '=== queue + dispatcher resume after reset ==='
+# Shorten the marker so the "reset" happens in 15 seconds.
+. (Join-Path $crew 'crew-lib.ps1'); Set-CodexLimited (Get-Date).AddSeconds(15) 'test'
+$q = pwsh -NoProfile -File $task -Name 'queued test' -Repo $work -Mode read -Tier bulk -BriefFile (Join-Path $env:HOME 'brief.md') -Session t -Queue 2>&1 | Out-String
+Check 'queued (exit 6)' ($LASTEXITCODE -eq 6) $q
+Start-Sleep -Seconds 3
+Check 'dispatcher running after caller exited' ((Test-CrewDispatcherRunning) -eq $true)
+$deadline = (Get-Date).AddSeconds(150); $doneBoth = $false
+while ((Get-Date) -lt $deadline) {
+  $j = @(Read-CrewJobs | Where-Object { $_.name -in 'queued test', 'limit test' })
+  if ($j.Count -eq 2 -and @($j | Where-Object { $_.status -eq 'done' }).Count -eq 2) { $doneBoth = $true; break }
+  Start-Sleep -Seconds 5
+}
+Check 'queued and requeued jobs ran after reset' $doneBoth (Get-Content (Join-Path $crew 'dispatcher.log') -Raw)
+
+Write-Output '=== timeout kills the process tree ==='
+$env:STUB_SLEEP = '300'
+$t = pwsh -NoProfile -File $task -Name 'timeout test' -Repo $work -Mode read -Tier bulk -TimeoutMin 1 -BriefFile (Join-Path $env:HOME 'brief.md') -Session t 2>&1 | Out-String
+Check 'timed out (exit 2)' ($LASTEXITCODE -eq 2) $t
+Start-Sleep -Seconds 2
+$left = @(Get-Process | Where-Object { $_.ProcessName -eq 'sleep' -and $_.CommandLine -match '300' })
+Check 'no stray codex process left' ($left.Count -eq 0) "$($left.Count) left"
+$env:STUB_SLEEP = '2'
+
+Write-Output '=== board and status line ==='
+$b = pwsh -NoProfile -File (Join-Path $crew 'codex-jobs.ps1') 2>&1 | Out-String
+Check 'board renders' ($b -match 'Codex crew' -and $b -match 'read test') $b
+$e5 = [DateTimeOffset]::Now.AddHours(2).ToUnixTimeSeconds()
+$s = '{"rate_limits":{"five_hour":{"used_percentage":64,"resets_at":' + $e5 + '},"seven_day":{"used_percentage":30,"resets_at":' + $e5 + '}}}' | pwsh -NoProfile -File (Join-Path $crew 'crew-statusline.ps1') 2>&1 | Out-String
+Check 'status line saves Claude usage and shows mode' ($s -match 'Claude 5h 64%' -and $s -match 'claude-saver') $s
+
+Write-Output '=== uninstall ==='
+$un = pwsh -NoProfile -File (Join-Path $Pkg 'uninstall.ps1') -RemoveFiles 2>&1 | Out-String
+Check 'uninstall removes rules and files' (((Get-Content (Join-Path $claudeDir 'CLAUDE.md') -Raw) -notmatch 'codex-crew:start') -and -not (Test-Path $crew)) $un
+
+Write-Output "RESULT: $pass passed, $fail failed"
+exit ([int]( -gt 0))

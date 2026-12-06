@@ -1,0 +1,23 @@
+#!/bin/sh
+# Stand-in for the Codex CLI, for testing the crew scripts on Linux without using Codex.
+case "$1" in
+  login) echo "Logged in using ChatGPT (stub)"; exit 0 ;;
+  --version) echo "codex-cli stub"; exit 0 ;;
+esac
+out=""; prev=""
+for a in "$@"; do
+  if [ "$prev" = "-o" ]; then out="$a"; fi
+  prev="$a"
+done
+cat > /dev/null
+sleep "${STUB_SLEEP:-2}"
+if [ -f "$HOME/stub-limit" ]; then
+  echo "ERROR: You've hit your usage limit. Try again at 11:00 PM." >&2
+  exit 1
+fi
+if [ -n "$out" ]; then
+  printf '## Changed files\nnone\n## Verified\nstub run\n## Not verified\nnone\n## Questions\nnone\n' > "$out"
+fi
+echo "tokens used"
+echo "1,234"
+exit 0

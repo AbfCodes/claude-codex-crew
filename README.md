@@ -8,6 +8,7 @@ Claude Code plans the work, writes briefs, reviews and tests changes, and applie
 - [Architecture and technical reference](docs/ARCHITECTURE.md)
 - [System diagram](docs/architecture.svg) and [interactive explainer](docs/flow.html)
 - [Documentation index](docs/README.md)
+- [Tests](tests/README.md): an end-to-end suite that needs no Codex account
 
 ## Requirements
 
@@ -163,6 +164,13 @@ This backs up the files it changes, removes the crew rules and the crew status l
 This works only in local Claude Code sessions on the computer where you installed it. It does not work in claude.ai chat, the desktop app's Chat tab, or cloud sessions.
 
 Worktree jobs start from the last commit and do not see uncommitted changes. A fresh worktree may not have the dependencies needed to build or test. Claude can run those checks in the main repo after applying the reviewed patch if they cannot run in the worktree.
+
+## Tests
+
+Run `tests/run.sh` on Linux or macOS, or `wsl bash tests/run.sh` on Windows. It installs the
+crew into a throwaway folder, replaces Codex with a stand-in and checks the installer, jobs,
+locking, limits, queue, dispatcher, timeouts, board, status line and uninstall. See
+[tests/README.md](tests/README.md). Run it before committing changes to the scripts.
 
 ## Before making this repo public
 
