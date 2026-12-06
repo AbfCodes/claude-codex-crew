@@ -1,0 +1,70 @@
+#Requires -Version 7.5
+<#
+.SYNOPSIS
+  Shows Claude's and Codex's usage and the routing mode every session follows.
+
+.EXAMPLE
+  pwsh -File crew-usage.ps1
+      Usage, mode, advice, queue and open handoff notes.
+  pwsh -File crew-usage.ps1 -SetClaude5h 88 -Claude5hResets 2026-12-06T18:10:00Z -SetClaudeWeekly 40 -ClaudeWeeklyResets 2026-12-12T14:00:00Z
+      Save Claude's numbers (desktop sessions read them from the app's usage card first).
+  pwsh -File crew-usage.ps1 -Handoff "What is done, what is queued, what to review next" -Project sortpilot
+      Save a handoff note for when Claude comes back after a reset.
+  pwsh -File crew-usage.ps1 -CloseHandoffs
+      Mark open handoff notes as picked up.
+#>
+[CmdletBinding()]
+param(
+  [Nullable[double]]$SetClaude5h,
+  [string]$Claude5hResets,
+  [Nullable[double]]$SetClaudeWeekly,
+  [string]$ClaudeWeeklyResets,
+  [string]$Handoff,
+  [string]$Project = 'general',
+  [switch]$CloseHandoffs
+)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'crew-lib.ps1')
+$cfg = Read-CrewConfig
+$handoffDir = Join-Path $PSScriptRoot 'handoffs'
+
+if ($null -ne $SetClaude5h -or $null -ne $SetClaudeWeekly) {
+  $prev = Get-ClaudeUsage
+  $h5 = if ($null -ne $SetClaude5h) { $SetClaude5h } else { $prev.fiveHour }
+  $h5r = if ($Claude5hResets) { $Claude5hResets } else { $prev.fiveHourResets }
+  $wk = if ($null -ne $SetClaudeWeekly) { $SetClaudeWeekly } else { $prev.weekly }
+  $wkr = if ($ClaudeWeeklyResets) { $ClaudeWeeklyResets } else { $prev.weeklyResets }
+  Save-ClaudeUsage $h5 $h5r $wk $wkr 'desktop app'
+}
+if ($Handoff) {
+  New-Item -ItemType Directory -Force -Path $handoffDir | Out-Null
+  $safe = ($Project -replace '[^\w.-]', '_')
+  $file = Join-Path $handoffDir ("{0}-{1}.md" -f (Get-Date).ToString('yyyyMMdd-HHmm'), $safe)
+  Set-Content -LiteralPath $file -Value "# Handoff: $Project ($((Get-Date).ToString('yyyy-MM-dd HH:mm')))`n`n$Handoff" -Encoding utf8
+  Write-Output "Saved handoff note: $file"
+}
+if ($CloseHandoffs) {
+  Get-ChildItem -LiteralPath $handoffDir -Filter '*.md' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '*.done.md' } |
+    ForEach-Object { Rename-Item -LiteralPath $_.FullName -NewName ($_.BaseName + '.done.md'); Write-Output "Closed $($_.Name)" }
+}
+
+$claude = Get-ClaudeUsage
+$codex = Get-CodexUsage
+$m = Get-CrewMode $claude $codex $cfg
+$jobs = @(Read-CrewJobs)
+$running = @($jobs | Where-Object { Test-JobAlive $_ }).Count
+$queued = @($jobs | Where-Object { $_.status -eq 'queued' }).Count
+$staleClaude = (-not $claude.asOf) -or (((Get-Date) - [datetime]$claude.asOf).TotalMinutes -gt 30)
+
+Write-Output ("Claude  5 h {0,-4} resets {1,-9}  week {2,-4} resets {3,-9}  [{4}{5}]" -f (Format-Pct $claude.fiveHour), (Format-At $claude.fiveHourResets),
+  (Format-Pct $claude.weekly), (Format-At $claude.weeklyResets), $(if ($claude.source) { $claude.source } else { 'no reading yet' }),
+  $(if ($claude.asOf) { ', ' + (Format-At $claude.asOf) } else { '' }))
+Write-Output ("Codex   5 h {0,-4} resets {1,-9}  week {2,-4} resets {3,-9}  [Codex log{4}]" -f (Format-Pct $codex.fiveHour), (Format-At $codex.fiveHourResets),
+  (Format-Pct $codex.weekly), (Format-At $codex.weeklyResets), $(if ($codex.asOf) { ', ' + (Format-At $codex.asOf) } else { '' }))
+if ($staleClaude) { Write-Output 'Note: Claude''s reading is missing or older than 30 minutes. In the desktop app, read the usage card (get_usage) and save it with -SetClaude5h.' }
+Write-Output "Mode:    $($m.mode)"
+Write-Output "Advice:  $($m.advice)"
+if ($m.codexOut) { Write-Output "Codex is usable again at $(Format-At $m.codexResets). Queued jobs start then on their own." }
+Write-Output "Queue:   $running running (limit $($cfg.maxConcurrent)), $queued queued"
+$open = @(Get-ChildItem -LiteralPath $handoffDir -Filter '*.md' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '*.done.md' } | Sort-Object Name)
+if ($open.Count) { Write-Output "Open handoff notes (read them, then -CloseHandoffs):"; $open | ForEach-Object { Write-Output "  $($_.FullName)" } }

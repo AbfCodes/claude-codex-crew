@@ -1,0 +1,39 @@
+#Requires -Version 7.5
+<#
+.SYNOPSIS
+  Removes the crew rules from ~\.claude\CLAUDE.md and the crew status line from settings.json.
+  With -RemoveFiles it also deletes ~\.claude\codex-crew (job history included).
+  Changed files are backed up first as <file>.bak-<timestamp>.
+#>
+[CmdletBinding()]
+param([switch]$RemoveFiles)
+$ErrorActionPreference = 'Stop'
+$claudeDir = Join-Path $HOME '.claude'
+$crew = Join-Path $claudeDir 'codex-crew'
+$stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
+
+$claudeMd = Join-Path $claudeDir 'CLAUDE.md'
+if (Test-Path -LiteralPath $claudeMd) {
+  $text = Get-Content -LiteralPath $claudeMd -Raw
+  $pattern = '\s*' + [regex]::Escape('<!-- codex-crew:start -->') + '[\s\S]*?' + [regex]::Escape('<!-- codex-crew:end -->')
+  if ($text -match $pattern) {
+    Copy-Item -LiteralPath $claudeMd "$claudeMd.bak-$stamp"
+    Set-Content -LiteralPath $claudeMd -Value ([regex]::Replace($text, $pattern, '').TrimEnd() + "`n") -Encoding utf8 -NoNewline
+    Write-Host 'Removed the crew section from CLAUDE.md'
+  }
+}
+$settingsFile = Join-Path $claudeDir 'settings.json'
+if (Test-Path -LiteralPath $settingsFile) {
+  $settings = Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json -AsHashtable
+  if ($settings['statusLine'] -and "$($settings['statusLine'].command)" -like '*crew-statusline.ps1*') {
+    Copy-Item -LiteralPath $settingsFile "$settingsFile.bak-$stamp"
+    $settings.Remove('statusLine')
+    $settings | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $settingsFile -Encoding utf8
+    Write-Host 'Removed the crew status line'
+  }
+}
+if ($RemoveFiles -and (Test-Path -LiteralPath $crew)) {
+  Remove-Item -LiteralPath $crew -Recurse -Force
+  Write-Host "Deleted $crew"
+}
+Write-Host 'Uninstalled. Codex CLI and its settings are untouched.'

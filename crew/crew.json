@@ -1,0 +1,20 @@
+{
+  "maxConcurrent": 3,
+  "hardPerDay": 5,
+  "maxTimeoutMin": 45,
+  "maxBriefChars": 40000,
+  "maxLimitRetries": 3,
+  "dispatcherIdleExitMin": 20,
+  "routing": {
+    "claudeSaverAt": 70,
+    "claudeCriticalAt": 90,
+    "codexSaverAt": 80,
+    "codexStopAt": 98
+  },
+  "tiers": {
+    "bulk":     { "model": "gpt-6-luna",    "effort": "medium", "timeoutMin": 10 },
+    "standard": { "model": "gpt-6.2-sol",   "effort": "medium", "timeoutMin": 20 },
+    "review":   { "model": "gpt-6.2-sol",   "effort": "high",   "timeoutMin": 15 },
+    "hard":     { "model": "gpt-6.2-astra", "effort": "high",   "timeoutMin": 30 }
+  }
+}

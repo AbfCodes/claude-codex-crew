@@ -1,0 +1,406 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codex Crew Flow</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Spectral:wght@500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: a technical reference the owner keeps open while Claude and Codex work
+   IDEA a foreman's dispatch sheet: one route from request to result, with a checkpoint every job must pass
+   PICTURE the flow drawn large: Claude, the leash and the Codex crew as three zones, one token travelling the route
+   COLOUR white ground, ink, ultramarine for Claude, ink for Codex, signal red for the leash
+   TYPE Spectral 500 headings + Inter text, monospace for commands
+   LAYOUT title and summary across the top, full-width flow beneath; reference sections in two columns, one on phones */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#ecebf3);--muted:light-dark(#5b5f6b,#a3a6b8);--line:light-dark(#d9dbe2,#2a2d40);--blue:light-dark(#1d2bd8,#7c87ff);--on-blue:light-dark(#ffffff,#0d0e18);--red:light-dark(#d93a1f,#ff6e52);--panel:light-dark(#f3f4f8,#151728);--term:#10121c;--term-ink:#e6e7ef}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html{scroll-padding-top:24px}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding-block:clamp(28px,4vw,56px);padding-inline:max(5vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-family:Spectral,Georgia,serif;font-weight:500;line-height:1.05;letter-spacing:-.02em;text-wrap:balance;margin:0}
+h1{font-size:clamp(34px,5vw,52px)}
+h2{font-size:clamp(26px,3vw,34px);margin-bottom:14px}
+h3{font-size:21px;margin-bottom:8px}
+p{margin:0 0 12px;max-width:68ch}
+.lede{font-size:18px;color:var(--muted);margin-top:14px;max-width:62ch}
+.top{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:clamp(20px,4vw,56px);align-items:end}
+.facts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.fact{border-top:3px solid var(--ink);padding-top:8px}
+.fact b{display:block;font:600 clamp(26px,3vw,34px)/1.1 Spectral,Georgia,serif}
+.fact span{font-size:14px;color:var(--muted)}
+.fact.red{border-color:var(--red)}
+.fact.blue{border-color:var(--blue)}
+.fig{position:relative;min-height:340px;margin-top:28px}
+.fig>svg{position:absolute;inset:0;width:100%;height:100%}
+figcaption{font-size:14px;color:var(--muted);margin-top:10px;max-width:none}
+svg text{font-family:Inter,system-ui,sans-serif;paint-order:stroke;stroke:var(--bg);stroke-width:4px;stroke-linejoin:round}
+.zl{font:600 13px Inter,sans-serif;fill:var(--muted)}
+.n .nt{font-size:14px;font-weight:600;text-anchor:middle;stroke:none}
+.n .ns{font-size:12px;text-anchor:middle;stroke:none;opacity:.85}
+.n.c rect{fill:var(--blue)}.n.c text{fill:var(--on-blue)}
+.n.x rect{fill:var(--ink)}.n.x text{fill:var(--bg)}
+.n.r rect{fill:var(--bg);stroke:var(--red);stroke-width:2.5}.n.r text{fill:var(--ink)}
+.n.b rect{fill:var(--bg);stroke:var(--muted);stroke-width:1.5;stroke-dasharray:5 4}.n.b text{fill:var(--ink)}
+.a{fill:none;stroke:var(--ink);stroke-width:1.7}
+.a.d{stroke-dasharray:5 4;stroke:var(--muted)}
+.a.red{stroke:var(--red)}
+.al{font-size:12.5px;fill:var(--muted)}
+.al.red{fill:var(--red);font-weight:600}
+.tok{fill:var(--red)}
+.cols{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(20px,4vw,48px)}
+.cols3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+.card{background:var(--panel);border-radius:12px;padding:18px 20px}
+.card.red{box-shadow:inset 4px 0 0 var(--red)}
+.card ul{margin:0;padding-left:18px}
+.card li{margin:4px 0}
+.alt{background:var(--panel)}
+.alt .card{background:var(--bg)}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{text-align:left;font-weight:600;border-bottom:2px solid var(--ink);padding:8px 10px 8px 0}
+td{border-bottom:1px solid var(--line);padding:9px 10px 9px 0;vertical-align:top}
+td.num,th.num{text-align:right;white-space:nowrap}
+.nw{white-space:nowrap}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:baseline}
+ol.steps{margin:0;padding-left:22px}
+ol.steps li{margin:0 0 10px;padding-left:4px}
+code{font:14px/1.5 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+.cmd{position:relative;background:var(--term);color:var(--term-ink);border-radius:10px;padding:14px 16px;margin:8px 0 16px}
+.cmd pre{margin:0;overflow-x:auto;padding-right:64px}
+.cmd code{color:var(--term-ink)}
+.copy{position:absolute;top:8px;right:8px;min-height:36px;min-width:58px;border:1px solid #3a3e55;border-radius:8px;background:#1d2030;color:#e6e7ef;font:600 13px Inter,sans-serif;cursor:pointer}
+.copy:focus-visible{outline:2px solid var(--red);outline-offset:2px}
+.board{background:var(--term);color:var(--term-ink);border-radius:12px;padding:16px 18px;overflow-x:auto}
+.board pre{margin:0;font:13px/1.6 ui-monospace,Consolas,monospace;white-space:pre}
+.y{color:#f5c84b}.g{color:#5fd38d}.rd{color:#ff6e52}.mu{color:#8a8fa8}.bd{font-weight:700}
+.note{font-size:14px;color:var(--muted)}
+.yes{color:var(--blue);font-weight:700}
+.no{color:var(--red);font-weight:700}
+.where li{margin:6px 0}
+pre,.scroll{overflow-x:auto}
+@media(max-width:900px){.top{grid-template-columns:minmax(0,1fr)}.cols3{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:700px){.cols{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px;border-bottom:1px solid var(--line)}.stack td{display:flex;justify-content:space-between;gap:12px;border:0;padding:3px 0;text-align:right}.stack td::before{content:attr(data-l);font-weight:600;text-align:left;color:var(--muted)}.facts{grid-template-columns:minmax(0,1fr)}}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<section class="band">
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <h1>Claude leads, Codex does the labour, and every job goes through a checkpoint</h1>
+        <p class="lede">Claude plans, writes the briefs and checks every change. Codex, on your ChatGPT Plus account, does most of the hands-on work. One runner script picks Codex's model and effort, enforces the limits and records every job on a board you can watch live.</p>
+      </div>
+      <div class="facts">
+        <div class="fact blue"><b>4</b><span>tiers, Luna to Astra; the runner sets the model</span></div>
+        <div class="fact"><b>3</b><span>Codex jobs at once, at most</span></div>
+        <div class="fact red"><b>5</b><span>hard-tier (Astra) jobs a day, at most</span></div>
+      </div>
+    </div>
+
+    <figure style="margin:0">
+      <div class="fig" id="figbox"><svg id="flow" role="img" aria-label="Your request goes to Claude, which plans and writes a brief. The runner checks the limits and starts up to three Codex jobs. Each job returns a patch and a report, which Claude reviews and tests before applying. Rejected work goes back as a sharper brief, at most twice. Every job is recorded on the jobs board."></svg></div>
+      <figcaption>The red dot follows one job. Nothing reaches your files until Claude has read the diff and run the tests. A job the runner refuses never starts.</figcaption>
+    </figure>
+  </div>
+</section>
+
+<section class="band alt">
+  <div class="wrap cols">
+    <div>
+      <h2>Who does what</h2>
+      <div class="card" style="margin-bottom:14px">
+        <h3><span class="dot" style="background:var(--ink)"></span>Codex, the crew</h3>
+        <p style="margin:0">Implements features and fixes from a brief, writes tests, boilerplate and docs, makes bulk edits, summarises and researches files, and reviews code.</p>
+      </div>
+      <div class="card">
+        <h3><span class="dot" style="background:var(--blue)"></span>Claude, the lead</h3>
+        <p style="margin:0">Understands your request, plans and splits the work, writes briefs, makes design decisions, reviews every Codex diff, integrates, runs the final tests and reports to you. It makes edits of about 20 lines or fewer itself, when a brief would cost more than the edit.</p>
+      </div>
+    </div>
+    <div>
+      <h2>How one job runs</h2>
+      <ol class="steps">
+        <li>Claude writes a brief file: the goal, the exact files Codex may touch, the constraints, what "done" means and the command that checks it.</li>
+        <li>The job appears on Claude's task list as "Codex: &lt;task&gt;".</li>
+        <li>The runner checks the limits, then starts Codex in the background. Up to three jobs run at once when they touch different files.</li>
+        <li>Codex works in a private copy of the repo and ends with a four-part report: changed files, verified, not verified, questions.</li>
+        <li>Claude reads the whole diff and runs the tests, then applies the patch or rejects it.</li>
+        <li>Wrong work goes back with a sharper brief, at most twice. After that, Claude takes it over or moves it up a tier.</li>
+        <li>Claude cleans up the copy and reports to you in a table: job, task, model, outcome, what it checked.</li>
+      </ol>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <h2>The runner picks the model from the tier</h2>
+    <p>Claude chooses a tier and the runner sets the model and effort, so Claude can't quietly reach for the most expensive option. Higher effort is allowed only on the review and hard tiers, and only after high effort has failed.</p>
+    <div class="scroll">
+      <table class="stack">
+        <thead><tr><th>Tier</th><th>Model @ effort</th><th>Use for</th><th class="num">Time limit</th><th class="num">Plus allowance per 5 h</th></tr></thead>
+        <tbody id="tiers"></tbody>
+      </table>
+    </div>
+    <p class="note" style="margin-top:10px">The allowances are rough ranges from OpenAI's Codex pricing page and vary with task size. Your real remaining usage is on OpenAI's usage dashboard.</p>
+
+    <h2 style="margin-top:36px">The mode sets what Codex may touch</h2>
+    <div class="scroll">
+      <table class="stack">
+        <thead><tr><th>Mode</th><th>Sandbox</th><th>What Codex may do</th></tr></thead>
+        <tbody id="modes"></tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band alt">
+  <div class="wrap">
+    <h2>The leash, in three layers</h2>
+    <div class="cols3">
+      <div class="card red">
+        <h3>Enforced by the runner</h3>
+        <p class="note">Code, not a promise. These can't be skipped.</p>
+        <ul>
+          <li>At most 3 Codex jobs running at once, counted across every session</li>
+          <li>At most 5 hard-tier (Astra) jobs a day</li>
+          <li>A time limit on every job (10 to 45 minutes), then it's stopped</li>
+          <li>Model and effort fixed by the tier; no max or ultra effort</li>
+          <li>Read-only sandbox for read and review jobs</li>
+          <li>Briefs that look like they contain keys or tokens are refused</li>
+          <li>Refused jobs are recorded too, so you can see them</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>Rules Claude follows</h3>
+        <p class="note">From your global CLAUDE.md.</p>
+        <ul>
+          <li>Every Codex job goes through the runner, never raw <code>codex exec</code></li>
+          <li>Read every diff and run the tests before applying anything</li>
+          <li>Worktree mode by default; edit the real repo only when nothing else is editing it</li>
+          <li>Never change the limits in crew.json unless you ask</li>
+          <li>Never use the bypass flags or full disk access</li>
+          <li>Tell you when a limit or usage cap blocks the work</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>What Codex is told</h3>
+        <p class="note">Added to every brief by the runner.</p>
+        <ul>
+          <li>Do only what the brief asks; no drive-by refactors</li>
+          <li>Touch only the named files, or stop and explain</li>
+          <li>No git commit, push, checkout, reset or branch changes</li>
+          <li>No new dependencies unless the brief allows them</li>
+          <li>Don't open or copy secrets</li>
+          <li>If blocked, stop and ask; don't guess</li>
+          <li>End with: changed files, verified, not verified, questions</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band">
+  <div class="wrap">
+    <h2>Watch the crew live</h2>
+    <p>Every job, from any Claude Code session on this PC, lands on one board. Keep it open in a terminal while Claude works.</p>
+    <div class="board"><pre id="board"></pre></div>
+    <p class="note" style="margin-top:8px">Real rows from today's test jobs on a small sample repo. Review jobs don't report a token count, so they show a dash.</p>
+    <div class="cols" style="margin-top:20px">
+      <div>
+        <h3>Live board</h3>
+        <div class="cmd"><button class="copy" type="button">Copy</button><pre><code>pwsh -NoProfile -File "%USERPROFILE%\.claude\codex-crew\codex-jobs.ps1" -Watch</code></pre></div>
+        <h3>One job in full</h3>
+        <div class="cmd"><button class="copy" type="button">Copy</button><pre><code>pwsh -NoProfile -File "%USERPROFILE%\.claude\codex-crew\codex-jobs.ps1" -Show &lt;id&gt;</code></pre></div>
+      </div>
+      <div>
+        <h3>Also visible</h3>
+        <ul class="where">
+          <li>Each Codex job is a step on Claude's task list under its message.</li>
+          <li>After each batch, Claude reports a table of what Codex did and what was applied.</li>
+          <li>Each job keeps its brief, the prompt Codex saw, its log, result and patch in its own folder under <code>.claude\codex-crew\runs</code>.</li>
+          <li>Ask Claude "what is Codex doing?" and it shows you the board.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="band alt">
+  <div class="wrap cols">
+    <div>
+      <h2>Where it works</h2>
+      <ul class="where">
+        <li><span class="yes">Yes</span> Every Claude Code session on this PC: the desktop app's Code tab, the <code>claude</code> terminal command, and the VS Code and JetBrains extensions. The rules load from your global CLAUDE.md when a session starts.</li>
+        <li><span class="yes">Yes</span> In every project, alongside that project's own CLAUDE.md.</li>
+        <li><span class="no">No</span> Chats on claude.ai or in the Claude app's chat tab. They don't read CLAUDE.md and can't run programs on your PC.</li>
+        <li><span class="no">No</span> Cloud sessions and other computers. They have no Codex install, no ChatGPT sign-in and no copy of these files.</li>
+      </ul>
+    </div>
+    <div>
+      <h2>Files</h2>
+      <div class="scroll">
+        <table class="stack">
+          <thead><tr><th>File</th><th>What it is</th></tr></thead>
+          <tbody>
+            <tr><td><code>.claude\CLAUDE.md</code></td><td>The rules every session follows</td></tr>
+            <tr><td><code>.claude\codex-crew\codex-task.ps1</code></td><td>The runner: limits, sandbox, records</td></tr>
+            <tr><td><code>.claude\codex-crew\codex-jobs.ps1</code></td><td>The jobs board</td></tr>
+            <tr><td><code>.claude\codex-crew\crew.json</code></td><td>Tiers and limits, which you can edit</td></tr>
+            <tr><td><code>.codex\config.toml</code></td><td>Codex's own settings; its default model is gpt-6.2-sol</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="note" style="margin-top:10px">All paths are under %USERPROFILE%. Backups of CLAUDE.md and config.toml from before this setup sit beside them with .bak-2026-12-06 on the end.</p>
+    </div>
+  </div>
+</section>
+
+<script>
+{
+  const tiers = [
+    ['bulk', 'gpt-6-luna @ medium', 'Summaries, extraction, boilerplate, simple edits', '10 min', '~350–3,000'],
+    ['standard', 'gpt-6.2-sol @ medium', 'Everyday features, fixes and tests', '20 min', '~17–180'],
+    ['review', 'gpt-6.2-sol @ high', 'Code review and second opinions', '15 min', '~17–180'],
+    ['hard', 'gpt-6.2-astra @ high', 'Hard multi-file bugs, tricky algorithms, security', '30 min', '~6–50']
+  ];
+  const modes = [
+    ['read', 'read-only', 'Read files only, for research, diagnosis and summaries. Works outside git too.'],
+    ['review', 'read-only', 'Review uncommitted changes, or a branch against its base.'],
+    ['write', 'workspace-write', 'Edit a private git worktree on branch codex/<id>. Your files stay untouched until Claude applies the patch.'],
+    ['write-inplace', 'workspace-write', 'Edit the real repo, one job per repo at a time, only when nothing else is editing it.']
+  ];
+  const esc = t => String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  document.getElementById('tiers').innerHTML = tiers.map(r => `<tr><td><code>${esc(r[0])}</code></td><td class="nw">${esc(r[1])}</td><td>${esc(r[2])}</td><td class="num">${esc(r[3])}</td><td class="num">${esc(r[4])}</td></tr>`).join('');
+  document.getElementById('modes').innerHTML = modes.map(r => `<tr><td><code>${esc(r[0])}</code></td><td class="nw">${esc(r[1])}</td><td>${esc(r[2])}</td></tr>`).join('');
+
+  const rows = [
+    ['1206-203144-c3a2', 'done', 'bulk', 'gpt-6-luna @ medium', 'write-inplace', '13s', '39,965', '1', 'add sub() in place'],
+    ['1206-202829-3a1b', 'done', 'review', 'gpt-6.2-sol @ high', 'review', '28s', '-', '-', 'review with brief'],
+    ['1206-202829-f100', 'done', 'review', 'gpt-6.2-sol @ high', 'review', '31s', '-', '-', 'built-in review'],
+    ['1206-202622-a977', 'done', 'bulk', 'gpt-6-luna @ medium', 'write', '1m20s', '21,702', '2', 'fix add() and add tests'],
+    ['1206-202622-8b14', 'done', 'bulk', 'gpt-6-luna @ medium', 'read', '13s', '19,927', '-', 'describe calc functions']
+  ];
+  const pad = (t, n) => (t.length > n ? t.slice(0, n - 1) + '…' : t.padEnd(n));
+  const color = s => ({done: 'g', running: 'y', failed: 'rd', timeout: 'rd', lost: 'rd'}[s] || 'mu');
+  const head = pad('ID', 17) + pad('STATE', 9) + pad('TIER', 9) + pad('MODEL @ EFFORT', 22) + pad('MODE', 14) + pad('TIME', 8) + pad('TOKENS', 9) + pad('FILES', 6) + 'TASK';
+  document.getElementById('board').innerHTML =
+    `<span class="bd">Codex crew</span>  <span class="mu">20:32:04</span>\n` +
+    `Running 0/3   Hard tier today 0/5   Jobs today ${rows.length}   Refused today 0   Tokens today 81,594\n\n` +
+    `<span class="bd">${esc(head)}</span>\n` +
+    rows.map(r => esc(pad(r[0], 17)) + `<span class="${color(r[1])}">${esc(pad(r[1], 9))}</span>` + esc(pad(r[2], 9) + pad(r[3], 22) + pad(r[4], 14) + pad(r[5], 8) + pad(r[6], 9) + pad(r[7], 6) + r[8])).join('\n');
+
+  for (const b of document.querySelectorAll('.copy')) {
+    b.addEventListener('click', async () => {
+      const text = b.parentElement.querySelector('code').textContent;
+      try { await navigator.clipboard.writeText(text); b.textContent = 'Copied'; } catch (e) { b.textContent = 'Select'; }
+      setTimeout(() => { b.textContent = 'Copy'; }, 1600);
+    });
+  }
+
+  const s = document.getElementById('flow');
+  const box = document.getElementById('figbox');
+  const reduce = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const node = (x, y, w, h, t, sub, cls) =>
+    `<g class="n ${cls}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="10"/>` +
+    `<text class="nt" x="${x + w / 2}" y="${y + h / 2 + (sub ? -4 : 5)}">${esc(t)}</text>` +
+    (sub ? `<text class="ns" x="${x + w / 2}" y="${y + h / 2 + 14}">${esc(sub)}</text>` : '') + `</g>`;
+  const line = (pts, cls) => `<path class="a ${cls || ''}" d="M${pts.map(p => p.join(',')).join(' L')}" marker-end="url(#${cls && cls.includes('red') ? 'ahr' : 'ah'})"/>`;
+  const lab = (x, y, t, anchor, cls) => `<text class="al ${cls || ''}" x="${x}" y="${y}" text-anchor="${anchor || 'middle'}">${esc(t)}</text>`;
+  const defs = `<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="currentColor" style="fill:var(--ink)"/></marker><marker id="ahr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--red)"/></marker></defs>`;
+  const token = d => reduce ? '' : `<circle class="tok" r="6"><animateMotion dur="10s" repeatCount="indefinite" path="${d}"/></circle>`;
+  let lastW = 0;
+
+  const drawWide = W => {
+    const H = 450, nh = 56, rT = 92, rB = 290;
+    const c1 = Math.round(W * 0.37), c2 = Math.round(W * 0.6);
+    const nw = Math.min(160, Math.floor(c1 / 2) - 30);
+    const plan = 34, brief = c1 - 16 - nw;
+    const rw = Math.min(170, c2 - c1 - 28), rx = Math.round((c1 + c2) / 2 - rw / 2);
+    const jw = Math.min(210, W - c2 - 48), jx = Math.round(c2 + (W - c2 - jw) / 2), jh = 46, jg = 10, jy = rT - 8;
+    const my = y => y + nh / 2;
+    let o = defs;
+    o += `<rect x="0" y="0" width="${c1}" height="${H}" style="fill:color-mix(in srgb,var(--blue) 8%,var(--bg))"/>`;
+    o += `<rect x="${c1}" y="0" width="${c2 - c1}" height="${H}" style="fill:color-mix(in srgb,var(--red) 7%,var(--bg))"/>`;
+    o += `<rect x="${c2}" y="0" width="${W - c2}" height="${H}" style="fill:color-mix(in srgb,var(--ink) 6%,var(--bg))"/>`;
+    o += `<text class="zl" x="16" y="26">Claude · the lead</text><text class="zl" x="${c1 + 14}" y="26">Runner · the leash</text><text class="zl" x="${c2 + 14}" y="26">Codex · the crew</text>`;
+    o += line([[2, my(rT)], [plan - 2, my(rT)]]) + lab(4, rT - 10, 'request', 'start');
+    o += node(plan, rT, nw, nh, 'Plan & split', 'decide the jobs', 'c');
+    o += node(brief, rT, nw, nh, 'Write brief', 'files, limits, done', 'c');
+    o += line([[plan + nw, my(rT)], [brief - 3, my(rT)]]);
+    o += node(rx, rT, rw, nh, 'Limits check', 'tier → model, sandbox', 'r');
+    o += line([[brief + nw, my(rT)], [rx - 3, my(rT)]]) + lab((brief + nw + rx) / 2, rT - 10, 'brief file');
+    o += line([[rx + rw / 2, rT], [rx + rw / 2, 52]], 'red') + lab(rx + rw / 2, 44, 'refused · exit 3', 'middle', 'red');
+    const jobs = [['Job A', 'bulk · Luna'], ['Job B', 'standard · Sol'], ['Job C', 'review · Sol']];
+    jobs.forEach((j, i) => { o += node(jx, jy + i * (jh + jg), jw, jh, j[0], j[1], 'x'); });
+    o += line([[rx + rw, my(rT)], [jx - 3, my(rT)]]);
+    const jBottom = jy + 3 * jh + 2 * jg;
+    o += node(rx, rB, rw, nh, 'Patch + report', 'diff, 4-part report', 'r');
+    o += line([[jx + jw / 2, jBottom], [jx + jw / 2, my(rB)], [rx + rw + 3, my(rB)]]) + lab(jx + jw / 2 + 8, (jBottom + my(rB)) / 2 + 4, 'finished', 'start');
+    o += node(brief, rB, nw, nh, 'Review & test', 'read diff, run tests', 'c');
+    o += line([[rx, my(rB)], [brief + nw + 3, my(rB)]]) + lab((brief + nw + rx) / 2, rB - 10, 'patch');
+    o += node(plan, rB, nw, nh, 'Apply or reject', 'git apply --3way', 'c');
+    o += line([[brief, my(rB)], [plan + nw + 3, my(rB)]]) + lab((plan + nw + brief) / 2, rB - 10, 'passes');
+    o += line([[brief + nw / 2, rB], [brief + nw / 2, rT + nh + 3]], 'd') + lab(brief + nw / 2 - 8, (rT + nh + rB) / 2 + 4, 'sharper brief, ≤2×', 'end');
+    o += line([[plan, my(rB)], [4, my(rB)]]) + lab(4, rB + nh + 20, 'result to you', 'start');
+    const by = rB + nh + 46;
+    o += node(rx, by, rw, 48, 'Jobs board', 'every job, live', 'b');
+    o += line([[rx + rw / 2, rB + nh], [rx + rw / 2, by - 3]], 'd') + lab(rx + rw / 2 + 8, (rB + nh + by) / 2 + 4, 'records', 'start');
+    const d = `M2,${my(rT)} L${rx + rw / 2},${my(rT)} L${jx + jw / 2},${my(rT)} L${jx + jw / 2},${my(rB)} L${brief + nw / 2},${my(rB)} L4,${my(rB)}`;
+    o += token(d);
+    return [H, o];
+  };
+
+  const drawNarrow = W => {
+    const nw = Math.min(280, W - 40), x = Math.round((W - nw) / 2), nh = 52, gap = 34;
+    let y = 30, o = defs, d = `M${W / 2},4`;
+    const steps = [
+      ['zone', 'Claude · the lead'], ['c', 'Plan & split', 'decide the jobs'], ['c', 'Write brief', 'files, limits, done'],
+      ['zone', 'Runner · the leash'], ['r', 'Limits check', 'tier → model, sandbox', 'refused · exit 3'],
+      ['zone', 'Codex · the crew'], ['jobs'],
+      ['zone', 'Runner'], ['r', 'Patch + report', 'diff, 4-part report'],
+      ['zone', 'Claude'], ['c', 'Review & test', 'read diff, run tests', 'retry ≤2×'], ['c', 'Apply or reject', 'result to you']
+    ];
+    o += line([[W / 2, 2], [W / 2, y - 3]]);
+    let prevBottom = null;
+    for (const st of steps) {
+      if (st[0] === 'zone') { o += `<text class="zl" x="${x}" y="${y + 4}">${esc(st[1])}</text>`; y += 14; continue; }
+      if (prevBottom !== null) { o += line([[W / 2, prevBottom], [W / 2, y - 3]]); }
+      if (st[0] === 'jobs') {
+        const jw = (nw - 16) / 3;
+        ['bulk', 'standard', 'review'].forEach((t, i) => { o += node(x + i * (jw + 8), y, jw, nh, 'Job ' + 'ABC'[i], t, 'x'); });
+      } else {
+        o += node(x, y, nw, nh, st[1], st[2], st[0]);
+        if (st[3]) { o += lab(x + nw, y - 8, st[3], 'end', st[3].startsWith('refused') ? 'red' : ''); }
+      }
+      d += ` L${W / 2},${y + nh / 2}`;
+      prevBottom = y + nh; y += nh + gap;
+    }
+    o += node(x, y - 6, nw, 44, 'Jobs board', 'every job, live', 'b');
+    o += token(d);
+    return [y + 46, o];
+  };
+
+  const draw = () => {
+    const W = box.clientWidth;
+    if (!W || W === lastW) return;
+    lastW = W;
+    const [H, o] = W >= 700 ? drawWide(W) : drawNarrow(W);
+    box.style.height = H + 'px';
+    s.setAttribute('viewBox', `0 0 ${W} ${H}`);
+    s.innerHTML = o;
+  };
+  const ro = new ResizeObserver(draw);
+  ro.observe(box);
+  draw();
+}
+</script>
+</body>
+</html>
+
