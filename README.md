@@ -1,4 +1,8 @@
 # Claude Code and Codex Crew
+[![CI](https://github.com/AbfCodes/claude-codex-crew/actions/workflows/ci.yml/badge.svg)](https://github.com/AbfCodes/claude-codex-crew/actions/workflows/ci.yml)
+[Contributing](CONTRIBUTING.md) · [MIT License](LICENSE)
+
+
 
 Claude Code plans the work, writes briefs, reviews and tests changes, and applies approved patches. Codex CLI does the hands-on work on your ChatGPT plan through a runner with hard limits. Routing follows both plans' actual usage: work shifts to whichever plan has room, and Codex jobs can wait in a queue and restart after a reset. A live jobs board shows work across local sessions.
 
