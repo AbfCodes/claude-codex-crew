@@ -33,4 +33,4 @@ jobs:
         run: |
           $bash = Join-Path $env:ProgramFiles 'Git\bin\bash.exe'
           if (-not (Test-Path $bash)) { throw "Git Bash was not found at $bash" }
-          & $bash tests/run.sh
+          & $bash -lc 'export PATH="/mingw64/bin:/usr/bin:/bin:$PATH"; cd "$GITHUB_WORKSPACE"; ./tests/run.sh'
