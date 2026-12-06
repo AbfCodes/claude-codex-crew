@@ -208,6 +208,32 @@ pre,.scroll{overflow-x:auto}
 
 <section class="band">
   <div class="wrap">
+    <h2>Routing follows both plans' usage</h2>
+    <p>Claude checks both plans before starting work and before each batch of jobs. The routing mode changes what Claude takes on and what it hands to Codex.</p>
+    <div class="scroll">
+      <table class="stack">
+        <thead><tr><th>Mode</th><th>When</th><th>What changes</th></tr></thead>
+        <tbody>
+          <tr><td><code>normal</code></td><td>both have room</td><td>Codex-first as usual</td></tr>
+          <tr><td><code>claude-saver</code></td><td>Claude ≥ 70%</td><td>Claude only plans, briefs and reviews; everything else goes to Codex; short replies; Haiku/Sonnet helpers only</td></tr>
+          <tr><td><code>claude-critical</code></td><td>Claude ≥ 90%</td><td>Stop hands-on work. Queue the remaining jobs with <code>-Queue</code>, save a handoff note, and report when Claude resets</td></tr>
+          <tr><td><code>codex-saver</code></td><td>Codex ≥ 80%</td><td>Prefer the bulk tier, review only risky changes; the runner blocks the hard tier</td></tr>
+          <tr><td><code>codex-out</code></td><td>Codex at its limit</td><td>Claude does the labour (Sonnet helpers for routine parts); queue Codex-only work with <code>-Queue</code>, it starts by itself after the reset</td></tr>
+          <tr><td><code>both-low</code></td><td>both low</td><td>Finish what runs, queue the rest, save a handoff note, and report both reset times</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <ul class="where">
+      <li>Codex usage comes from its session logs. Claude usage comes from the terminal status line or the desktop app's usage card via <code>get_usage</code>.</li>
+      <li>With <code>-Queue</code>, a job that can't start because Codex is at its limit or all slots are busy waits in the queue. Exit code <code>6</code> means queued. The background dispatcher starts it when Codex resets or a slot frees up, once both checks pass.</li>
+      <li>If a job hits Codex's usage limit mid-run, the runner puts it back in the queue, up to the configured attempt limit.</li>
+      <li>Save what is done, queued, and next with <code>crew-usage.ps1 -Handoff</code>. When you resume, read the open notes and close them with <code>crew-usage.ps1 -CloseHandoffs</code>.</li>
+    </ul>
+  </div>
+</section>
+
+<section class="band alt">
+  <div class="wrap">
     <h2>Watch the crew live</h2>
     <p>Every job, from any Claude Code session on this PC, lands on one board. Keep it open in a terminal while Claude works.</p>
     <div class="board"><pre id="board"></pre></div>
@@ -232,7 +258,7 @@ pre,.scroll{overflow-x:auto}
   </div>
 </section>
 
-<section class="band alt">
+<section class="band">
   <div class="wrap cols">
     <div>
       <h2>Where it works</h2>
@@ -252,6 +278,8 @@ pre,.scroll{overflow-x:auto}
             <tr><td><code>.claude\CLAUDE.md</code></td><td>The rules every session follows</td></tr>
             <tr><td><code>.claude\codex-crew\codex-task.ps1</code></td><td>The runner: limits, sandbox, records</td></tr>
             <tr><td><code>.claude\codex-crew\codex-jobs.ps1</code></td><td>The jobs board</td></tr>
+            <tr><td><code>.claude\codex-crew\crew-usage.ps1</code></td><td>Plan usage, routing mode, queue and handoff notes</td></tr>
+            <tr><td><code>.claude\codex-crew\codex-dispatch.ps1</code></td><td>The background dispatcher for queued jobs</td></tr>
             <tr><td><code>.claude\codex-crew\crew.json</code></td><td>Tiers and limits, which you can edit</td></tr>
             <tr><td><code>.codex\config.toml</code></td><td>Codex's own settings; its default model is gpt-6.2-sol</td></tr>
           </tbody>

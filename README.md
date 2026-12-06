@@ -1,0 +1,155 @@
+# Claude Code and Codex Crew
+
+Claude Code plans the work, writes briefs, reviews and tests changes, and applies approved patches. Codex CLI does the hands-on work on your ChatGPT plan through a runner with hard limits. Routing follows both plans' actual usage: work shifts to whichever plan has room, and Codex jobs can wait in a queue and restart after a reset. A live jobs board shows work across local sessions.
+
+## Requirements
+
+- Windows 10 or 11
+- PowerShell 7.5 or later
+- Git and Node.js on your PATH
+- Codex CLI installed and signed in with your ChatGPT account:
+
+  ```powershell
+  npm install -g @openai/codex
+  codex login
+  ```
+
+- Claude Code in the desktop app's Code tab, the CLI, or an IDE extension
+
+## Install
+
+```powershell
+git clone https://github.com/AbfCodes/claude-codex-crew.git claude-codex-crew
+Set-Location .\claude-codex-crew
+pwsh -NoProfile -File .\install.ps1
+```
+
+The installer makes these changes for the current Windows user:
+
+| What changes | Default and switches |
+|---|---|
+| `~/.claude/codex-crew/` | Creates the folder and copies the files from `crew/`. Keeps an existing `crew.json` unless you pass `-ResetConfig`. |
+| `~/.claude/CLAUDE.md` | Creates the file if needed and adds or replaces the rules between the crew markers. |
+| `~/.claude/settings.json` | Sets the terminal status line to run `crew-statusline.ps1`. Keeps a different status line unless you pass `-ForceStatusLine`. |
+| `~/.codex/config.toml` | Changes only with `-SetCodexModel`, which sets the default model to the standard tier's model. |
+
+The installer backs up existing `CLAUDE.md`, `settings.json`, and `config.toml` files before writing them, when applicable. Backups sit beside the originals as `<file>.bak-<timestamp>`. It does not back up overwritten files in the crew folder, including `crew.json` if you reset it.
+
+Start a new Claude Code session to load the rules. To update, run these commands from the cloned repo:
+
+```powershell
+git pull
+pwsh -NoProfile -File .\install.ps1
+```
+
+## How it works
+
+1. Claude writes a brief with the goal, allowed files, constraints, and tests to run.
+2. The runner checks usage and limits, then selects the tier's model and effort and the mode's sandbox. By default, at most three jobs can run at once and at most five hard-tier jobs can start per day.
+3. Codex does the job. In `write` mode it works in a private Git worktree; the runner returns a patch if files changed, along with Codex's report.
+4. Claude reads the whole diff and runs the tests before applying the patch with `git apply --3way` or rejecting it.
+
+### Tiers
+
+| Tier | Model @ effort | Use for | Time limit |
+|---|---|---|---|
+| `bulk` | gpt-6-luna @ medium | summaries, extraction, boilerplate, simple edits | 10 min |
+| `standard` | gpt-6.2-sol @ medium | everyday features, fixes, tests | 20 min |
+| `review` | gpt-6.2-sol @ high | code review, second opinions | 15 min |
+| `hard` | gpt-6.2-astra @ high | hard multi-file bugs, tricky algorithms, security | 30 min |
+
+`-Escalate` raises review or hard to xhigh, only after high has failed.
+
+### Job modes
+
+| Mode | What Codex may do |
+|---|---|
+| `read` | Read only: research, diagnosis, summaries. Works outside git too. |
+| `review` | Review uncommitted changes (or `-Base <branch>`), read only. With `-BriefFile`, the brief adds focus. |
+| `write` | Edit a private git worktree on branch `codex/<id>`; the runner prints the patch path. |
+| `write-inplace` | Edit the real repo, one job per repo at a time, only when nothing else (Claude included) edits it. |
+
+### Routing modes
+
+Claude checks `crew-usage.ps1` at the start of each task and before each batch. The thresholds apply to either the five-hour or weekly window. A window counts as empty after its reset time. By default the runner treats Codex as at its limit at 98% usage or when Codex reports a limit. Both-low means Claude is critical and Codex is at its limit.
+
+| Mode | When | What changes |
+|---|---|---|
+| `normal` | both have room | Codex does most of the hands-on work |
+| `claude-saver` | Claude ≥ 70% | Claude only plans, briefs and reviews; everything else goes to Codex; short replies; Haiku/Sonnet helpers only |
+| `claude-critical` | Claude ≥ 90% | Stop hands-on work. Queue the remaining jobs with `-Queue`, save a handoff note (`crew-usage.ps1 -Handoff "<done, queued, next>" -Project <name>`), tell me when Claude resets |
+| `codex-saver` | Codex ≥ 80% | Prefer the bulk tier, review only risky changes; the runner blocks the hard tier |
+| `codex-out` | Codex at its limit | Claude does the labour (Sonnet helpers for routine parts); queue Codex-only work with `-Queue`, it starts by itself after the reset |
+| `both-low` | both low | Finish what runs, queue the rest, save a handoff note, tell me both reset times |
+
+### Queue and handoffs
+
+Pass `-Queue` to let a job wait if Codex is at its usage limit or no slot is available. Exit code `6` means queued, not finished. The runner starts `codex-dispatch.ps1` in the background when needed. The dispatcher tries the oldest queued jobs first once Codex is under its limit and a slot is free. Its log is `dispatcher.log` in the crew folder.
+
+A job that hits the Codex limit mid-run is automatically requeued and restarted after the reset, up to the configured attempt limit.
+
+Use `crew-usage.ps1 -Handoff "What is done, what is queued, what to review next" -Project my-project` to leave a note. `crew-usage.ps1` lists open notes. Read them first when you resume, then run `crew-usage.ps1 -CloseHandoffs`.
+
+## Where usage numbers come from
+
+- **Codex:** Usage percentages and reset times come from Codex's session logs in `~/.codex/sessions`.
+- **Claude:** In the terminal, the crew status line saves the numbers automatically. In the desktop app, Claude reads the usage card with `get_usage` and saves the percentages and reset times using `crew-usage.ps1` with `-SetClaude5h`, `-Claude5hResets`, `-SetClaudeWeekly`, and `-ClaudeWeeklyResets`.
+
+## Everyday commands
+
+```powershell
+$crew = Join-Path $HOME '.claude\codex-crew'
+pwsh -NoProfile -File "$crew\crew-usage.ps1"
+pwsh -NoProfile -File "$crew\codex-jobs.ps1"
+pwsh -NoProfile -File "$crew\codex-jobs.ps1" -Watch
+pwsh -NoProfile -File "$crew\codex-jobs.ps1" -Show JOB_ID
+pwsh -NoProfile -File "$crew\codex-jobs.ps1" -Clean JOB_ID
+```
+
+`-Watch` refreshes the board until you press Ctrl+C. Replace JOB_ID with a job ID or a unique prefix. `-Show` displays the brief, result, and available diff summary. `-Clean` removes a finished write job's worktree and branch but keeps its patch and logs. Use `-Clean finished` to clean all finished write jobs.
+
+From the target repo, with the brief saved as `brief.md`, run a standard worktree job:
+
+```powershell
+pwsh -NoProfile -File "$crew\codex-task.ps1" -Name 'Fix parser test' -Repo . `
+  -Mode write -Tier standard -BriefFile .\brief.md -Session my-project -Queue
+```
+
+| Runner exit code | Meaning |
+|---|---|
+| `0` | Done |
+| `1` | Failed |
+| `2` | Timed out |
+| `3` | Refused by a limit |
+| `4` | Bad input |
+| `5` | Codex at its usage limit; rerun with `-Queue` or do the work with Claude |
+| `6` | Queued or requeued |
+
+## Customising
+
+Edit `~/.claude/codex-crew/crew.json` to change the defaults:
+
+| Field | What it controls |
+|---|---|
+| `maxConcurrent`, `hardPerDay` | Concurrent jobs across sessions and hard-tier jobs per day (3 and 5). |
+| `maxTimeoutMin`, `maxBriefChars` | Cap on a requested timeout (45 minutes) and maximum brief length (40,000 characters). |
+| `maxLimitRetries`, `dispatcherIdleExitMin` | Maximum job attempts when Codex hits a usage limit (3), and minutes the dispatcher waits with an empty queue before exiting (20). |
+| `routing.claudeSaverAt`, `routing.claudeCriticalAt` | Claude usage thresholds (70% and 90%). |
+| `routing.codexSaverAt`, `routing.codexStopAt` | Codex usage thresholds for blocking the hard tier and stopping new jobs (80% and 98%). |
+| `tiers` | Each tier's `model`, `effort`, and `timeoutMin`. Model names change over time; update the tier entries when OpenAI renames models. |
+
+## Uninstall
+
+From the cloned repo, run:
+
+```powershell
+pwsh -NoProfile -File .\uninstall.ps1
+```
+
+This backs up the files it changes, removes the crew rules and the crew status line, and leaves Codex CLI and its settings untouched. It does not restore a previous status line or undo `-SetCodexModel`. Add `-RemoveFiles` to also delete the installed crew folder, including job history.
+
+## Limits of the approach
+
+This works only in local Claude Code sessions on the PC where you installed it. It does not work in claude.ai chat, the desktop app's Chat tab, or cloud sessions.
+
+Worktree jobs start from the last commit and do not see uncommitted changes. A fresh worktree may not have the dependencies needed to build or test. Claude can run those checks in the main repo after applying the reviewed patch if they cannot run in the worktree.
