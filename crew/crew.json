@@ -6,8 +6,9 @@
   "maxLimitRetries": 3,
   "dispatcherIdleExitMin": 20,
   "routing": {
-    "claudeSaverAt": 70,
-    "claudeCriticalAt": 90,
+    "claudeSaverAt": 60,
+    "claudeCriticalAt": 85,
+    "steeringReservePct": 15,
     "codexSaverAt": 80,
     "codexStopAt": 98
   },

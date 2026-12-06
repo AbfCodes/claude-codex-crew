@@ -210,16 +210,17 @@ pre,.scroll{overflow-x:auto}
   <div class="wrap">
     <h2>Routing follows both plans' usage</h2>
     <p>Claude checks both plans before starting work and before each batch of jobs. The routing mode changes what Claude takes on and what it hands to Codex.</p>
+    <p><strong>Steering reserve:</strong> Claude keeps the last 15% of its five-hour and weekly windows for writing Codex briefs, reviewing work and applying patches. It never starts large Claude-side work that would eat into the reserve, even if Codex is at its limit.</p>
     <div class="scroll">
       <table class="stack">
         <thead><tr><th>Mode</th><th>When</th><th>What changes</th></tr></thead>
         <tbody>
           <tr><td><code>normal</code></td><td>both have room</td><td>Codex-first as usual</td></tr>
-          <tr><td><code>claude-saver</code></td><td>Claude ≥ 70%</td><td>Claude only plans, briefs and reviews; everything else goes to Codex; short replies; Haiku/Sonnet helpers only</td></tr>
-          <tr><td><code>claude-critical</code></td><td>Claude ≥ 90%</td><td>Stop hands-on work. Queue the remaining jobs with <code>-Queue</code>, save a handoff note, and report when Claude resets</td></tr>
+          <tr><td><code>claude-saver</code></td><td>Claude ≥ 60%</td><td>Claude only plans, writes briefs, reviews and applies patches; all other work goes to Codex. Keep replies short and use only Haiku or Sonnet helpers.</td></tr>
+          <tr><td><code>claude-critical</code></td><td>Claude ≥ 85%</td><td>Only review finished Codex jobs, apply or reject patches, write short briefs and queue work with <code>-Queue</code>. No hands-on work or long explanations. Save a handoff note with <code>crew-usage.ps1 -Handoff</code> before the window runs out and report when Claude resets.</td></tr>
           <tr><td><code>codex-saver</code></td><td>Codex ≥ 80%</td><td>Prefer the bulk tier, review only risky changes; the runner blocks the hard tier</td></tr>
           <tr><td><code>codex-out</code></td><td>Codex at its limit</td><td>Claude does the labour (Sonnet helpers for routine parts); queue Codex-only work with <code>-Queue</code>, it starts by itself after the reset</td></tr>
-          <tr><td><code>both-low</code></td><td>both low</td><td>Finish what runs, queue the rest, save a handoff note, and report both reset times</td></tr>
+          <tr><td><code>both-low</code></td><td>Claude ≥ 85% and Codex at its limit</td><td>Follow <code>claude-critical</code> and report both reset times.</td></tr>
         </tbody>
       </table>
     </div>

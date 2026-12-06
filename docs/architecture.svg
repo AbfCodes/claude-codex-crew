@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 950 510" role="img" aria-labelledby="title description">
+  <title id="title">Claude and Codex crew architecture</title>
+  <desc id="description">Usage readings guide Claude. Claude submits briefs to the runner, which admits or queues Codex jobs. Results return to Claude for review. The dispatcher retries queued jobs, and the jobs board shows job records.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0L10 5L0 10Z" fill="#344054"/>
+    </marker>
+    <style>
+      text { font: 13px system-ui, sans-serif; fill: #182230; text-anchor: middle; }
+      .heading { font-size: 14px; font-weight: 700; }
+      .box { stroke-width: 1.5; }
+      .claude { fill: #eef4ff; stroke: #284b8a; }
+      .runner { fill: #fff4e4; stroke: #8a4f14; }
+      .codex { fill: #e9f6ef; stroke: #246148; }
+      .data { fill: #f4f5f7; stroke: #526078; }
+      .arrow { fill: none; stroke: #344054; stroke-width: 1.5; marker-end: url(#arrow); }
+      .segment { marker-end: none; }
+      .record { stroke-dasharray: 5 4; }
+    </style>
+  </defs>
+  <rect width="950" height="510" fill="#fff"/>
+  <text class="heading" x="475" y="27">Claude and Codex crew</text>
+
+  <g class="box data">
+    <rect x="28" y="48" width="240" height="76" rx="8"/>
+    <rect x="350" y="48" width="250" height="76" rx="8"/>
+    <rect x="690" y="48" width="232" height="76" rx="8"/>
+    <rect x="28" y="415" width="240" height="68" rx="8"/>
+  </g>
+  <rect class="box claude" x="28" y="185" width="240" height="80" rx="8"/>
+  <rect class="box runner" x="350" y="185" width="250" height="80" rx="8"/>
+  <rect class="box codex" x="690" y="185" width="232" height="80" rx="8"/>
+  <rect class="box codex" x="690" y="306" width="232" height="66" rx="8"/>
+  <rect class="box runner" x="350" y="415" width="250" height="68" rx="8"/>
+  <rect class="box runner" x="690" y="415" width="232" height="68" rx="8"/>
+
+  <text class="heading" x="148" y="78">Claude usage</text>
+  <text x="148" y="101">Status line or desktop usage card</text>
+  <text class="heading" x="475" y="78">Routing mode</text>
+  <text x="475" y="101">Uses both plans' available allowance</text>
+  <text class="heading" x="806" y="78">Codex usage</text>
+  <text x="806" y="101">Session logs</text>
+  <text class="heading" x="148" y="218">Claude</text>
+  <text x="148" y="241">Plan, brief, review, apply or reject</text>
+  <text class="heading" x="475" y="218">Runner limits check</text>
+  <text x="475" y="241">Usage, slots, tier, sandbox, timeout</text>
+  <text class="heading" x="806" y="218">Up to 3 Codex jobs</text>
+  <text x="806" y="241">Work on briefs in parallel</text>
+  <text class="heading" x="806" y="334">Patch and report</text>
+  <text x="806" y="355">Patch if a write job changed files</text>
+  <text class="heading" x="148" y="443">Jobs board</text>
+  <text x="148" y="464">Usage and job status</text>
+  <text class="heading" x="475" y="443">Queue</text>
+  <text x="475" y="464">Jobs waiting for Codex or a slot</text>
+  <text class="heading" x="806" y="443">Dispatcher</text>
+  <text x="806" y="464">Checks usage and free slots</text>
+
+  <path class="arrow" d="M268 86H350"/>
+  <text x="309" y="76">Readings</text>
+  <path class="arrow" d="M690 86H600"/>
+  <text x="645" y="76">Readings</text>
+  <path class="arrow" d="M420 124V151H148V185"/>
+  <text x="290" y="143">Steering advice</text>
+  <path class="arrow" d="M268 225H350"/>
+  <text x="309" y="215">Brief</text>
+  <path class="arrow" d="M600 225H690"/>
+  <text x="645" y="215">Admit</text>
+  <path class="arrow" d="M806 265V306"/>
+  <text x="839" y="290">Output</text>
+  <path class="arrow" d="M690 339H615V299H148V265"/>
+  <text x="234" y="291">Return for review</text>
+  <path class="arrow record segment" d="M350 251H320V290"/>
+  <path class="arrow record" d="M320 307V385H148V415"/>
+  <text x="217" y="378">Job records</text>
+  <path class="arrow segment" d="M418 265V290"/>
+  <path class="arrow" d="M418 307V415"/>
+  <text x="481" y="358">Wait or retry</text>
+  <path class="arrow" d="M600 449H690"/>
+  <text x="645" y="439">Pending</text>
+  <path class="arrow segment" d="M690 425H650V347"/>
+  <path class="arrow" d="M650 331V259H600"/>
+  <text x="612" y="397">Retry</text>
+</svg>

@@ -19,11 +19,16 @@ At the start of every task, and before each batch of Codex jobs:
 | Mode | When | What changes |
 |---|---|---|
 | `normal` | both have room | Codex-first as below |
-| `claude-saver` | Claude ≥ 70% | Claude only plans, briefs and reviews; everything else goes to Codex; short replies; Haiku/Sonnet helpers only |
-| `claude-critical` | Claude ≥ 90% | Stop hands-on work. Queue the remaining jobs with `-Queue`, save a handoff note (`crew-usage.ps1 -Handoff "<done, queued, next>" -Project <name>`), tell me when Claude resets |
+| `claude-saver` | Claude ≥ 60% | Claude only plans, writes briefs, reviews and applies patches; all other work goes to Codex. Keep replies short and use only Haiku or Sonnet helpers. |
+| `claude-critical` | Claude ≥ 85% | Only review finished Codex jobs, apply or reject patches, write short briefs and queue work with `-Queue`. No hands-on work or long explanations. Save a handoff note (`crew-usage.ps1 -Handoff "<done, queued, next>" -Project <name>`) before the window runs out and tell me when Claude resets. |
 | `codex-saver` | Codex ≥ 80% | Prefer the bulk tier, review only risky changes; the runner blocks the hard tier |
 | `codex-out` | Codex at its limit | Claude does the labour (Sonnet helpers for routine parts); queue Codex-only work with `-Queue`, it starts by itself after the reset |
-| `both-low` | both low | Finish what runs, queue the rest, save a handoff note, tell me both reset times |
+| `both-low` | Claude ≥ 85% and Codex at its limit | Follow `claude-critical` and tell me both reset times. |
+
+**Steering reserve:** Keep the last 15% of both the five-hour and weekly windows
+for steering Codex: writing briefs, reviewing work and applying patches. Never start
+large Claude-side work that would eat into the reserve, even in `codex-out` mode.
+These limits on Claude's work take precedence over the general rules below.
 
 A window whose reset time has passed counts as empty, so the mode returns to normal on
 its own. If `crew-usage.ps1` lists open handoff notes, read them first, carry on from

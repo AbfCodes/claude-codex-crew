@@ -2,6 +2,13 @@
 
 Claude Code plans the work, writes briefs, reviews and tests changes, and applies approved patches. Codex CLI does the hands-on work on your ChatGPT plan through a runner with hard limits. Routing follows both plans' actual usage: work shifts to whichever plan has room, and Codex jobs can wait in a queue and restart after a reset. A live jobs board shows work across local sessions.
 
+## Documentation
+
+- [Guide: start here](docs/GUIDE.md)
+- [Architecture and technical reference](docs/ARCHITECTURE.md)
+- [System diagram](docs/architecture.svg) and [interactive explainer](docs/flow.html)
+- [Documentation index](docs/README.md)
+
 ## Requirements
 
 - Windows 10 or 11
@@ -76,11 +83,13 @@ Claude checks `crew-usage.ps1` at the start of each task and before each batch. 
 | Mode | When | What changes |
 |---|---|---|
 | `normal` | both have room | Codex does most of the hands-on work |
-| `claude-saver` | Claude ≥ 70% | Claude only plans, briefs and reviews; everything else goes to Codex; short replies; Haiku/Sonnet helpers only |
-| `claude-critical` | Claude ≥ 90% | Stop hands-on work. Queue the remaining jobs with `-Queue`, save a handoff note (`crew-usage.ps1 -Handoff "<done, queued, next>" -Project <name>`), tell me when Claude resets |
+| `claude-saver` | Claude ≥ 60% | Claude only plans, writes briefs, reviews and applies patches; all other work goes to Codex. Keep replies short and use only Haiku or Sonnet helpers. |
+| `claude-critical` | Claude ≥ 85% | Only review finished Codex jobs, apply or reject patches, write short briefs and queue work with `-Queue`. No hands-on work or long explanations. Save a handoff note with `crew-usage.ps1 -Handoff` before the window runs out and tell the user when Claude resets. |
 | `codex-saver` | Codex ≥ 80% | Prefer the bulk tier, review only risky changes; the runner blocks the hard tier |
 | `codex-out` | Codex at its limit | Claude does the labour (Sonnet helpers for routine parts); queue Codex-only work with `-Queue`, it starts by itself after the reset |
-| `both-low` | both low | Finish what runs, queue the rest, save a handoff note, tell me both reset times |
+| `both-low` | Claude ≥ 85% and Codex at its limit | Follow `claude-critical` and tell the user both reset times. |
+
+**Steering reserve:** Claude keeps the last 15% of its five-hour and weekly windows for steering Codex: writing briefs, reviewing work and applying patches. It never starts large Claude-side work that would eat into the reserve, even if Codex is at its limit.
 
 ### Queue and handoffs
 
@@ -134,7 +143,8 @@ Edit `~/.claude/codex-crew/crew.json` to change the defaults:
 | `maxConcurrent`, `hardPerDay` | Concurrent jobs across sessions and hard-tier jobs per day (3 and 5). |
 | `maxTimeoutMin`, `maxBriefChars` | Cap on a requested timeout (45 minutes) and maximum brief length (40,000 characters). |
 | `maxLimitRetries`, `dispatcherIdleExitMin` | Maximum job attempts when Codex hits a usage limit (3), and minutes the dispatcher waits with an empty queue before exiting (20). |
-| `routing.claudeSaverAt`, `routing.claudeCriticalAt` | Claude usage thresholds (70% and 90%). |
+| `routing.claudeSaverAt`, `routing.claudeCriticalAt` | Claude usage thresholds (60% and 85%). |
+| `routing.steeringReservePct` | Records the 15% steering reserve. The routing code uses `routing.claudeCriticalAt` to decide when it begins. |
 | `routing.codexSaverAt`, `routing.codexStopAt` | Codex usage thresholds for blocking the hard tier and stopping new jobs (80% and 98%). |
 | `tiers` | Each tier's `model`, `effort`, and `timeoutMin`. Model names change over time; update the tier entries when OpenAI renames models. |
 
@@ -153,3 +163,10 @@ This backs up the files it changes, removes the crew rules and the crew status l
 This works only in local Claude Code sessions on the PC where you installed it. It does not work in claude.ai chat, the desktop app's Chat tab, or cloud sessions.
 
 Worktree jobs start from the last commit and do not see uncommitted changes. A fresh worktree may not have the dependencies needed to build or test. Claude can run those checks in the main repo after applying the reviewed patch if they cannot run in the worktree.
+
+## Before making this repo public
+
+- [ ] Add a `LICENSE`.
+- [ ] Check the model names in `crew/crew.json`.
+- [ ] Search for personal paths or names.
+- [ ] Decide whether to keep `docs/flow.html` as is.

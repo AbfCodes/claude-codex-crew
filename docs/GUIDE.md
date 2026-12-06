@@ -1,0 +1,152 @@
+# Start here
+
+This toolkit lets you ask Claude Code for work and have Codex do most of it. It runs on your Windows PC. Think of it like a building site:
+
+| Part | What it does |
+|---|---|
+| Claude, the site foreman | Plans the work, writes job instructions, and checks the results before accepting changes. |
+| Codex, the crew | Does the hands-on work, such as fixing a bug or writing tests. |
+| Runner, the gatekeeper | Checks each job against the rules before letting it start. It limits what the job can do and how long it can run. |
+| Jobs board, the whiteboard | Shows what is running, waiting, or finished. |
+
+## What you need
+
+| What | Where to get it |
+|---|---|
+| Windows 10 or 11 | Use your Windows PC. If you need an installer, see [Microsoft's Windows downloads](https://www.microsoft.com/software-download/). |
+| Claude Pro or higher | See [Claude plans](https://claude.com/pricing). Get the [Claude desktop app](https://claude.com/download) for Windows. |
+| ChatGPT Plus or higher | See [ChatGPT plans](https://chatgpt.com/pricing/). Use this account to sign in to Codex. |
+| PowerShell 7.5 or newer | Get [PowerShell 7 from Microsoft](https://learn.microsoft.com/en-us/powershell/scripting/install/install-powershell-on-windows). This is where you type the setup commands. |
+| Git | Get [Git for Windows](https://git-scm.com/install/win). Git tracks changes to project files. |
+| Node.js | Get the [Windows installer](https://nodejs.org/en/download/) for the long-term support version. It includes `npm`, the tool that installs Codex. |
+
+## Set up the crew
+
+1. Install the tools above. Open **PowerShell 7** from the Start menu, not **Windows PowerShell**. Run these lines one at a time:
+
+   ```powershell
+   pwsh --version
+   git --version
+   node --version
+   npm.cmd --version
+   ```
+
+   Each line prints a version number. PowerShell must be 7.5 or newer. If a command is missing, check that you installed its tool and reopen PowerShell.
+
+2. Install the [Codex command-line tool](https://learn.chatgpt.com/docs/codex/cli) and sign in:
+
+   ```powershell
+   npm.cmd install -g @openai/codex
+   codex.cmd login
+   codex.cmd login status
+   ```
+
+   The first command installs Codex and prints a package summary. The second opens a browser for sign-in. Sign in with your ChatGPT account. The last command should say that you are logged in.
+
+3. Download a copy of the toolkit into your home folder:
+
+   ```powershell
+   Set-Location $HOME
+   git clone https://github.com/AbfCodes/claude-codex-crew.git claude-codex-crew
+   Set-Location .\claude-codex-crew
+   ```
+
+   The first command moves to your home folder. Git prints `Cloning into 'claude-codex-crew'...` and download progress. The last command moves into that folder; your prompt should end in `claude-codex-crew`.
+
+4. Install the toolkit for your Windows account:
+
+   ```powershell
+   pwsh -NoProfile -File .\install.ps1
+   ```
+
+   The installer checks your tools and sign-in, copies the crew scripts, adds the rules Claude follows, and sets the terminal status line if you do not already have a different one. Look for `Done. Check it with:`. An existing crew configuration stays in place, so an update does not replace your thresholds automatically.
+
+5. Open Claude on this PC. Sign in with your Claude account, select **Code**, choose your project folder, and start a new local session. You should see a new Code conversation for that folder. The Chat tab and cloud sessions do not use this toolkit.
+
+## Daily use
+
+Just ask Claude for work in the Code session. For example: “Find why this test fails and fix it.” Claude decides what to hand to Codex and checks its work before applying changes. You can ask “What is Codex doing?” at any time.
+
+To open the live jobs board, run this in a separate PowerShell 7 window:
+
+```powershell
+pwsh -NoProfile -File "$HOME\.claude\codex-crew\codex-jobs.ps1" -Watch
+```
+
+The board shows running, waiting, and recent jobs. A fresh install says `No Codex jobs yet.` Press Ctrl+C to stop watching. This does not stop the jobs.
+
+To see how much of each plan you have used and when the allowance renews, run:
+
+```powershell
+pwsh -NoProfile -File "$HOME\.claude\codex-crew\crew-usage.ps1"
+```
+
+Look for `Claude`, `Codex`, `Mode`, and `Queue`. A question mark means the number is not known yet. If Claude's numbers are missing or old in the desktop app, ask Claude to read and save its usage card.
+
+## What the mode means
+
+The mode tells Claude who should do the work. The percentages below are defaults and apply to either usage window.
+
+| Mode | What it means for you |
+|---|---|
+| `normal` | Codex does most of the work. Claude plans and checks it. |
+| `claude-saver` | At 60% Claude usage, Claude only plans, writes job instructions, reviews, and applies changes. Codex takes the rest. Claude keeps replies short and uses only Haiku or Sonnet if it needs a helper. |
+| `claude-critical` | At 85% Claude usage, Claude only checks finished jobs, accepts or rejects changes, writes short instructions, and queues jobs. It leaves a note before running out and tells you when the allowance renews. |
+| `codex-saver` | At 80% Codex usage, Claude prefers the lighter `bulk` tier and asks Codex to review only risky changes. The runner blocks the `hard` tier. |
+| `codex-out` | At 98% Codex usage, or when Codex reports a limit, Codex waits. Claude can do work that fits without using its reserve. Jobs that need Codex can wait in line. |
+| `both-low` | Claude is in its reserve and Codex is at its limit. Claude follows the same rules as `claude-critical` and tells you both reset times. |
+
+**Steering reserve:** Claude saves the last 15% of its five-hour and weekly allowances for writing job instructions, checking finished work, and applying changes. It does not start large jobs of its own that would use that reserve.
+
+## When an allowance runs out
+
+- Claude can put Codex jobs in a queue, a waiting line, by using `-Queue`. A background script starts them automatically after Codex resets and a slot opens. Keep the PC running; closing Claude does not stop the background script.
+- If Codex hits its limit during a job, the runner puts it back in line when it still has attempts left. The job starts over rather than continuing from where it stopped.
+- Before Claude runs out, it saves a handoff note: what is done, what is waiting, and what to check next. After Claude resets, return to Code and ask it to pick up the note. The background script restarts queued Codex jobs, not the Claude conversation.
+
+## What keeps your files safe
+
+- **Sandbox:** The runner limits where Codex can write. Read and review jobs cannot edit files. Write jobs normally use a separate copy rather than your live project.
+- **Private copy:** The separate copy starts from the last version saved in Git, not your uncommitted changes. The `write-inplace` mode is an exception: it edits the live project and should only run when nothing else is editing it.
+- **Backups:** The installer backs up existing settings and instructions before changing them. These are not backups of your project or of replaced files in the crew folder.
+- **Review before apply:** For separate-copy jobs, Claude reads the proposed changes and checks them before accepting or rejecting them. Do not put passwords or keys in job instructions.
+
+## Troubleshooting
+
+| Problem | What to do |
+|---|---|
+| Codex is not signed in | Repeat the sign-in and sign-in check in setup step 2. |
+| `pwsh` is missing | Reinstall PowerShell 7.5 or newer, then open a new window and try the version check in step 1. Windows PowerShell 5.1 is not enough. |
+| The status line is missing | The crew status line only appears in terminal sessions. In the desktop app, ask Claude to check its usage card or run the usage command above. The installer also keeps any other status line you already set. |
+| A job stays queued | Check the usage and jobs board first. If Codex has reset and a slot is free, read the dispatcher log with the command below. |
+
+```powershell
+Get-Content "$HOME\.claude\codex-crew\dispatcher.log" -Tail 30
+```
+
+The log shows when the background script started, whether it is waiting for a reset, and which jobs it tried to start. If the file is missing, there is no dispatcher log to inspect. Tell Claude the job ID and what the usage screen shows.
+
+To uninstall, wait for work to finish and run this from the toolkit folder you downloaded in step 3:
+
+```powershell
+pwsh -NoProfile -File .\uninstall.ps1
+```
+
+Look for `Uninstalled.` The command removes the crew rules and crew status line. It leaves the installed scripts, job history, and Codex settings alone. If you also want to delete the crew folder and its job history, use this instead:
+
+```powershell
+pwsh -NoProfile -File .\uninstall.ps1 -RemoveFiles
+```
+
+Look for `Deleted` followed by the crew folder path, then `Uninstalled.`
+
+## Glossary
+
+| Term | Meaning |
+|---|---|
+| Repo | Short for repository: a project folder whose history Git tracks. |
+| Worktree | A separate working copy of a Git project. Codex can edit it without editing the main copy. |
+| Patch | A file that describes the changes to apply to a project. |
+| Tier | A job setting such as `bulk` or `hard`. It sets which Codex model does the work, how much effort it uses, and the default time limit. |
+| Limit window | A period, such as five hours or a week, with its own usage allowance and reset time. |
+| Status line | A short line in Claude Code's terminal view that shows usage and job counts. |

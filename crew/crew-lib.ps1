@@ -145,11 +145,11 @@ function Get-CrewMode($Claude, $Codex, $Cfg) {
           else { 'normal' }
   $advice = switch ($mode) {
     'normal' { 'Codex-first as usual. Claude plans, briefs, reviews and integrates.' }
-    'claude-saver' { 'Claude is getting low. Claude only plans, writes briefs and reviews. Send every other piece to Codex. Keep replies short; use Haiku or Sonnet helpers only.' }
-    'claude-critical' { 'Claude is nearly out. Stop hands-on work. Queue the remaining jobs with -Queue, write a handoff note with crew-usage.ps1 -Handoff, and tell the user when Claude resets. Codex keeps working through the queue.' }
+    'claude-saver' { 'Claude is at or past 60% and keeps the last 15% for steering. Only plan, write briefs, review and apply patches. Send all other work to Codex. Keep replies short; use Haiku or Sonnet helpers only.' }
+    'claude-critical' { 'Claude is in its steering reserve (85% or more). Only review finished Codex jobs, apply or reject patches, write short briefs, and queue work with -Queue. No hands-on work or long explanations. Save a handoff note with crew-usage.ps1 -Handoff before the window runs out, and tell the user when Claude resets.' }
     'codex-out' { 'Codex is at its limit. Claude does the labour itself, with Sonnet helpers for routine parts. Queue Codex-only work (reviews, bulk jobs) with -Queue; it starts automatically after the reset.' }
     'codex-saver' { 'Codex is getting low. Prefer the bulk tier, run reviews only for risky changes. The hard tier is blocked until it resets.' }
-    'both-low' { 'Both are low. Finish what is running, queue the rest with -Queue, write a handoff note, and tell the user both reset times.' }
+    'both-low' { 'Claude is in its steering reserve (85% or more) and Codex is at its limit. Only review finished Codex jobs, apply or reject patches, write short briefs, and queue work with -Queue. No hands-on work or long explanations. Save a handoff note with crew-usage.ps1 -Handoff before the window runs out, and tell the user both reset times.' }
   }
   [pscustomobject]@{ mode = $mode; advice = $advice; claudeMax = $claudeMax; codexMax = $codexMax; codexOut = $codexOut
                      codexResets = (Get-CodexResetTime $Codex $Cfg) }
