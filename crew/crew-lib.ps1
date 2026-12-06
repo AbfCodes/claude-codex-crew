@@ -1,4 +1,4 @@
-# Shared helpers for the Codex crew scripts. Dot-source it: . "$PSScriptRoot\crew-lib.ps1"
+# Shared helpers for the Codex crew scripts. Dot-source it: . (Join-Path $PSScriptRoot 'crew-lib.ps1')
 # Holds job records, usage readings (Claude and Codex) and the routing mode.
 
 $script:CrewDir = $PSScriptRoot
@@ -46,11 +46,13 @@ function Get-EffectivePercent($Percent, $ResetsAt) {
 function Get-CodexUsage {
   $result = [ordered]@{ fiveHour = $null; fiveHourResets = $null; weekly = $null; weeklyResets = $null
                         reached = $null; limitedUntil = $null; asOf = $null }
-  $dir = Join-Path $env:USERPROFILE '.codex\sessions'
-  # Logs live in sessions\yyyy\MM\dd; look back a week instead of walking every folder.
+  $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
+  $sessions = Join-Path $codexHome 'sessions'
+  # Logs live in sessions/yyyy/MM/dd; look back a week instead of walking every folder.
   $files = @()
   for ($i = 0; $i -lt 8 -and $files.Count -lt 5; $i++) {
-    $p = Join-Path $dir ((Get-Date).AddDays(-$i).ToString('yyyy\\MM\\dd'))
+    $day = (Get-Date).AddDays(-$i)
+    $p = Join-Path $sessions $day.ToString('yyyy') $day.ToString('MM') $day.ToString('dd')
     if (Test-Path -LiteralPath $p) { $files += @(Get-ChildItem -LiteralPath $p -Filter 'rollout-*.jsonl' -ErrorAction SilentlyContinue) }
   }
   $files = $files | Sort-Object LastWriteTime -Descending | Select-Object -First 5
@@ -155,26 +157,86 @@ function Get-CrewMode($Claude, $Codex, $Cfg) {
                      codexResets = (Get-CodexResetTime $Codex $Cfg) }
 }
 
-# Starts the background dispatcher that runs queued jobs, unless one is running already.
-# Launched through WMI so it is not tied to the Claude session that queued the job.
+function Enter-CrewLock([string]$Name, [int]$TimeoutMs) {
+  $locks = Join-Path $script:CrewDir 'locks'
+  $null = [IO.Directory]::CreateDirectory($locks)
+  $path = Join-Path $locks "$Name.lock"
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    try { return [IO.File]::Open($path, 'OpenOrCreate', 'ReadWrite', 'None') }
+    catch [IO.IOException] {
+      $remaining = $TimeoutMs - $timer.ElapsedMilliseconds
+      if ($remaining -le 0) { break }
+      Start-Sleep -Milliseconds ([Math]::Min(100, $remaining))
+    }
+  } while ($timer.ElapsedMilliseconds -lt $TimeoutMs)
+  throw [TimeoutException]::new("Timed out waiting for the $Name lock: $path")
+}
+
+function Exit-CrewLock($Stream) { $Stream.Dispose() }
+
+function Test-CrewDispatcherRunning {
+  try { $lock = Enter-CrewLock 'dispatcher' 0 }
+  catch [TimeoutException] { return $true }
+  Exit-CrewLock $lock
+  return $false
+}
+
+function Get-PwshPath {
+  if ($IsWindows) { return Join-Path $PSHOME 'pwsh.exe' }
+  return Join-Path $PSHOME 'pwsh'
+}
+
+# Detach the dispatcher so it can outlive the session that queued the job.
 function Start-CrewDispatcher {
-  $existing = $null
-  if ([System.Threading.Mutex]::TryOpenExisting('Local\codex-crew-dispatcher', [ref]$existing)) { $existing.Dispose(); return 'running' }
-  # The real install path, not the WindowsApps alias: WMI can't launch app aliases.
-  $pwsh = Join-Path $PSHOME 'pwsh.exe'
+  if (Test-CrewDispatcherRunning) { return 'running' }
+  $pwsh = Get-PwshPath
   $script = Join-Path $script:CrewDir 'codex-dispatch.ps1'
-  $cmd = "`"$pwsh`" -NoProfile -WindowStyle Hidden -File `"$script`""
-  $null = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = $script:CrewDir }
+  if ($IsWindows) {
+    $cmd = "`"$pwsh`" -NoProfile -WindowStyle Hidden -File `"$script`""
+    $null = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = $script:CrewDir }
+  }
+  elseif ($IsLinux -and (Get-Command setsid -CommandType Application -ErrorAction SilentlyContinue)) {
+    & /bin/sh -c 'setsid -f "$1" -NoProfile -File "$2" </dev/null >/dev/null 2>&1' sh $pwsh $script
+  }
+  else {
+    & /bin/sh -c 'nohup "$1" -NoProfile -File "$2" </dev/null >/dev/null 2>&1 &' sh $pwsh $script
+  }
   return 'started'
 }
 
-# Finds Codex's JavaScript entry point so it can be started with node and given stdin.
-function Get-CodexEntry {
-  $candidates = @(Join-Path $env:APPDATA 'npm\node_modules\@openai\codex\bin\codex.js')
-  $cmd = Get-Command codex -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($cmd) { $candidates += Join-Path (Split-Path $cmd.Source) 'node_modules\@openai\codex\bin\codex.js' }
-  foreach ($c in $candidates) { if (Test-Path -LiteralPath $c) { return $c } }
-  throw 'Codex CLI not found. Install it with: npm install -g @openai/codex, then run: codex login'
+function Stop-CrewProcessTree($Process) {
+  try { $Process.Kill($true) } catch { }
+}
+
+function Get-CodexLaunch {
+  if ($IsWindows) {
+    $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($node) {
+      $candidates = @()
+      if ($env:APPDATA) { $candidates += Join-Path $env:APPDATA 'npm' 'node_modules' '@openai' 'codex' 'bin' 'codex.js' }
+      $cmd = Get-Command codex -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($cmd.Source) {
+        $dir = Split-Path $cmd.Source
+        $candidates += Join-Path $dir 'node_modules' '@openai' 'codex' 'bin' 'codex.js'
+        $candidates += Join-Path $dir 'codex.js'
+      }
+      foreach ($entry in $candidates) {
+        if (Test-Path -LiteralPath $entry -PathType Leaf) { return @{ FilePath = $node.Source; PrefixArgs = @($entry) } }
+      }
+      if (Get-Command npm.cmd -ErrorAction SilentlyContinue) {
+        $root = & npm.cmd root -g 2>$null
+        if ($LASTEXITCODE -eq 0 -and $root) {
+          $entry = Join-Path $root '@openai' 'codex' 'bin' 'codex.js'
+          if (Test-Path -LiteralPath $entry -PathType Leaf) { return @{ FilePath = $node.Source; PrefixArgs = @($entry) } }
+        }
+      }
+    }
+    $exe = Get-Command codex.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  }
+  else { $exe = Get-Command codex -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 }
+  if ($exe) { return @{ FilePath = $exe.Source; PrefixArgs = @() } }
+  throw 'Codex CLI not found. Install with Node.js and npm install -g @openai/codex, or brew install codex on macOS. Then run: codex login'
 }
 
 function Format-Pct($Value) { if ($null -eq $Value) { '?' } else { '{0:0}%' -f $Value } }

@@ -236,22 +236,22 @@ pre,.scroll{overflow-x:auto}
 <section class="band alt">
   <div class="wrap">
     <h2>Watch the crew live</h2>
-    <p>Every job, from any Claude Code session on this PC, lands on one board. Keep it open in a terminal while Claude works.</p>
+    <p>Every job, from any Claude Code session on this computer, lands on one board. Keep it open in a terminal while Claude works.</p>
     <div class="board"><pre id="board"></pre></div>
     <p class="note" style="margin-top:8px">Real rows from today's test jobs on a small sample repo. Review jobs don't report a token count, so they show a dash.</p>
     <div class="cols" style="margin-top:20px">
       <div>
         <h3>Live board</h3>
-        <div class="cmd"><button class="copy" type="button">Copy</button><pre><code>pwsh -NoProfile -File "%USERPROFILE%\.claude\codex-crew\codex-jobs.ps1" -Watch</code></pre></div>
+        <div class="cmd"><button class="copy" type="button">Copy</button><pre><code>pwsh -NoProfile -File "$HOME/.claude/codex-crew/codex-jobs.ps1" -Watch</code></pre></div>
         <h3>One job in full</h3>
-        <div class="cmd"><button class="copy" type="button">Copy</button><pre><code>pwsh -NoProfile -File "%USERPROFILE%\.claude\codex-crew\codex-jobs.ps1" -Show &lt;id&gt;</code></pre></div>
+        <div class="cmd"><button class="copy" type="button">Copy</button><pre><code>pwsh -NoProfile -File "$HOME/.claude/codex-crew/codex-jobs.ps1" -Show &lt;id&gt;</code></pre></div>
       </div>
       <div>
         <h3>Also visible</h3>
         <ul class="where">
           <li>Each Codex job is a step on Claude's task list under its message.</li>
           <li>After each batch, Claude reports a table of what Codex did and what was applied.</li>
-          <li>Each job keeps its brief, the prompt Codex saw, its log, result and patch in its own folder under <code>.claude\codex-crew\runs</code>.</li>
+          <li>Each job keeps its brief, the prompt Codex saw, its log, result and patch in its own folder under <code>~/.claude/codex-crew/runs</code>.</li>
           <li>Ask Claude "what is Codex doing?" and it shows you the board.</li>
         </ul>
       </div>
@@ -264,9 +264,9 @@ pre,.scroll{overflow-x:auto}
     <div>
       <h2>Where it works</h2>
       <ul class="where">
-        <li><span class="yes">Yes</span> Every Claude Code session on this PC: the desktop app's Code tab, the <code>claude</code> terminal command, and the VS Code and JetBrains extensions. The rules load from your global CLAUDE.md when a session starts.</li>
+        <li><span class="yes">Yes</span> Local Claude Code sessions on this computer (Windows, macOS or Linux): the desktop app's Code tab, the <code>claude</code> terminal command, and the VS Code and JetBrains extensions. The rules load from your global CLAUDE.md when a session starts.</li>
         <li><span class="yes">Yes</span> In every project, alongside that project's own CLAUDE.md.</li>
-        <li><span class="no">No</span> Chats on claude.ai or in the Claude app's chat tab. They don't read CLAUDE.md and can't run programs on your PC.</li>
+        <li><span class="no">No</span> Chats on claude.ai or in the Claude app's chat tab. They don't read CLAUDE.md and can't run programs on this computer.</li>
         <li><span class="no">No</span> Cloud sessions and other computers. They have no Codex install, no ChatGPT sign-in and no copy of these files.</li>
       </ul>
     </div>
@@ -276,17 +276,17 @@ pre,.scroll{overflow-x:auto}
         <table class="stack">
           <thead><tr><th>File</th><th>What it is</th></tr></thead>
           <tbody>
-            <tr><td><code>.claude\CLAUDE.md</code></td><td>The rules every session follows</td></tr>
-            <tr><td><code>.claude\codex-crew\codex-task.ps1</code></td><td>The runner: limits, sandbox, records</td></tr>
-            <tr><td><code>.claude\codex-crew\codex-jobs.ps1</code></td><td>The jobs board</td></tr>
-            <tr><td><code>.claude\codex-crew\crew-usage.ps1</code></td><td>Plan usage, routing mode, queue and handoff notes</td></tr>
-            <tr><td><code>.claude\codex-crew\codex-dispatch.ps1</code></td><td>The background dispatcher for queued jobs</td></tr>
-            <tr><td><code>.claude\codex-crew\crew.json</code></td><td>Tiers and limits, which you can edit</td></tr>
-            <tr><td><code>.codex\config.toml</code></td><td>Codex's own settings; its default model is gpt-6.2-sol</td></tr>
+            <tr><td><code>~/.claude/CLAUDE.md</code></td><td>The rules every session follows</td></tr>
+            <tr><td><code>~/.claude/codex-crew/codex-task.ps1</code></td><td>The runner: limits, sandbox, records</td></tr>
+            <tr><td><code>~/.claude/codex-crew/codex-jobs.ps1</code></td><td>The jobs board</td></tr>
+            <tr><td><code>~/.claude/codex-crew/crew-usage.ps1</code></td><td>Plan usage, routing mode, queue and handoff notes</td></tr>
+            <tr><td><code>~/.claude/codex-crew/codex-dispatch.ps1</code></td><td>The background dispatcher for queued jobs</td></tr>
+            <tr><td><code>~/.claude/codex-crew/crew.json</code></td><td>Tiers and limits, which you can edit</td></tr>
+            <tr><td><code>~/.codex/config.toml</code></td><td>Codex's own settings; its default model is gpt-6.2-sol</td></tr>
           </tbody>
         </table>
       </div>
-      <p class="note" style="margin-top:10px">All paths are under %USERPROFILE%. Backups of CLAUDE.md and config.toml from before this setup sit beside them with .bak-2026-12-06 on the end.</p>
+      <p class="note" style="margin-top:10px">These paths start in your home folder by default. Backups of CLAUDE.md and config.toml sit beside the originals with .bak- and a timestamp on the end.</p>
     </div>
   </div>
 </section>

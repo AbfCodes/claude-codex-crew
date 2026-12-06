@@ -11,12 +11,14 @@ $ErrorActionPreference = 'Stop'
 $logFile = Join-Path $PSScriptRoot 'dispatcher.log'
 function Write-DispatchLog([string]$Text) { Add-Content -LiteralPath $logFile -Value "$((Get-Date).ToString('s'))  $Text" -Encoding utf8 }
 
-$mutex = [System.Threading.Mutex]::new($false, 'Local\codex-crew-dispatcher')
-if (-not $mutex.WaitOne(0)) { exit 0 }   # another dispatcher is already running
+try { $lock = Enter-CrewLock 'dispatcher' 0 }
+catch [TimeoutException] { exit 0 }   # another dispatcher is already running
 try {
   Write-DispatchLog "dispatcher started (pid $PID)"
   $runner = Join-Path $PSScriptRoot 'codex-task.ps1'
-  $pwsh = Join-Path $PSHOME 'pwsh.exe'
+  $pwsh = Get-PwshPath
+  $window = @{}
+  if ($IsWindows) { $window.WindowStyle = 'Hidden' }
   $idleSince = Get-Date
   $lastNote = ''
   while ($true) {
@@ -36,11 +38,11 @@ try {
     }
     $free = [int]$cfg.maxConcurrent - @($jobs | Where-Object { Test-JobAlive $_ }).Count
     foreach ($q in ($queued | Select-Object -First ([Math]::Max(0, $free)))) {
-      Start-Process -FilePath $pwsh -ArgumentList @('-NoProfile', '-File', "`"$runner`"", '-RunQueued', $q.id) -WindowStyle Hidden | Out-Null
+      Start-Process -FilePath $pwsh -ArgumentList @('-NoProfile', '-File', "`"$runner`"", '-RunQueued', $q.id) @window | Out-Null
       Write-DispatchLog "started queued job $($q.id) '$($q.name)'"
       $lastNote = ''
     }
     Start-Sleep -Seconds 30
   }
 }
-finally { $mutex.ReleaseMutex(); $mutex.Dispose() }
+finally { Exit-CrewLock $lock }

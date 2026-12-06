@@ -54,6 +54,7 @@ $m = Get-CrewMode $claude $codex $cfg
 $jobs = @(Read-CrewJobs)
 $running = @($jobs | Where-Object { Test-JobAlive $_ }).Count
 $queued = @($jobs | Where-Object { $_.status -eq 'queued' }).Count
+if ($queued -and -not (Test-CrewDispatcherRunning)) { $null = Start-CrewDispatcher }
 $staleClaude = (-not $claude.asOf) -or (((Get-Date) - [datetime]$claude.asOf).TotalMinutes -gt 30)
 
 Write-Output ("Claude  5 h {0,-4} resets {1,-9}  week {2,-4} resets {3,-9}  [{4}{5}]" -f (Format-Pct $claude.fiveHour), (Format-At $claude.fiveHourResets),

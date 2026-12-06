@@ -1,6 +1,6 @@
 # Architecture
 
-Claude Code leads the work. The runner controls each Codex invocation and records its outcome. The jobs board reads those records across local sessions. Scripts and runtime data live in `~/.claude/codex-crew/` after installation.
+Claude Code leads the work. The runner controls each Codex invocation and records its outcome. The jobs board reads those records across local sessions. On Windows, macOS and Linux, scripts and runtime data live in `~/.claude/codex-crew/` by default. `CLAUDE_CONFIG_DIR` overrides `~/.claude`; `CODEX_HOME` overrides `~/.codex` for session logs and the optional model setting.
 
 ## Components
 
@@ -125,12 +125,16 @@ The board adds `state` when displaying jobs. The shared reader adds `dir` in mem
 
 ## Concurrency and dispatch
 
-| Named mutex | What it coordinates |
+| File lock in the crew folder | What it coordinates |
 |---|---|
-| `Local\codex-crew-registry` | Coordinates runner admission and the initial job record. The defaults are three live jobs across sessions, five hard-tier jobs per day, and one `write-inplace` job per Git root. |
-| `Local\codex-crew-dispatcher` | Lets one dispatcher hold the queue loop in the Windows session. |
+| `locks/registry.lock` | Coordinates runner admission and the initial job record. The defaults are three live jobs across sessions, five hard-tier jobs per day, and one `write-inplace` job per Git root. |
+| `locks/dispatcher.lock` | Lets one dispatcher hold the queue loop for the lifetime of its process. |
 
-The runner starts the dispatcher on demand through Windows Management Instrumentation (WMI), using `Win32_Process.Create`. That keeps it independent of the Claude session that queued the job. WMI cannot launch a WindowsApps executable alias, so the runner uses the real `pwsh.exe` under `$PSHOME`.
+The open file handle holds the lock, not the presence of the file. If the dispatcher stops while jobs are queued, the usage command or terminal status line starts it again.
+
+The runner starts the dispatcher independently of the session that queued the job. Windows uses WMI (`Win32_Process.Create`) with the real `pwsh.exe` under `$PSHOME`, not the WindowsApps alias. Linux uses `setsid -f` when available. macOS and Linux without `setsid` use `nohup` in the background. Both Unix launches disconnect standard input, output and error.
+
+On Windows the runner starts the npm version of Codex with `node` and `codex.js`, or runs a native `codex.exe` from `PATH`. On macOS and Linux it runs the `codex` executable from `PATH` directly, whether that is the npm link or a native binary.
 
 The dispatcher sorts waiting records by `queuedAt`, checks Codex usage and free slots, then calls the runner with `-RunQueued <id>`. The runner checks admission again. If a limit interrupts a job, the runner can requeue it under the same ID, up to three total attempts by default. A retried `write` job starts with a new worktree. The dispatcher exits after 20 minutes with no queued jobs by default.
 

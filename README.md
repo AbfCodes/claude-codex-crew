@@ -11,9 +11,9 @@ Claude Code plans the work, writes briefs, reviews and tests changes, and applie
 
 ## Requirements
 
-- Windows 10 or 11
+- Windows 10 or 11, macOS or Linux
 - PowerShell 7.5 or later
-- Git and Node.js on your PATH
+- Git on your PATH. Node.js and npm are only needed for the npm version of Codex.
 - Codex CLI installed and signed in with your ChatGPT account:
 
   ```powershell
@@ -27,11 +27,11 @@ Claude Code plans the work, writes briefs, reviews and tests changes, and applie
 
 ```powershell
 git clone https://github.com/AbfCodes/claude-codex-crew.git claude-codex-crew
-Set-Location .\claude-codex-crew
-pwsh -NoProfile -File .\install.ps1
+Set-Location ./claude-codex-crew
+pwsh -NoProfile -File ./install.ps1
 ```
 
-The installer makes these changes for the current Windows user:
+The installer makes these changes for the current user. Set `CLAUDE_CONFIG_DIR` or `CODEX_HOME` to use a different Claude or Codex folder.
 
 | What changes | Default and switches |
 |---|---|
@@ -46,7 +46,7 @@ Start a new Claude Code session to load the rules. To update, run these commands
 
 ```powershell
 git pull
-pwsh -NoProfile -File .\install.ps1
+pwsh -NoProfile -File ./install.ps1
 ```
 
 ## How it works
@@ -107,12 +107,12 @@ Use `crew-usage.ps1 -Handoff "What is done, what is queued, what to review next"
 ## Everyday commands
 
 ```powershell
-$crew = Join-Path $HOME '.claude\codex-crew'
-pwsh -NoProfile -File "$crew\crew-usage.ps1"
-pwsh -NoProfile -File "$crew\codex-jobs.ps1"
-pwsh -NoProfile -File "$crew\codex-jobs.ps1" -Watch
-pwsh -NoProfile -File "$crew\codex-jobs.ps1" -Show JOB_ID
-pwsh -NoProfile -File "$crew\codex-jobs.ps1" -Clean JOB_ID
+$crew = Join-Path $HOME '.claude' 'codex-crew'
+pwsh -NoProfile -File "$crew/crew-usage.ps1"
+pwsh -NoProfile -File "$crew/codex-jobs.ps1"
+pwsh -NoProfile -File "$crew/codex-jobs.ps1" -Watch
+pwsh -NoProfile -File "$crew/codex-jobs.ps1" -Show JOB_ID
+pwsh -NoProfile -File "$crew/codex-jobs.ps1" -Clean JOB_ID
 ```
 
 `-Watch` refreshes the board until you press Ctrl+C. Replace JOB_ID with a job ID or a unique prefix. `-Show` displays the brief, result, and available diff summary. `-Clean` removes a finished write job's worktree and branch but keeps its patch and logs. Use `-Clean finished` to clean all finished write jobs.
@@ -120,8 +120,8 @@ pwsh -NoProfile -File "$crew\codex-jobs.ps1" -Clean JOB_ID
 From the target repo, with the brief saved as `brief.md`, run a standard worktree job:
 
 ```powershell
-pwsh -NoProfile -File "$crew\codex-task.ps1" -Name 'Fix parser test' -Repo . `
-  -Mode write -Tier standard -BriefFile .\brief.md -Session my-project -Queue
+pwsh -NoProfile -File "$crew/codex-task.ps1" -Name 'Fix parser test' -Repo . `
+  -Mode write -Tier standard -BriefFile ./brief.md -Session my-project -Queue
 ```
 
 | Runner exit code | Meaning |
@@ -153,14 +153,14 @@ Edit `~/.claude/codex-crew/crew.json` to change the defaults:
 From the cloned repo, run:
 
 ```powershell
-pwsh -NoProfile -File .\uninstall.ps1
+pwsh -NoProfile -File ./uninstall.ps1
 ```
 
 This backs up the files it changes, removes the crew rules and the crew status line, and leaves Codex CLI and its settings untouched. It does not restore a previous status line or undo `-SetCodexModel`. Add `-RemoveFiles` to also delete the installed crew folder, including job history.
 
 ## Limits of the approach
 
-This works only in local Claude Code sessions on the PC where you installed it. It does not work in claude.ai chat, the desktop app's Chat tab, or cloud sessions.
+This works only in local Claude Code sessions on the computer where you installed it. It does not work in claude.ai chat, the desktop app's Chat tab, or cloud sessions.
 
 Worktree jobs start from the last commit and do not see uncommitted changes. A fresh worktree may not have the dependencies needed to build or test. Claude can run those checks in the main repo after applying the reviewed patch if they cannot run in the worktree.
 

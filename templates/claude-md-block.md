@@ -6,7 +6,7 @@ it plans, writes briefs, reviews, integrates and decides. Codex does most of the
 hands-on work, on a tight leash. Routing follows both plans' real usage, so work moves
 to whichever side has room and moves back on its own after a reset.
 
-Crew folder: `{{CREW}}` (run its scripts with `pwsh -NoProfile -File`).
+Crew folder: `{{CREW}}` (run its scripts with `pwsh -NoProfile -File` on Windows, macOS and Linux).
 
 ### 1. Check usage first
 At the start of every task, and before each batch of Codex jobs:
@@ -45,7 +45,7 @@ them, then run `crew-usage.ps1 -CloseHandoffs`.
 ### 3. Always go through the runner, never `codex exec` directly
 
 ```
-pwsh -NoProfile -File "{{CREW}}\codex-task.ps1" -Name "<short task name>" -Repo "<repo or folder>" -Mode <read|review|write|write-inplace> -Tier <bulk|standard|review|hard> -BriefFile "<scratchpad>\brief-<task>.md" -Session "<project name>" [-Queue]
+pwsh -NoProfile -File "{{CREW}}/codex-task.ps1" -Name "<short task name>" -Repo "<repo or folder>" -Mode <read|review|write|write-inplace> -Tier <bulk|standard|review|hard> -BriefFile "<scratchpad>/brief-<task>.md" -Session "<project name>" [-Queue]
 ```
 
 The runner picks model and effort from the tier and the sandbox from the mode, enforces

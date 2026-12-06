@@ -1,14 +1,14 @@
 #Requires -Version 7.5
 <#
 .SYNOPSIS
-  Removes the crew rules from ~\.claude\CLAUDE.md and the crew status line from settings.json.
-  With -RemoveFiles it also deletes ~\.claude\codex-crew (job history included).
+  Removes the crew rules from ~/.claude/CLAUDE.md and the crew status line from settings.json.
+  With -RemoveFiles it also deletes ~/.claude/codex-crew (job history included).
   Changed files are backed up first as <file>.bak-<timestamp>.
 #>
 [CmdletBinding()]
 param([switch]$RemoveFiles)
 $ErrorActionPreference = 'Stop'
-$claudeDir = Join-Path $HOME '.claude'
+$claudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
 $crew = Join-Path $claudeDir 'codex-crew'
 $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
 

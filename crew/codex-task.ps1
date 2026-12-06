@@ -48,7 +48,7 @@ function Exit-Crew([int]$Code, [string]$Message) {
 function Get-GitTop([string]$Dir) {
   $top = & git -C $Dir rev-parse --show-toplevel 2>$null
   if ($LASTEXITCODE -ne 0 -or -not $top) { return $null }
-  return ($top.Trim() -replace '/', '\')
+  return [IO.Path]::GetFullPath($top.Trim())
 }
 
 function ConvertTo-ProcessArg([string]$Arg) {
@@ -123,8 +123,7 @@ function Save-CrewJob { $job | ConvertTo-Json -Depth 5 | Set-Content -LiteralPat
 
 # ---------- decide: run now, queue, or refuse (one runner decides at a time) ----------
 $decision = 'run'; $why = $null
-$mutex = [System.Threading.Mutex]::new($false, 'Local\codex-crew-registry')
-[void]$mutex.WaitOne(30000)
+$lock = Enter-CrewLock 'registry' 30000
 try {
   $jobs = @(Read-CrewJobs)
   $running = @($jobs | Where-Object { Test-JobAlive $_ })
@@ -168,7 +167,7 @@ try {
     $job.reason = $null; Save-CrewJob
   }
 }
-finally { $mutex.ReleaseMutex(); $mutex.Dispose() }
+finally { Exit-CrewLock $lock }
 
 if ($job.status -eq 'queued') {
   $d = Start-CrewDispatcher
@@ -249,11 +248,10 @@ $resultFile = Join-Path $runDir 'result.md'
 $logFile = Join-Path $runDir 'log.txt'
 $errFile = Join-Path $runDir 'stderr.txt'
 Remove-Item -LiteralPath $resultFile -ErrorAction SilentlyContinue
-$codexJs = Get-CodexEntry
-$node = (Get-Command node -ErrorAction Stop).Source
+$launch = Get-CodexLaunch
 $sandbox = if ($Mode -in 'read', 'review') { 'read-only' } else { 'workspace-write' }
 
-$cargs = @($codexJs, 'exec', '--color', 'never', '-m', $model, '-c', "model_reasoning_effort=$effort", '-s', $sandbox, '-o', $resultFile)
+$cargs = $launch.PrefixArgs + @('exec', '--color', 'never', '-m', $model, '-c', "model_reasoning_effort=$effort", '-s', $sandbox, '-o', $resultFile)
 switch ($Mode) {
   'review' {
     $cargs += 'review'
@@ -268,15 +266,17 @@ $argLine = ($cargs | ForEach-Object { ConvertTo-ProcessArg $_ }) -join ' '
 
 $job.status = 'running'; $job.attempts = $attempts + 1; Save-CrewJob
 $t0 = Get-Date
-$proc = Start-Process -FilePath $node -ArgumentList $argLine -WorkingDirectory $workDir `
+$window = @{}
+if ($IsWindows) { $window.NoNewWindow = $true }
+$proc = Start-Process -FilePath $launch.FilePath -ArgumentList $argLine -WorkingDirectory $workDir `
   -RedirectStandardInput $promptFile -RedirectStandardOutput $logFile -RedirectStandardError $errFile `
-  -NoNewWindow -PassThru
+  @window -PassThru
 $null = $proc.Handle   # keeps ExitCode readable after the process ends
 $job.codexPid = $proc.Id; Save-CrewJob
 
 $finished = $proc.WaitForExit($timeout * 60 * 1000)
 if (-not $finished) {
-  & taskkill /T /F /PID $proc.Id *> $null
+  Stop-CrewProcessTree $proc
   $job.status = 'timeout'; $job.reason = "stopped after the $timeout-minute limit"
 }
 else {

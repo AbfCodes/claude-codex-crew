@@ -1,6 +1,6 @@
 # Start here
 
-This toolkit lets you ask Claude Code for work and have Codex do most of it. It runs on your Windows PC. Think of it like a building site:
+This toolkit lets you ask Claude Code for work and have Codex do most of it. It runs on Windows, macOS and Linux. Think of it like a building site:
 
 | Part | What it does |
 |---|---|
@@ -13,55 +13,63 @@ This toolkit lets you ask Claude Code for work and have Codex do most of it. It 
 
 | What | Where to get it |
 |---|---|
-| Windows 10 or 11 | Use your Windows PC. If you need an installer, see [Microsoft's Windows downloads](https://www.microsoft.com/software-download/). |
-| Claude Pro or higher | See [Claude plans](https://claude.com/pricing). Get the [Claude desktop app](https://claude.com/download) for Windows. |
+| A local Claude Code session | Use the CLI, an IDE extension, or the desktop app's Code tab where available. |
+| Claude Pro or higher | See [Claude plans](https://claude.com/pricing). |
 | ChatGPT Plus or higher | See [ChatGPT plans](https://chatgpt.com/pricing/). Use this account to sign in to Codex. |
-| PowerShell 7.5 or newer | Get [PowerShell 7 from Microsoft](https://learn.microsoft.com/en-us/powershell/scripting/install/install-powershell-on-windows). This is where you type the setup commands. |
-| Git | Get [Git for Windows](https://git-scm.com/install/win). Git tracks changes to project files. |
-| Node.js | Get the [Windows installer](https://nodejs.org/en/download/) for the long-term support version. It includes `npm`, the tool that installs Codex. |
+| PowerShell 7.5 or newer, Git and Codex CLI | Follow the steps for your system below. Node.js and npm are only needed for the npm version of Codex. |
+
+### Windows
+
+Run `winget install Microsoft.PowerShell`, `winget install Git.Git` and `winget install OpenJS.NodeJS.LTS`. Open a new terminal and run `npm.cmd install -g @openai/codex`.
+
+### macOS
+
+With Homebrew, install PowerShell (`brew install --cask powershell`, or `brew install powershell` if the cask is unavailable) and Git (`brew install git`). Install native Codex with `brew install codex`, or install Node.js with `brew install node` and then run `npm install -g @openai/codex`.
+
+### Linux (Ubuntu or Debian)
+
+Enable [Microsoft's package repository for your distribution](https://learn.microsoft.com/powershell/scripting/install/install-powershell-on-linux), then run `sudo apt update` and `sudo apt install powershell`. Alternatively, if you use snap, run `sudo snap install powershell --classic`. Install Git, Node.js and npm with `sudo apt install git nodejs npm`, then run `npm install -g @openai/codex`.
 
 ## Set up the crew
 
-1. Install the tools above. Open **PowerShell 7** from the Start menu, not **Windows PowerShell**. Run these lines one at a time:
+1. On any of the three systems, start `pwsh` and check the tools:
 
    ```powershell
    pwsh --version
    git --version
-   node --version
-   npm.cmd --version
+   codex --version
    ```
 
    Each line prints a version number. PowerShell must be 7.5 or newer. If a command is missing, check that you installed its tool and reopen PowerShell.
 
-2. Install the [Codex command-line tool](https://learn.chatgpt.com/docs/codex/cli) and sign in:
+2. Sign in to Codex:
 
    ```powershell
-   npm.cmd install -g @openai/codex
-   codex.cmd login
-   codex.cmd login status
+   codex login
+   codex login status
    ```
 
-   The first command installs Codex and prints a package summary. The second opens a browser for sign-in. Sign in with your ChatGPT account. The last command should say that you are logged in.
+   Sign in with your ChatGPT account. The last command should say that you are logged in.
 
 3. Download a copy of the toolkit into your home folder:
 
    ```powershell
    Set-Location $HOME
    git clone https://github.com/AbfCodes/claude-codex-crew.git claude-codex-crew
-   Set-Location .\claude-codex-crew
+   Set-Location ./claude-codex-crew
    ```
 
    The first command moves to your home folder. Git prints `Cloning into 'claude-codex-crew'...` and download progress. The last command moves into that folder; your prompt should end in `claude-codex-crew`.
 
-4. Install the toolkit for your Windows account:
+4. Install the toolkit for your account:
 
    ```powershell
-   pwsh -NoProfile -File .\install.ps1
+   pwsh -NoProfile -File ./install.ps1
    ```
 
    The installer checks your tools and sign-in, copies the crew scripts, adds the rules Claude follows, and sets the terminal status line if you do not already have a different one. Look for `Done. Check it with:`. An existing crew configuration stays in place, so an update does not replace your thresholds automatically.
 
-5. Open Claude on this PC. Sign in with your Claude account, select **Code**, choose your project folder, and start a new local session. You should see a new Code conversation for that folder. The Chat tab and cloud sessions do not use this toolkit.
+5. Start a new local Claude Code session in your project folder. In the terminal, run `claude`; in the desktop app, select **Code** and choose the folder. The Chat tab and cloud sessions do not use this toolkit.
 
 ## Daily use
 
@@ -70,7 +78,7 @@ Just ask Claude for work in the Code session. For example: “Find why this test
 To open the live jobs board, run this in a separate PowerShell 7 window:
 
 ```powershell
-pwsh -NoProfile -File "$HOME\.claude\codex-crew\codex-jobs.ps1" -Watch
+pwsh -NoProfile -File "$HOME/.claude/codex-crew/codex-jobs.ps1" -Watch
 ```
 
 The board shows running, waiting, and recent jobs. A fresh install says `No Codex jobs yet.` Press Ctrl+C to stop watching. This does not stop the jobs.
@@ -78,7 +86,7 @@ The board shows running, waiting, and recent jobs. A fresh install says `No Code
 To see how much of each plan you have used and when the allowance renews, run:
 
 ```powershell
-pwsh -NoProfile -File "$HOME\.claude\codex-crew\crew-usage.ps1"
+pwsh -NoProfile -File "$HOME/.claude/codex-crew/crew-usage.ps1"
 ```
 
 Look for `Claude`, `Codex`, `Mode`, and `Queue`. A question mark means the number is not known yet. If Claude's numbers are missing or old in the desktop app, ask Claude to read and save its usage card.
@@ -100,7 +108,7 @@ The mode tells Claude who should do the work. The percentages below are defaults
 
 ## When an allowance runs out
 
-- Claude can put Codex jobs in a queue, a waiting line, by using `-Queue`. A background script starts them automatically after Codex resets and a slot opens. Keep the PC running; closing Claude does not stop the background script.
+- Claude can put Codex jobs in a queue, a waiting line, by using `-Queue`. A background script starts them automatically after Codex resets and a slot opens. Keep the computer running; closing Claude does not stop the background script.
 - If Codex hits its limit during a job, the runner puts it back in line when it still has attempts left. The job starts over rather than continuing from where it stopped.
 - Before Claude runs out, it saves a handoff note: what is done, what is waiting, and what to check next. After Claude resets, return to Code and ask it to pick up the note. The background script restarts queued Codex jobs, not the Claude conversation.
 
@@ -121,7 +129,7 @@ The mode tells Claude who should do the work. The percentages below are defaults
 | A job stays queued | Check the usage and jobs board first. If Codex has reset and a slot is free, read the dispatcher log with the command below. |
 
 ```powershell
-Get-Content "$HOME\.claude\codex-crew\dispatcher.log" -Tail 30
+Get-Content "$HOME/.claude/codex-crew/dispatcher.log" -Tail 30
 ```
 
 The log shows when the background script started, whether it is waiting for a reset, and which jobs it tried to start. If the file is missing, there is no dispatcher log to inspect. Tell Claude the job ID and what the usage screen shows.
@@ -129,13 +137,13 @@ The log shows when the background script started, whether it is waiting for a re
 To uninstall, wait for work to finish and run this from the toolkit folder you downloaded in step 3:
 
 ```powershell
-pwsh -NoProfile -File .\uninstall.ps1
+pwsh -NoProfile -File ./uninstall.ps1
 ```
 
 Look for `Uninstalled.` The command removes the crew rules and crew status line. It leaves the installed scripts, job history, and Codex settings alone. If you also want to delete the crew folder and its job history, use this instead:
 
 ```powershell
-pwsh -NoProfile -File .\uninstall.ps1 -RemoveFiles
+pwsh -NoProfile -File ./uninstall.ps1 -RemoveFiles
 ```
 
 Look for `Deleted` followed by the crew folder path, then `Uninstalled.`
