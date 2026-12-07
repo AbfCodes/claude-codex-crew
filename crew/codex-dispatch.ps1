@@ -26,8 +26,6 @@ try {
   Write-DispatchLog "dispatcher started (pid $PID)"
   $runner = Join-Path $PSScriptRoot 'codex-task.ps1'
   $pwsh = Get-PwshPath
-  $window = @{}
-  if ($IsWindows) { $window.WindowStyle = 'Hidden' }
   $idleSince = Get-Date
   $lastNote = ''
   while ($true) {
@@ -60,7 +58,11 @@ try {
       if ($free[$provider] -le 0) { continue }
       if ($provider -eq 'ollama' -and -not $ollamaReady) { continue }
       if ($provider -eq 'codex' -and $codexOut) { continue }
-      Start-Process -FilePath $pwsh -ArgumentList @('-NoProfile', '-File', "`"$runner`"", '-RunQueued', $q.id) @window | Out-Null
+      if ($IsWindows) {
+        $launch = Get-CrewHeadlessLaunch -Pwsh $pwsh -ScriptPath $runner -ScriptArgs @('-RunQueued', $q.id)
+        Start-Process -FilePath $launch.FilePath -ArgumentList $launch.ArgumentList | Out-Null
+      }
+      else { Start-Process -FilePath $pwsh -ArgumentList @('-NoProfile', '-File', "`"$runner`"", '-RunQueued', $q.id) | Out-Null }
       $free[$provider]--
       Write-DispatchLog "started queued job $($q.id) '$($q.name)'"
       $lastNote = ''
