@@ -32,7 +32,7 @@ function Get-CrewHeartbeatSchedule([string]$Platform, [string]$Pwsh, [string]$Sc
 
 function Set-CrewHeartbeatSchedule([string]$Pwsh, [string]$ScriptPath, [switch]$Remove) {
   if ($IsWindows) {
-    $schedule = Get-CrewHeartbeatSchedule 'Windows' $Pwsh $ScriptPath
+    $schedule = Get-CrewHeartbeatSchedule -Platform 'Windows' -Pwsh $Pwsh -ScriptPath $ScriptPath
     if ($Remove) {
       $query = $schedule.query
       $null = & schtasks.exe @query 2>&1
@@ -45,7 +45,7 @@ function Set-CrewHeartbeatSchedule([string]$Pwsh, [string]$ScriptPath, [switch]$
   elseif ($IsMacOS) {
     $uid = (& id -u)
     if ($LASTEXITCODE -ne 0) { throw 'Could not determine the user ID for launchd.' }
-    $schedule = Get-CrewHeartbeatSchedule 'macOS' $Pwsh $ScriptPath $HOME $uid
+    $schedule = Get-CrewHeartbeatSchedule -Platform 'macOS' -Pwsh $Pwsh -ScriptPath $ScriptPath -HomeDir $HOME -UserId $uid
     $query = $schedule.query
     $null = & launchctl @query 2>&1
     if ($LASTEXITCODE -eq 0) {
@@ -68,7 +68,7 @@ function Set-CrewHeartbeatSchedule([string]$Pwsh, [string]$ScriptPath, [switch]$
       if ($Remove) { return }
       throw 'crontab is required to install the heartbeat on Linux.'
     }
-    $schedule = Get-CrewHeartbeatSchedule 'Linux' $Pwsh $ScriptPath
+    $schedule = Get-CrewHeartbeatSchedule -Platform 'Linux' -Pwsh $Pwsh -ScriptPath $ScriptPath
     $lines = @(& env LC_ALL=C crontab -l 2>&1)
     if ($LASTEXITCODE -ne 0) {
       if ($LASTEXITCODE -ne 1 -or ($lines -join ' ') -notmatch '^no crontab for ') { throw "Could not read crontab: $lines" }

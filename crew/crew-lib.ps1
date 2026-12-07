@@ -211,7 +211,7 @@ function Get-CrewMode($Claude, $Codex, $Cfg) {
   $claudePace = Get-CrewWeeklyPace $Claude $Cfg
   $codexPace = Get-CrewWeeklyPace $Codex $Cfg
   $claudeSaver = $claudeMax -ge [double]$r.claudeSaverAt -or $claudePace.overPace
-  $codexSaver = Test-CodexSaver $Codex $Cfg $codexPace
+  $codexSaver = Test-CodexSaver -Codex $Codex -Cfg $Cfg -Pace $codexPace
   $claudeCritical = $claudeMax -ge [double]$r.claudeCriticalAt
   $mode = if ($codexOut -and $claudeCritical) { 'both-low' }
           elseif ($claudeCritical) { 'claude-critical' }
