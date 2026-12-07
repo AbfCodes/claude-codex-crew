@@ -5,6 +5,7 @@
   "maxBriefChars": 40000,
   "maxLimitRetries": 3,
   "dispatcherIdleExitMin": 20,
+  "dispatcherLogMaxKB": 256,
   "routing": {
     "claudeSaverAt": 60,
     "claudeCriticalAt": 85,
