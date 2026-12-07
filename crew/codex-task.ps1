@@ -242,7 +242,7 @@ else {
 }
 
 if (-not $cfg.tiers.$Tier) { Exit-Crew 4 "tier '$Tier' is not configured in crew.json." }
-function Save-CrewJob { $job | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $jobFile -Encoding utf8 }
+function Save-CrewJob { Write-CrewFileAtomic -Path $jobFile -Text ($job | ConvertTo-Json -Depth 5) }
 
 # ---------- decide: run now, queue, or refuse (one runner decides at a time) ----------
 $decision = 'run'; $why = $null

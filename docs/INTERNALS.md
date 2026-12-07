@@ -159,6 +159,12 @@ flowchart TD
 
 The dispatcher makes a best-effort scheduling pass, not a reservation. The runner repeats the checks under the registry lock, so simultaneous callers cannot oversubscribe a provider. No model is contacted by the heartbeat itself. The usage view and status line can also restart the dispatcher on demand.
 
+## Control Room
+
+`crew-dashboard.ps1` serves a self-contained page at `GET /` and a non-cached snapshot at `GET /api/state`. It reads existing usage snapshots/session logs, crew configuration, run records, dispatcher status and log tail, and open handoffs. Usage and routing use the shared crew helpers. Ollama is probed only on loopback, without a proxy or redirects, and the Windows heartbeat registration check is cached for one minute.
+
+`GET /api/state?job=<id>` adds the selected run's `brief.md` and `result.md` (up to 20,000 characters each) only for an existing, exact-format ID. No route changes crew state. The default listener is `127.0.0.1:4777`; `-BindAddress ::1` selects IPv6 loopback. There are no wildcard bindings, and the handler rejects non-loopback endpoints and unexpected `Host` headers.
+
 ## Job states
 
 ```mermaid

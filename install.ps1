@@ -143,4 +143,5 @@ if ($Heartbeat) {
 Write-Host 'Done. Check it with:' -ForegroundColor Green
 Write-Host "  pwsh -NoProfile -File `"$(Join-Path $crew 'crew-usage.ps1')`""
 Write-Host "  pwsh -NoProfile -File `"$(Join-Path $crew 'codex-jobs.ps1')`" -Watch"
+Write-Host "  pwsh -NoProfile -File `"$(Join-Path $crew 'crew-dashboard.ps1')`" -Open"
 Write-Host 'New Claude Code sessions pick up the rules automatically.'

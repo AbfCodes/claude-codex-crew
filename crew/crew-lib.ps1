@@ -25,9 +25,21 @@ function Get-CrewOllamaUrl($Cfg) {
   return $url.TrimEnd('/')
 }
 
-function Test-OllamaReady($Cfg) {
+function Test-OllamaReady($Cfg, [switch]$LoopbackOnly) {
   try {
-    $tags = Invoke-RestMethod -Uri "$(Get-CrewOllamaUrl $Cfg)/api/tags" -ConnectionTimeoutSeconds 3 -OperationTimeoutSeconds 3 -ErrorAction Stop
+    $url = "$(Get-CrewOllamaUrl $Cfg)/api/tags"
+    $options = @{}
+    if ($LoopbackOnly) {
+      $uri = [Uri]$url
+      if ($uri.Scheme -notin 'http', 'https' -or $uri.UserInfo -or $uri.Host -notin '127.0.0.1', '[::1]', 'localhost') { return $null }
+      if ($uri.Host -eq 'localhost') {
+        $builder = [UriBuilder]::new($uri)
+        $builder.Host = '127.0.0.1'
+        $url = $builder.Uri.AbsoluteUri
+      }
+      $options = @{ NoProxy = $true; MaximumRedirection = 0 }
+    }
+    $tags = Invoke-RestMethod -Uri $url -ConnectionTimeoutSeconds 3 -OperationTimeoutSeconds 3 -ErrorAction Stop @options
     if ($null -ne $tags.models) { return ,@($tags.models | ForEach-Object { $_.name }) }
   } catch { }
   return $null
@@ -67,6 +79,20 @@ function Get-CrewWorkerTier($Cfg, [string]$Tier, [string]$Mode, [bool]$NoLocal, 
     return @{ tier = $Tier; localTier = $target; reason = $reason }
   }
   return @{ tier = $Tier }
+}
+
+# Replace a file in one step so readers (the board, the Control Room) never see it half
+# written, and retry briefly while a reader holds it open on Windows.
+function Write-CrewFileAtomic([string]$Path, [string]$Text) {
+  $pending = "$Path.$PID.tmp"
+  [IO.File]::WriteAllText($pending, $Text, [Text.UTF8Encoding]::new($false))
+  for ($try = 1; ; $try++) {
+    try { [IO.File]::Move($pending, $Path, $true); return }
+    catch [IO.IOException], [UnauthorizedAccessException] {
+      if ($try -ge 40) { Remove-Item -LiteralPath $pending -ErrorAction SilentlyContinue; throw }
+      Start-Sleep -Milliseconds 50
+    }
+  }
 }
 
 function Read-CrewJobs {
@@ -170,11 +196,12 @@ function Get-ClaudeUsage {
 
 function Save-ClaudeUsage($FiveHour, $FiveHourResets, $Weekly, $WeeklyResets, [string]$Source) {
   $toIso = { param($v) if ($v) { ([datetime]$v).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } else { $null } }
-  [ordered]@{
+  $usage = [ordered]@{
     fiveHour = $FiveHour; fiveHourResets = (& $toIso $FiveHourResets)
     weekly = $Weekly; weeklyResets = (& $toIso $WeeklyResets)
     asOf = (Get-Date).ToString('s'); source = $Source
-  } | ConvertTo-Json | Set-Content -LiteralPath $script:ClaudeUsageFile -Encoding utf8
+  }
+  Write-CrewFileAtomic -Path $script:ClaudeUsageFile -Text ($usage | ConvertTo-Json)
 }
 
 function Test-CodexLimited($Codex, $Cfg) {
@@ -282,13 +309,13 @@ function Remove-CrewStaleLock {
   }
 }
 
-function Test-CrewDispatcherRunning {
+function Test-CrewDispatcherRunning([switch]$ReadOnly) {
   $path = [IO.Path]::Combine($script:CrewDir, 'locks', 'dispatcher.lock')
   try {
     if (-not [IO.File]::Exists($path) -and -not [IO.File]::Exists("$path.gate")) { return $false }
-    $gate = [IO.File]::Open("$path.gate", 'OpenOrCreate', 'ReadWrite', 'None')
+    if (-not $ReadOnly) { $gate = [IO.File]::Open("$path.gate", 'OpenOrCreate', 'ReadWrite', 'None') }
     try { [IO.File]::Open($path, 'Open', 'Read', 'None').Dispose() }
-    finally { $gate.Dispose() }
+    finally { if (-not $ReadOnly) { $gate.Dispose() } }
   }
   catch [IO.FileNotFoundException] { return $false }
   catch [IO.DirectoryNotFoundException] { return $false }
