@@ -14,6 +14,8 @@ Claude Code leads the work. The runner controls each Codex invocation and record
 | `crew/crew-lib.ps1` | Shared configuration, job, usage, routing, and dispatcher helpers. |
 | `crew/codex-task.ps1` | Validates briefs, admits or queues jobs, launches Codex, and saves results. |
 | `crew/codex-dispatch.ps1` | Polls the queue and launches eligible jobs. |
+| `crew/crew-heartbeat.ps1` | Restarts a stopped dispatcher when jobs are queued and removes dead owners' locks. |
+| `crew/crew-heartbeat-schedule.ps1` | Builds and updates the optional ten-minute user schedule. |
 | `crew/codex-jobs.ps1` | Displays recent jobs or the live board. Shows job details and cleans up finished worktrees. |
 | `crew/crew-statusline.ps1` | Reads usage from Claude Code's terminal session data and prints the status line. |
 | `crew/crew-usage.ps1` | Prints usage and routing advice, saves desktop usage, and manages handoff notes. |
@@ -28,18 +30,21 @@ Claude Code leads the work. The runner controls each Codex invocation and record
 flowchart LR
     User -->|Request| Claude[Claude Code: plan, brief, review, apply]
     Claude -->|Brief| Runner[Runner: admission and limits]
-    Runner -->|Admit| Codex[Codex: up to three jobs]
+    Runner -->|NoLocal, review, hard or Ollama unavailable| Codex[Codex: up to three jobs]
     Codex -->|Output| Runner
-    Runner -->|Admit| Ollama[Ollama through Codex CLI: one job]
+    Runner -->|Local-first or saver fallback| Ollama[Ollama via Codex CLI: local and local-plus]
     Ollama -->|Output| Runner
     Runner -->|Patch and report| Claude
     Runner -->|Wait with -Queue or retry| Queue[Queue]
     Queue -->|Pending jobs| Dispatcher[Dispatcher]
+    Scheduler[Optional OS scheduler] -->|Every ten minutes| Heartbeat[Heartbeat]
+    Queue -->|Queued work| Heartbeat
+    Heartbeat -->|Restart if stopped| Dispatcher
     Dispatcher -->|Run queued job| Runner
     Runner -->|Job records| Board[Jobs board]
     Codex -->|Session logs| Usage[Usage and routing]
     Claude -->|Status line or desktop usage card| Usage
-    Usage -->|Routing advice| Claude
+    Usage -->|Five-hour limits and weekly pace| Claude
     Usage -->|Codex usage| Runner
     Usage -->|Codex availability| Dispatcher
     Usage -->|Usage and mode| Board
@@ -77,9 +82,9 @@ stateDiagram-v2
 
 The `local` and `local-plus` tiers use provider `ollama`; tiers without a provider use `codex`. The runner and dispatcher check Ollama with `GET /api/tags` and a three-second timeout. `OLLAMA_HOST` overrides `ollamaUrl`. The runner uses the same endpoint for Codex OSS and model creation. If a tagged crew model is missing, the runner creates it from an available base model with `ollama create` and a temporary Modelfile that fixes `num_ctx`. If the base is missing, it reports the `ollama pull` command instead.
 
-Local jobs do not use the Codex plan or set a Codex limit marker. If `routing.localFallback` is enabled and Ollama responds, `bulk` routes to `local` at or above `codexSaverAt` or when Codex is limited. `standard` routes to `local-plus` only when Codex is limited. Review jobs and the `hard` tier never fall back. The result reports the requested and effective tiers for a fallback.
+Local jobs do not use the Codex plan or set a Codex limit marker. When `routing.localFirst` is enabled and Ollama responds, `bulk` maps to `local` and `standard` maps to `local-plus`. If local-first is off but `routing.localFallback` is enabled, both mappings still apply when Codex enters saver mode or reaches its limit. `-NoLocal` bypasses local routing, including on queued retries. Reviews and the `hard` tier stay on Codex. The record keeps the original tier and routing reason.
 
-`Get-CrewMode` takes the higher known usage reading across each plan's five-hour and weekly windows. A reading whose reset has passed counts as zero; a missing reading does not trigger a threshold. Codex is out when either window reaches 98%, a log reports a limit that has not cleared, or a local limit marker is active. The first match below wins.
+`Get-CrewMode` takes the higher known usage reading across each plan's five-hour and weekly windows. A reading whose reset has passed counts as zero; a missing reading does not trigger a threshold. For each active weekly window, pace is the percentage of the seven days before reset that has elapsed. Usage above that pace plus `weeklyPaceMargin` (10 points) triggers the plan's saver rule. Codex is out when either window reaches 98%, a log reports a limit that has not cleared, or a local limit marker is active. The first match below is shown; Claude saver advice still applies if both plans qualify.
 
 ```mermaid
 flowchart TD
@@ -89,14 +94,14 @@ flowchart TD
     Critical -->|Yes| ClaudeCritical[claude-critical]
     Critical -->|No| Out{Codex out?}
     Out -->|Yes| CodexOut[codex-out]
-    Out -->|No| Saver{Claude at least 60%?}
-    Saver -->|Yes| ClaudeSaver[claude-saver]
-    Saver -->|No| CodexHigh{Codex at least 80%?}
+    Out -->|No| CodexHigh{Codex at least 80% or over weekly pace?}
     CodexHigh -->|Yes| CodexSaver[codex-saver]
-    CodexHigh -->|No| Normal[normal]
+    CodexHigh -->|No| Saver{Claude at least 60% or over weekly pace?}
+    Saver -->|Yes| ClaudeSaver[claude-saver]
+    Saver -->|No| Normal[normal]
 ```
 
-These are defaults. Claude reads the mode before tasks and batches. The last 15% of each Claude window is for briefs, reviews, and applying patches. Claude does not start large work that would consume that reserve. `steeringReservePct` documents the policy; `claudeCriticalAt` sets the actual cutoff. The reserve is a Claude instruction, not a runner restriction. The runner enforces Codex's stop threshold and blocks the hard tier at 80% Codex usage even when another routing mode takes precedence.
+These are defaults. Claude reads the mode before tasks and batches. The last 15% of each Claude window is for briefs, reviews, and applying patches. Claude does not start large work. `steeringReservePct` documents the policy; `claudeCriticalAt` sets the actual cutoff. The reserve is a Claude instruction, not a runner restriction. The runner enforces Codex's stop threshold and blocks the hard tier when Codex reaches 80% or goes over pace, even when another routing mode takes precedence.
 
 | Source | How the toolkit reads it |
 |---|---|
@@ -117,13 +122,15 @@ These are defaults. Claude reads the mode before tasks and batches. The last 15%
 | `handoffs/` | Timestamped Markdown notes by project. `-CloseHandoffs` renames open notes to end in `.done.md`. |
 | `dispatcher.log` | Background dispatcher starts, waits, queued-job launches, and idle exits. Before appending, the dispatcher rotates the log if it exceeds `dispatcherLogMaxKB` (256 KB by default). |
 | `dispatcher.log.1` | The previous dispatcher log. Each rotation replaces this file. |
+| `heartbeat.log`, `heartbeat.log.1` | Heartbeat actions and the previous log, rotated at the same threshold as the dispatcher log. |
 
 | `job.json` fields | Meaning |
 |---|---|
 | `id`, `name`, `session`, `repo`, `gitTop` | Job identity, label, session, working folder, and Git root if known. |
 | `mode`, `tier`, `model`, `effort`, `timeoutMin` | Job mode and selected execution settings. |
 | `provider`, `fallbackFrom` | Effective provider (`codex` or `ollama`) and original tier when a job falls back. Older records without a provider count as Codex. |
-| `timeoutRequested`, `escalate`, `base` | Caller options retained for queued runs. |
+| `timeoutRequested`, `escalate`, `base`, `noLocal` | Caller options retained for queued runs. |
+| `routingReason` | Why automatic routing changed the tier, even if a later outcome changes `reason`. |
 | `status`, `reason`, `queuedAt`, `started`, `ended`, `durationSec` | Stored state, reason, timestamps, and elapsed seconds. |
 | `runnerPid`, `codexPid`, `exitCode`, `tokens`, `attempts` | Process IDs, exit code, reported token count when available, and attempt count. |
 | `worktree`, `branch`, `baseCommit`, `repoWasDirty` | Worktree location and branch, starting commit, and whether the project had uncommitted changes. |
@@ -138,7 +145,9 @@ The board adds `state` when displaying jobs. The shared reader adds `dir` in mem
 | `locks/registry.lock` | Coordinates runner admission and the initial job record. Defaults are three Codex slots, one local slot, five hard-tier jobs per day, and one `write-inplace` job per Git root. |
 | `locks/dispatcher.lock` | Lets one dispatcher hold the queue loop for the lifetime of its process. |
 
-The open file handle holds the lock, not the presence of the file. If the dispatcher stops while jobs are queued, the usage command or terminal status line starts it again.
+The open file handle holds the lock, not the presence of the file. Lock files record the owner's PID. A short-lived gate handle prevents the heartbeat from unlinking a lock while it is being opened. If the dispatcher stops while jobs are queued, the optional heartbeat, the usage command, or the terminal status line starts it again. The heartbeat preserves the dispatcher environment saved by the launcher and only logs when it acts.
+
+See [Internals](INTERNALS.md) for detailed data, worker and scheduler flows.
 
 The runner starts the dispatcher independently of the session that queued the job. Windows uses WMI (`Win32_Process.Create`) with the real `pwsh.exe` under `$PSHOME`, not the WindowsApps alias. Linux uses `setsid -f` when available. macOS and Linux without `setsid` use `nohup` in the background. Both Unix launches disconnect standard input, output and error.
 

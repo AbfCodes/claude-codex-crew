@@ -15,7 +15,9 @@
     "steeringReservePct": 15,
     "codexSaverAt": 80,
     "codexStopAt": 98,
-    "localFallback": true
+    "localFallback": true,
+    "weeklyPaceMargin": 10,
+    "localFirst": true
   },
   "tiers": {
     "local":    { "provider": "ollama", "baseModel": "qwen3.5:4b", "model": "crew-qwen3.5-4b:latest", "contextTokens": 32768, "effort": "medium", "timeoutMin": 15 },

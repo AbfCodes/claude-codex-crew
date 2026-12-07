@@ -13,7 +13,7 @@ function Read-CrewConfig {
 }
 
 function Get-CrewTierProvider($Cfg, [string]$Tier) {
-  if ($Cfg.tiers.$Tier.provider -eq 'ollama') { return 'ollama' }
+  if ($Tier -in 'local', 'local-plus' -and $Cfg.tiers.$Tier.provider -eq 'ollama') { return 'ollama' }
   return 'codex'
 }
 
@@ -52,11 +52,19 @@ function Initialize-CrewLocalModel($Cfg, $Tier, $Models) {
   } finally { Remove-Item -LiteralPath $modelfile }
 }
 
-function Get-CrewLocalFallback($Cfg, [string]$Tier, [string]$Mode, $Codex, [bool]$CodexOut) {
-  if (-not $Cfg.routing.localFallback -or $Mode -eq 'review') { return }
-  $target = if ($Tier -eq 'bulk' -and ($CodexOut -or $Codex.fiveHour -ge $Cfg.routing.codexSaverAt -or $Codex.weekly -ge $Cfg.routing.codexSaverAt)) { 'local' }
-            elseif ($Tier -eq 'standard' -and $CodexOut) { 'local-plus' }
-  if ($target -and (Get-CrewTierProvider $Cfg $target) -eq 'ollama') { return $target }
+function Get-CrewWorkerTier($Cfg, [string]$Tier, [string]$Mode, [bool]$NoLocal, [bool]$CodexSaver, [bool]$CodexOut) {
+  if ($Mode -eq 'review' -and $Tier -in 'local', 'local-plus') { $Tier = 'review' }
+  if ($NoLocal) {
+    if ($Tier -eq 'local') { $Tier = 'bulk' }
+    elseif ($Tier -eq 'local-plus') { $Tier = 'standard' }
+  }
+  $target = if ($Tier -eq 'bulk') { 'local' } elseif ($Tier -eq 'standard') { 'local-plus' }
+  $reason = if ($Cfg.routing.localFirst -ne $false) { 'local-first' }
+            elseif ($Cfg.routing.localFallback -and ($CodexSaver -or $CodexOut)) { 'codex pressure fallback' }
+  if (-not $NoLocal -and $Mode -ne 'review' -and $reason -and $target -and (Get-CrewTierProvider $Cfg $target) -eq 'ollama') {
+    return @{ tier = $Tier; localTier = $target; reason = $reason }
+  }
+  return @{ tier = $Tier }
 }
 
 function Read-CrewJobs {
@@ -181,28 +189,46 @@ function Get-CodexResetTime($Codex, $Cfg) {
   return $null
 }
 
-# The routing mode every session follows. Worst condition wins.
+function Get-CrewWeeklyPace($Usage, $Cfg, [datetime]$Now = (Get-Date)) {
+  if ($null -eq $Usage.weekly -or -not $Usage.weeklyResets) { return }
+  $reset = ([datetime]$Usage.weeklyResets).ToUniversalTime()
+  $nowUtc = $Now.ToUniversalTime()
+  if ($reset -le $nowUtc) { return }
+  $elapsed = [Math]::Max(0, ($nowUtc - $reset.AddDays(-7)).TotalDays / 7 * 100)
+  $margin = if ($null -eq $Cfg.routing.weeklyPaceMargin) { 10 } else { [double]$Cfg.routing.weeklyPaceMargin }
+  return @{ elapsedPct = $elapsed; overPace = $Usage.weekly -gt ($elapsed + $margin) }
+}
+
+function Test-CodexSaver($Codex, $Cfg, $Pace = (Get-CrewWeeklyPace $Codex $Cfg)) {
+  return ($Codex.fiveHour -ge [double]$Cfg.routing.codexSaverAt -or $Codex.weekly -ge [double]$Cfg.routing.codexSaverAt -or $Pace.overPace)
+}
+
 function Get-CrewMode($Claude, $Codex, $Cfg) {
   $r = $Cfg.routing
   $claudeMax = (@($Claude.fiveHour, $Claude.weekly) | Where-Object { $null -ne $_ } | Measure-Object -Maximum).Maximum
   $codexMax = (@($Codex.fiveHour, $Codex.weekly) | Where-Object { $null -ne $_ } | Measure-Object -Maximum).Maximum
   $codexOut = Test-CodexLimited $Codex $Cfg
+  $claudePace = Get-CrewWeeklyPace $Claude $Cfg
+  $codexPace = Get-CrewWeeklyPace $Codex $Cfg
+  $claudeSaver = $claudeMax -ge [double]$r.claudeSaverAt -or $claudePace.overPace
+  $codexSaver = Test-CodexSaver -Codex $Codex -Cfg $Cfg -Pace $codexPace
   $claudeCritical = $claudeMax -ge [double]$r.claudeCriticalAt
   $mode = if ($codexOut -and $claudeCritical) { 'both-low' }
           elseif ($claudeCritical) { 'claude-critical' }
           elseif ($codexOut) { 'codex-out' }
-          elseif ($claudeMax -ge [double]$r.claudeSaverAt) { 'claude-saver' }
-          elseif ($codexMax -ge [double]$r.codexSaverAt) { 'codex-saver' }
+          elseif ($codexSaver) { 'codex-saver' }
+          elseif ($claudeSaver) { 'claude-saver' }
           else { 'normal' }
   $advice = switch ($mode) {
     'normal' { 'Use Codex for larger work. Claude plans, briefs, reviews and integrates.' }
-    'claude-saver' { 'Claude is at or past 60% and keeps the last 15% for steering. Only plan, write briefs, review and apply patches. Delegate other work to local models or Codex. Keep replies short; use Haiku or Sonnet helpers only.' }
+    'claude-saver' { 'Claude reached its saver threshold or is over weekly pace. Only plan, write briefs, review and apply patches. Delegate other work to local models or Codex. Keep replies short; use Haiku or Sonnet helpers only.' }
     'claude-critical' { 'Claude is in its steering reserve (85% or more). Only review finished Codex jobs, apply or reject patches, write short briefs, and queue work with -Queue. No hands-on work or long explanations. Save a handoff note with crew-usage.ps1 -Handoff before the window runs out, and tell the user when Claude resets.' }
-    'codex-out' { 'Codex is at its limit. Queue Codex-only work with -Queue, or use Claude if it has room.' }
-    'codex-saver' { 'Codex is getting low. Prefer local models or the bulk tier, and run reviews only for risky changes. The hard tier is blocked until it resets.' }
+    'codex-out' { 'Codex is at its limit. Queue Codex-only work with -Queue.' }
+    'codex-saver' { 'Codex reached its saver threshold or is over weekly pace. Prefer local models and review only risky changes. The hard tier is blocked during saver mode.' }
     'both-low' { 'Claude is in its steering reserve (85% or more) and Codex is at its limit. Only review finished Codex jobs, apply or reject patches, write short briefs, and queue work with -Queue. No hands-on work or long explanations. Save a handoff note with crew-usage.ps1 -Handoff before the window runs out, and tell the user both reset times.' }
   }
-  [pscustomobject]@{ mode = $mode; advice = $advice; claudeMax = $claudeMax; codexMax = $codexMax; codexOut = $codexOut
+  if ($claudeSaver -and $mode -in 'codex-saver', 'codex-out') { $advice += ' Claude is also saving usage: keep replies short and focus on steering.' }
+  [pscustomobject]@{ mode = $mode; advice = $advice; claudeMax = $claudeMax; codexMax = $codexMax; codexOut = $codexOut; claudePace = $claudePace; codexPace = $codexPace
                      codexResets = (Get-CodexResetTime $Codex $Cfg) }
 }
 
@@ -212,7 +238,19 @@ function Enter-CrewLock([string]$Name, [int]$TimeoutMs) {
   $path = Join-Path $locks "$Name.lock"
   $timer = [Diagnostics.Stopwatch]::StartNew()
   do {
-    try { return [IO.File]::Open($path, 'OpenOrCreate', 'ReadWrite', 'None') }
+    try {
+      $gate = [IO.File]::Open("$path.gate", 'OpenOrCreate', 'ReadWrite', 'None')
+      try {
+        $stream = [IO.File]::Open($path, 'OpenOrCreate', 'ReadWrite', 'None')
+        try {
+          $owner = [Text.Encoding]::ASCII.GetBytes("$PID")
+          $stream.SetLength(0)
+          $stream.Write($owner, 0, $owner.Length)
+          $stream.Flush()
+          return $stream
+        } catch { $stream.Dispose(); throw }
+      } finally { $gate.Dispose() }
+    }
     catch [IO.IOException] {
       $remaining = $TimeoutMs - $timer.ElapsedMilliseconds
       if ($remaining -le 0) { break }
@@ -224,10 +262,35 @@ function Enter-CrewLock([string]$Name, [int]$TimeoutMs) {
 
 function Exit-CrewLock($Stream) { $Stream.Dispose() }
 
+function Remove-CrewStaleLock {
+  foreach ($file in Get-ChildItem -LiteralPath (Join-Path $script:CrewDir 'locks') -File -Filter '*.lock' -ErrorAction SilentlyContinue) {
+    $path = $file.FullName
+    try { $gate = [IO.File]::Open("$path.gate", 'OpenOrCreate', 'ReadWrite', 'None') }
+    catch [IO.IOException] { continue }
+    try {
+      try {
+        $reader = [IO.StreamReader]::new([IO.File]::Open($path, 'Open', 'Read', 'None'))
+        try { $owner = $reader.ReadToEnd() } finally { $reader.Dispose() }
+      } catch [IO.IOException] { continue }
+      $ownerId = 0
+      if ($owner -and (-not [int]::TryParse($owner, [ref]$ownerId) -or $ownerId -le 0 -or (Get-Process -Id $ownerId -ErrorAction SilentlyContinue))) { continue }
+      [IO.File]::Delete($path)
+      $file.Name
+    } finally { $gate.Dispose() }
+  }
+}
+
 function Test-CrewDispatcherRunning {
-  try { $lock = Enter-CrewLock 'dispatcher' 0 }
-  catch [TimeoutException] { return $true }
-  Exit-CrewLock $lock
+  $path = [IO.Path]::Combine($script:CrewDir, 'locks', 'dispatcher.lock')
+  try {
+    if (-not [IO.File]::Exists($path) -and -not [IO.File]::Exists("$path.gate")) { return $false }
+    $gate = [IO.File]::Open("$path.gate", 'OpenOrCreate', 'ReadWrite', 'None')
+    try { [IO.File]::Open($path, 'Open', 'Read', 'None').Dispose() }
+    finally { $gate.Dispose() }
+  }
+  catch [IO.FileNotFoundException] { return $false }
+  catch [IO.DirectoryNotFoundException] { return $false }
+  catch [IO.IOException] { return $true }
   return $false
 }
 
@@ -236,9 +299,7 @@ function Get-PwshPath {
   return Join-Path $PSHOME 'pwsh'
 }
 
-# Detach the dispatcher so it can outlive the session that queued the job.
-function Start-CrewDispatcher {
-  if (Test-CrewDispatcherRunning) { return 'running' }
+function Save-CrewDispatcherEnvironment {
   $snapshot = @{}
   foreach ($key in 'PATH', 'HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR') {
     $value = [Environment]::GetEnvironmentVariable($key)
@@ -249,11 +310,18 @@ function Start-CrewDispatcher {
   $pending = "$envFile.$PID.tmp"
   $snapshot | ConvertTo-Json | Set-Content -LiteralPath $pending -Encoding utf8
   [IO.File]::Move($pending, $envFile, $true)
+}
+
+# Detach the dispatcher so it can outlive the session that queued the job.
+function Start-CrewDispatcher([switch]$KeepEnvironment) {
+  if (Test-CrewDispatcherRunning) { return 'running' }
+  if (-not $KeepEnvironment) { Save-CrewDispatcherEnvironment }
   $pwsh = Get-PwshPath
   $script = Join-Path $script:CrewDir 'codex-dispatch.ps1'
   if ($IsWindows) {
     $cmd = "`"$pwsh`" -NoProfile -WindowStyle Hidden -File `"$script`""
-    $null = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = $script:CrewDir }
+    $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = $script:CrewDir } -ErrorAction Stop
+    if ($result.ReturnValue -ne 0) { throw "Could not start dispatcher (WMI code $($result.ReturnValue))." }
   }
   elseif ($IsLinux -and (Get-Command setsid -CommandType Application -ErrorAction SilentlyContinue)) {
     & /bin/sh -c 'setsid -f "$1" -NoProfile -File "$2" </dev/null >/dev/null 2>&1' sh $pwsh $script
@@ -262,6 +330,15 @@ function Start-CrewDispatcher {
     & /bin/sh -c 'nohup "$1" -NoProfile -File "$2" </dev/null >/dev/null 2>&1 &' sh $pwsh $script
   }
   return 'started'
+}
+
+function Write-CrewLog([string]$Path, [string]$Text) {
+  $maxKB = (Read-CrewConfig).dispatcherLogMaxKB
+  if ($null -eq $maxKB) { $maxKB = 256 }
+  if ((Test-Path -LiteralPath $Path) -and (Get-Item -LiteralPath $Path).Length -gt ([double]$maxKB * 1KB)) {
+    Move-Item -LiteralPath $Path -Destination "$Path.1" -Force
+  }
+  Add-Content -LiteralPath $Path -Value "$((Get-Date).ToString('s'))  $Text" -Encoding utf8
 }
 
 function Stop-CrewProcessTree($Process) {
@@ -299,4 +376,10 @@ function Get-CodexLaunch {
 }
 
 function Format-Pct($Value) { if ($null -eq $Value) { '?' } else { '{0:0}%' -f $Value } }
+function Format-CrewWeek($Usage, $Pace) {
+  $text = 'week ' + (Format-Pct $Usage.weekly)
+  if ($Pace) { $text += ' (pace ' + (Format-Pct $Pace.elapsedPct) + ')' }
+  if ($Pace.overPace) { $text += ' over pace' }
+  return $text
+}
 function Format-At($When) { if (-not $When) { '?' } elseif (([datetime]$When).Date -eq (Get-Date).Date) { ([datetime]$When).ToString('HH:mm') } else { ([datetime]$When).ToString('ddd HH:mm') } }

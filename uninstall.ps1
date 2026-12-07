@@ -2,6 +2,7 @@
 <#
 .SYNOPSIS
   Removes the crew rules from ~/.claude/CLAUDE.md and the crew status line from settings.json.
+  Removes the heartbeat schedule if installed.
   With -RemoveFiles it also deletes ~/.claude/codex-crew (job history included).
   Changed files are backed up first as <file>.bak-<timestamp>.
 #>
@@ -11,6 +12,13 @@ $ErrorActionPreference = 'Stop'
 $claudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }
 $crew = Join-Path $claudeDir 'codex-crew'
 $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
+
+$heartbeatReceipt = Join-Path $crew 'heartbeat.installed'
+if (Test-Path -LiteralPath $heartbeatReceipt) {
+  . (Join-Path $PSScriptRoot 'crew' 'crew-heartbeat-schedule.ps1')
+  Set-CrewHeartbeatSchedule -Remove
+  Remove-Item -LiteralPath $heartbeatReceipt
+}
 
 $claudeMd = Join-Path $claudeDir 'CLAUDE.md'
 if (Test-Path -LiteralPath $claudeMd) {

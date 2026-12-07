@@ -77,6 +77,34 @@ Check 'mode normal' ($u -match 'Mode:\s+normal') $u
 
 Write-Output '=== read job ==='
 . (Join-Path $crew 'crew-lib.ps1')
+. (Join-Path $crew 'crew-heartbeat-schedule.ps1')
+$weekReset = [datetime]::UtcNow.AddDays(5.32).ToLocalTime()
+Save-ClaudeUsage 10 ((Get-Date).AddHours(1)) 49 $weekReset 'test'
+$pace = Get-CrewMode (Get-ClaudeUsage) (Get-CodexUsage) $cfg
+Check 'Claude over weekly pace triggers saver below the absolute threshold' ($pace.mode -eq 'claude-saver' -and $pace.claudePace.overPace)
+$usagePace = pwsh -NoProfile -File (Join-Path $crew 'crew-usage.ps1') | Out-String
+$boardPace = pwsh -NoProfile -File (Join-Path $crew 'codex-jobs.ps1') | Out-String
+Check 'usage and board show weekly pace' ($usagePace -match 'week 49% \(pace 24%\) over pace' -and $boardPace -match 'week 49% \(pace 24%\) over pace')
+Save-ClaudeUsage 10 ((Get-Date).AddHours(1)) 49 ((Get-Date).AddDays(-1)) 'test'
+Check 'expired weekly reading does not trigger saver' ((Get-CrewMode (Get-ClaudeUsage) (Get-CodexUsage) $cfg).mode -eq 'normal')
+$rollout = Join-Path $day 'rollout-test.jsonl'
+$originalLog = Get-Content -LiteralPath $rollout -Raw
+$pacedLog = $originalLog | ConvertFrom-Json -DateKind String
+$pacedLog.payload.rate_limits.secondary.used_percent = 49.0
+$pacedLog.payload.rate_limits.secondary.resets_at = ([DateTimeOffset]$weekReset).ToUnixTimeSeconds()
+$pacedLog | ConvertTo-Json -Depth 8 -Compress | Set-Content -LiteralPath $rollout
+$pace = Get-CrewMode (Get-ClaudeUsage) (Get-CodexUsage) $cfg
+Check 'Codex over weekly pace triggers saver below the absolute threshold' ($pace.mode -eq 'codex-saver' -and $pace.codexPace.overPace)
+Set-Content -LiteralPath $rollout -Value $originalLog -NoNewline
+
+$windowsSchedule = Get-CrewHeartbeatSchedule 'Windows' 'C:\Program Files\pwsh.exe' 'C:\Some Folder\crew-heartbeat.ps1'
+Check 'Windows heartbeat builds one replaceable hidden ten-minute task' (($windowsSchedule.register -join ' ') -ceq '/Create /SC MINUTE /MO 10 /TN codex-crew-heartbeat /TR "C:\Program Files\pwsh.exe" -NoProfile -WindowStyle Hidden -File "C:\Some Folder\crew-heartbeat.ps1" /F' -and ($windowsSchedule.remove -join ' ') -eq '/Delete /TN codex-crew-heartbeat /F')
+$macSchedule = Get-CrewHeartbeatSchedule 'macOS' '/opt/bin/pwsh' '/home/test/A & B/crew-heartbeat.ps1' $env:HOME '501'
+$plist = [xml]$macSchedule.plist
+Check 'macOS heartbeat builds a user LaunchAgent with escaped arguments and a 600-second interval' ($plist.plist.dict.integer -eq '600' -and $plist.plist.dict.array.string[-1] -eq '/home/test/A & B/crew-heartbeat.ps1' -and $macSchedule.register[1] -eq 'gui/501' -and $macSchedule.remove[1] -eq 'gui/501/com.codex-crew.heartbeat' -and $macSchedule.path -like '*com.codex-crew.heartbeat.plist')
+$linuxSchedule = Get-CrewHeartbeatSchedule 'Linux' '/opt/bin/pwsh' '/home/test/A 100%/crew-heartbeat.ps1'
+Check 'Linux heartbeat quotes the command and tags the ten-minute entry' ($linuxSchedule.line -ceq "*/10 * * * * '/opt/bin/pwsh' -NoProfile -File '/home/test/A 100\%/crew-heartbeat.ps1' # codex-crew-heartbeat")
+
 if ($IsWindows) {
   $stub = Join-Path (Split-Path $env:HOME) 'bin/node_modules/@openai/codex/bin/codex.js'
   if ((Get-CodexLaunch).PrefixArgs[0] -ne $stub) { throw 'Refusing to run jobs without the test Codex entry point.' }
@@ -108,7 +136,19 @@ $env:STUB_SLEEP = '2'
 Write-Output '=== local jobs ==='
 $server = Start-TestOllama
 try {
+  $firstLocal = pwsh -NoProfile -File $task -Name 'local-first bulk' -Repo $work -Mode read -Tier bulk -BriefFile $brief 2>&1 | Out-String
+  $localJob = Read-CrewJobs | Where-Object { $_.name -eq 'local-first bulk' }
+  Check 'ready Ollama gets bulk by default and records local-first' ($LASTEXITCODE -eq 0 -and $localJob.tier -eq 'local' -and $localJob.fallbackFrom -eq 'bulk' -and $localJob.reason -eq 'local-first') $firstLocal
+  Check 'standard prefers local-plus and hard never maps' ((Get-CrewWorkerTier $cfg 'standard' 'read' $false $false $false).localTier -eq 'local-plus' -and -not (Get-CrewWorkerTier $cfg 'hard' 'read' $false $true $true).localTier)
+  $cfg.routing.localFirst = $false
+  Check 'Codex saver maps both bulk and standard with local-first off' ((Get-CrewWorkerTier $cfg 'standard' 'read' $false $true $false).localTier -eq 'local-plus' -and (Get-CrewWorkerTier $cfg 'bulk' 'read' $false $true $false).localTier -eq 'local')
+  $cfg.routing.localFirst = $true
+  $force = pwsh -NoProfile -File $task -Name 'forced Codex' -Repo $work -Mode read -Tier bulk -NoLocal -BriefFile $brief 2>&1 | Out-String
+  $forceJob = Read-CrewJobs | Where-Object { $_.name -eq 'forced Codex' }
+  Check 'NoLocal uses Codex even with ready Ollama' ($LASTEXITCODE -eq 0 -and $forceJob.provider -eq 'codex' -and $forceJob.noLocal -and -not $forceJob.fallbackFrom) $force
   Set-CodexLimited (Get-Date).AddMinutes(5) 'local jobs test'
+  $forcedLimit = pwsh -NoProfile -File $task -Name 'forced Codex limit' -Repo $work -Mode read -Tier bulk -NoLocal -BriefFile $brief 2>&1 | Out-String
+  Check 'NoLocal does not fall back when Codex is limited' ($LASTEXITCODE -eq 5 -and $forcedLimit -match 'Codex is at its usage limit') $forcedLimit
   $local = pwsh -NoProfile -File $task -Name 'local test' -Repo $work -Mode read -Tier local -BriefFile $brief 2>&1 | Out-String
   Check 'local job runs while Codex is limited' ($LASTEXITCODE -eq 0 -and $local -match 'DONE' -and $local -notmatch 'Codex usage now') $local
   $argsLog = Get-Content (Join-Path $env:HOME 'stub-args.log')
@@ -167,9 +207,8 @@ Check 'limit hit -> requeued (exit 6)' ($code -eq 6) "exit $code $l"
 Check 'limit marker written' (Test-Path (Join-Path $crew 'codex-limited.json'))
 
 Write-Output '=== queue + dispatcher resume after reset ==='
-# Shorten the marker so the "reset" happens in 15 seconds.
-Set-CodexLimited (Get-Date).AddSeconds(15) 'test'
-$q = pwsh -NoProfile -File $task -Name 'queued test' -Repo $work -Mode read -Tier bulk -BriefFile (Join-Path $env:HOME 'brief.md') -Session t -Queue 2>&1 | Out-String
+Set-CodexLimited (Get-Date).AddMinutes(5) 'test'
+$q = pwsh -NoProfile -File $task -Name 'queued test' -Repo $work -Mode read -Tier bulk -BriefFile (Join-Path $env:HOME 'brief.md') -Session t -Queue -NoLocal 2>&1 | Out-String
 Check 'queued (exit 6)' ($LASTEXITCODE -eq 6) $q
 Start-Sleep -Seconds 3
 Check 'dispatcher running after caller exited' ((Test-CrewDispatcherRunning) -eq $true)
@@ -177,6 +216,16 @@ $snapshot = Get-Content -LiteralPath (Join-Path $crew 'dispatcher-env.json') -Ra
 $keys = 'PATH', 'HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR'
 Check 'dispatcher saved only its four environment variables' ($snapshot.Count -eq $keys.Count)
 foreach ($key in $keys) { Check "dispatcher saved $key" ($snapshot[$key] -ceq [Environment]::GetEnvironmentVariable($key)) }
+$dispatchLog = Join-Path $crew 'dispatcher.log'
+$dispatcherLine = Select-String -LiteralPath $dispatchLog -Pattern 'dispatcher started \(pid (\d+)\)' | Select-Object -Last 1
+$dispatcher = Get-Process -Id ([int]$dispatcherLine.Matches[0].Groups[1].Value) -ErrorAction Stop
+$dispatcher.Kill(); $dispatcher.WaitForExit()
+Check 'dispatcher is stopped with jobs still queued' (-not (Test-CrewDispatcherRunning) -and @(Read-CrewJobs | Where-Object { $_.status -eq 'queued' }).Count -gt 0)
+$heartbeatLog = Join-Path $crew 'heartbeat.log'
+$heartbeat = Join-Path $crew 'crew-heartbeat.ps1'
+$tick = pwsh -NoProfile -File $heartbeat 2>&1 | Out-String
+Check 'heartbeat quietly starts dispatcher and removes its stale lock' ($LASTEXITCODE -eq 0 -and -not $tick.Trim() -and (Get-Content -LiteralPath $heartbeatLog -Raw) -match 'removed stale locks: .*dispatcher\.lock.*; started dispatcher') $tick
+Set-CodexLimited (Get-Date).AddSeconds(10) 'test'
 $deadline = (Get-Date).AddSeconds(150); $doneBoth = $false
 while ((Get-Date) -lt $deadline) {
   $j = @(Read-CrewJobs | Where-Object { $_.name -in 'queued test', 'limit test' })
@@ -184,6 +233,8 @@ while ((Get-Date) -lt $deadline) {
   Start-Sleep -Seconds 5
 }
 Check 'queued and requeued jobs ran after reset' $doneBoth (Get-Content (Join-Path $crew 'dispatcher.log') -Raw)
+$resumed = Read-CrewJobs | Where-Object { $_.name -eq 'queued test' }
+Check 'queued retry preserves NoLocal' ($resumed.status -eq 'done' -and $resumed.noLocal -and $resumed.provider -eq 'codex')
 
 Write-Output '=== timeout kills the process tree ==='
 $env:STUB_SLEEP = '300'
