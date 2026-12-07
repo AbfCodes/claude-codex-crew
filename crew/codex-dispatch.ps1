@@ -26,8 +26,6 @@ try {
   Write-DispatchLog "dispatcher started (pid $PID)"
   $runner = Join-Path $PSScriptRoot 'codex-task.ps1'
   $pwsh = Get-PwshPath
-  $window = @{}
-  if ($IsWindows) { $window.WindowStyle = 'Hidden' }
   $idleSince = Get-Date
   $lastNote = ''
   while ($true) {
@@ -36,7 +34,7 @@ try {
     $queued = @($jobs | Where-Object { $_.status -eq 'queued' } | Sort-Object { $_.queuedAt })
     if ($queued.Count -eq 0) {
       if (((Get-Date) - $idleSince).TotalMinutes -ge [double]$cfg.dispatcherIdleExitMin) { Write-DispatchLog 'queue empty, exiting'; break }
-      Start-Sleep -Seconds 30; continue
+      Start-Sleep -Seconds $cfg.dispatcherPollSeconds; continue
     }
     $idleSince = Get-Date
     $running = @($jobs | Where-Object { Test-JobAlive $_ })
@@ -60,7 +58,11 @@ try {
       if ($free[$provider] -le 0) { continue }
       if ($provider -eq 'ollama' -and -not $ollamaReady) { continue }
       if ($provider -eq 'codex' -and $codexOut) { continue }
-      Start-Process -FilePath $pwsh -ArgumentList @('-NoProfile', '-File', "`"$runner`"", '-RunQueued', $q.id) @window | Out-Null
+      if ($IsWindows) {
+        $launch = Get-CrewHeadlessLaunch -Pwsh $pwsh -ScriptPath $runner -ScriptArgs @('-RunQueued', $q.id)
+        Start-Process -FilePath $launch.FilePath -ArgumentList $launch.ArgumentList | Out-Null
+      }
+      else { Start-Process -FilePath $pwsh -ArgumentList @('-NoProfile', '-File', "`"$runner`"", '-RunQueued', $q.id) | Out-Null }
       $free[$provider]--
       Write-DispatchLog "started queued job $($q.id) '$($q.name)'"
       $lastNote = ''
@@ -69,7 +71,8 @@ try {
       $note = "waiting on Codex jobs: usage limit until $(Format-At (Get-CodexResetTime $codex $cfg))"
       if ($note -ne $lastNote) { Write-DispatchLog $note; $lastNote = $note }
     }
-    Start-Sleep -Seconds 30
+    $pollSeconds = if ($codexOut) { $cfg.dispatcherLimitedPollSeconds } else { $cfg.dispatcherPollSeconds }
+    Start-Sleep -Seconds $pollSeconds
   }
 }
 finally { Exit-CrewLock $lock }

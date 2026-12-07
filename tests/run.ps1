@@ -1,6 +1,7 @@
 #Requires -Version 7.5
 $ErrorActionPreference = 'Stop'
 if (-not $IsWindows) { throw 'Use bash tests/run.sh on Linux or macOS.' }
+$timer = [Diagnostics.Stopwatch]::StartNew()
 
 $repo = Split-Path $PSScriptRoot
 $temp = [IO.Directory]::CreateTempSubdirectory('crewtest.')
@@ -57,4 +58,5 @@ try {
     Remove-Item -LiteralPath $target -Recurse -Force
   }
 }
+Write-Output ('Total suite duration: {0:F1} seconds' -f $timer.Elapsed.TotalSeconds)
 exit $suiteExit

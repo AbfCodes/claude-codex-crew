@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codex Crew Roadmap</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Spectral:wght@500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE an open-source project's public roadmap: confident, specific, honest about status
+   IDEA a transit line map: each release is a station on one line, the train is at the current one
+   PICTURE the release line across the top with progress per station; click a station to open it
+   COLOUR white ground, ink; shipped ultramarine, in progress burnt orange, planned signal red outline, later grey
+   TYPE Spectral 500 headings + Inter
+   LAYOUT title and vision, the line, the open milestone, filter by area, principles, contribute */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#ecebf3);--muted:light-dark(#5b5f6b,#a3a6b8);--line:light-dark(#d9dbe2,#2a2d40);--panel:light-dark(#f3f4f8,#151728);--done:light-dark(#1d2bd8,#7c87ff);--now:light-dark(#b45309,#f59e4b);--next:light-dark(#d93a1f,#ff6e52);--later:light-dark(#8a8fa0,#6c7086)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(26px,4vw,52px) max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-family:Spectral,Georgia,serif;font-weight:500;line-height:1.08;letter-spacing:-.02em;margin:0}
+h1{font-size:clamp(34px,4.6vw,52px);max-width:20ch}
+h2{font-size:clamp(24px,2.8vw,32px);margin-bottom:12px}
+h3{font-size:20px;margin-bottom:6px}
+p{margin:0 0 10px;max-width:70ch}
+.lede{color:var(--muted);font-size:17.5px;margin-top:12px;max-width:62ch}
+.stats{display:flex;flex-wrap:wrap;gap:12px 32px;margin-top:22px}
+.stat b{display:block;font:600 30px/1.1 Spectral,Georgia,serif}
+.stat span{font-size:14px;color:var(--muted)}
+.linebox{overflow-x:auto;margin-top:30px}
+.line{position:relative;display:grid;grid-template-columns:repeat(7,minmax(130px,1fr));gap:0;min-width:900px;padding-top:6px}
+.line::before{content:"";position:absolute;left:3%;right:3%;top:27px;height:4px;background:var(--line);border-radius:2px}
+.line .fill{position:absolute;left:3%;top:27px;height:4px;background:var(--done);border-radius:2px}
+.st{position:relative;background:none;border:0;padding:0 6px;text-align:center;cursor:pointer;color:inherit;font:inherit}
+.st .dot{display:block;width:26px;height:26px;margin:9px auto 12px;border-radius:50%;border:4px solid var(--later);background:var(--bg);position:relative;z-index:1}
+.st[data-s=done] .dot{background:var(--done);border-color:var(--done)}
+.st[data-s=now] .dot{border-color:var(--now);box-shadow:0 0 0 6px color-mix(in srgb,var(--now) 22%,transparent)}
+.st[data-s=next] .dot{border-color:var(--next)}
+.st b{display:block;font-size:15px}
+.st small{display:block;font-size:13px;color:var(--muted)}
+.st .bar{display:block;height:6px;background:var(--line);border-radius:3px;margin:8px 18% 0;overflow:hidden}
+.st .bar i{display:block;height:100%;background:var(--done)}
+.st[data-s=now] .bar i{background:var(--now)}
+.st[aria-pressed=true] b{text-decoration:underline;text-decoration-thickness:2px;text-underline-offset:4px}
+.st:focus-visible{outline:2px solid var(--done);outline-offset:4px;border-radius:8px}
+.ms{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:28px;margin-top:28px;background:var(--panel);border-radius:16px;padding:clamp(18px,3vw,30px)}
+.ms .tag{display:inline-block;font-size:13px;font-weight:700;padding:3px 10px;border-radius:999px;margin-bottom:8px}
+.t-done{background:color-mix(in srgb,var(--done) 15%,transparent);color:var(--done)}
+.t-now{background:color-mix(in srgb,var(--now) 18%,transparent);color:var(--now)}
+.t-next{background:color-mix(in srgb,var(--next) 14%,transparent);color:var(--next)}
+.t-later{background:color-mix(in srgb,var(--later) 18%,transparent);color:var(--later)}
+.items{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:8px}
+.items li{display:grid;grid-template-columns:22px minmax(0,1fr) auto;gap:10px;align-items:start;background:var(--bg);border-radius:10px;padding:10px 12px}
+.items li.hide{display:none}
+.ck{width:18px;height:18px;border-radius:50%;border:2px solid var(--later);margin-top:2px}
+.ck.y{background:var(--done);border-color:var(--done)}
+.ck.w{border-color:var(--now);background:conic-gradient(var(--now) 0 50%,transparent 0)}
+.items .area{font-size:12px;font-weight:600;color:var(--muted);white-space:nowrap}
+.items .why{display:block;font-size:14px;color:var(--muted)}
+.side h3{font-size:17px}
+.side p{font-size:14.5px}
+.filters{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0 0}
+.filters button{font:600 13.5px Inter,sans-serif;min-height:36px;padding:0 12px;border-radius:999px;border:1.5px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+.filters button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.cols{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.col{background:var(--panel);border-radius:14px;padding:16px 18px;border-top:4px solid var(--later)}
+.col.done{border-color:var(--done)}.col.now{border-color:var(--now)}.col.next{border-color:var(--next)}
+.col ul{margin:8px 0 0;padding-left:18px;font-size:14.5px}
+.col li{margin:4px 0}
+.alt{background:var(--panel)}
+.alt .col,.alt .pr{background:var(--bg)}
+.prs{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:12px}
+.pr{background:var(--panel);border-radius:14px;padding:16px}
+.pr b{display:block;font-family:Spectral,Georgia,serif;font-size:19px;font-weight:500;margin-bottom:4px}
+.pr span{font-size:14px;color:var(--muted)}
+.cta{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}
+.cta a{display:inline-flex;align-items:center;min-height:44px;padding:0 18px;border-radius:10px;font-weight:600;text-decoration:none;border:1.5px solid var(--ink);color:var(--ink)}
+.cta a.primary{background:var(--ink);color:var(--bg)}
+.note{font-size:13.5px;color:var(--muted)}
+@media(max-width:960px){.ms{grid-template-columns:minmax(0,1fr)}.cols{grid-template-columns:repeat(2,minmax(0,1fr))}.prs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.cols,.prs{grid-template-columns:minmax(0,1fr)}.items li{grid-template-columns:22px minmax(0,1fr)}.items .area{grid-column:2}}
+</style>
+</head>
+<body>
+<section class="band">
+ <div class="wrap">
+  <h1>A local-first control room for Claude, Codex and local coding agents</h1>
+  <p class="lede">claude-codex-crew turns Claude into the lead and Codex and local models into a crew that works inside clear limits. This is where it has been and where it is going. Click a station on the line to open that release.</p>
+  <div class="stats" id="stats"></div>
+  <div class="linebox"><div class="line" id="line"><span class="fill" id="fill"></span></div></div>
+  <div class="ms" id="ms"></div>
+ </div>
+</section>
+
+<section class="band alt">
+ <div class="wrap">
+  <h2>Now, next, later</h2>
+  <div class="cols" id="cols"></div>
+ </div>
+</section>
+
+<section class="band">
+ <div class="wrap">
+  <h2>What guides every release</h2>
+  <div class="prs">
+   <div class="pr"><b>Local first</b><span>Runs on your machine. No cloud account beyond the tools you already pay for; the dashboard binds to localhost only.</span></div>
+   <div class="pr"><b>Human in control</b><span>Workers never touch your files directly. Every change is a patch that is reviewed, tested and approved.</span></div>
+   <div class="pr"><b>Everything visible</b><span>What runs, who runs it, why it was routed there and why it is waiting are always one click away.</span></div>
+   <div class="pr"><b>Policy before power</b><span>Limits, allowed files, sandboxes and approvals are enforced by code, not by asking a model nicely.</span></div>
+   <div class="pr"><b>Spend wisely</b><span>Free local models do the heavy lifting; paid plans are paced across the week and kept for what needs them.</span></div>
+  </div>
+ </div>
+</section>
+
+<section class="band alt">
+ <div class="wrap">
+  <h2>Help shape it</h2>
+  <p>The project is MIT licensed and open to contributions. Pick a roadmap issue, propose an idea in Discussions, or run the test suite on your platform and report what breaks.</p>
+  <div class="cta">
+   <a class="primary" href="https://github.com/AbfCodes/claude-codex-crew/issues?q=is%3Aopen+label%3Aroadmap">Roadmap issues</a>
+   <a href="https://github.com/AbfCodes/claude-codex-crew/discussions">Discussions</a>
+   <a href="https://github.com/AbfCodes/claude-codex-crew/blob/main/CONTRIBUTING.md">Contributing guide</a>
+   <a href="https://github.com/AbfCodes/claude-codex-crew">Repository</a>
+  </div>
+  <p class="note" style="margin-top:16px">Status reflects the repository on 8 December 2026. Releases after v0.2 are plans, not promises, and carry no dates.</p>
+ </div>
+</section>
+
+<script>
+{
+const esc = t => String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// s: done | now | next | later ; item state: y done, w in progress, n not started
+const M = [
+ {v:'v0.1',name:'Foundation',s:'done',when:'Shipped Dec 2026',goal:'Claude leads, Codex works, inside hard limits.',items:[
+  ['y','Runner with tiers, modes and a sandbox per mode','Routing','Every job goes through one script that picks model, effort and limits.'],
+  ['y','Limits: 3 jobs at once, 5 hard jobs a day, time limits, secret checks','Safety',''],
+  ['y','Usage-aware routing and the steering reserve','Routing','Work moves to whichever plan has room.'],
+  ['y','Queue, dispatcher and handoff notes','Reliability','Jobs wait for a reset and start by themselves.'],
+  ['y','Jobs board and status line','UI',''],
+  ['y','Windows, macOS and Linux scripts; installer and uninstaller','Platform',''],
+  ['y','End-to-end tests without a Codex account; CI on three systems','Quality','']]},
+ {v:'v0.2',name:'Local first',s:'now',when:'Finishing now',goal:'Free local models take the heavy lifting; paid plans are paced.',items:[
+  ['y','Local model tiers on Ollama (4B and 9B)','Workers','Runs through Codex\'s local mode on your GPU.'],
+  ['y','Local-first routing with automatic fallback','Routing','Bulk and standard work go local unless told otherwise.'],
+  ['y','Weekly pacing for Claude and Codex','Routing','A plan ahead of its weekly pace switches to saver mode.'],
+  ['y','Heartbeat scheduled task and Claude auto-resume','Reliability',''],
+  ['w','Headless background processes on Windows','Platform','No empty terminal windows.'],
+  ['w','Output guards: allowed files, no added byte-order marks','Safety','Found in a real end-to-end run with a local model.'],
+  ['w','Control Room: local read-only dashboard','UI','What runs, who, what waits and why, what needs review.'],
+  ['w','Master overview, roadmap and consolidated docs','Docs','']]},
+ {v:'v0.3',name:'Control plane',s:'next',when:'Next',goal:'A durable core that any agent can plug into.',items:[
+  ['n','Provider-neutral adapter interface','Workers','Claude Code, Codex and local models behind one contract.'],
+  ['n','Append-only event log in SQLite','Reliability','The source of truth for jobs, messages, usage and decisions.'],
+  ['n','Resumable sessions after a crash','Reliability','Continue from the last event instead of starting over.'],
+  ['n','Task lifecycle: planned, dispatched, working, submitted, reviewed, approved, applied','Routing',''],
+  ['n','File claims for safe parallel work','Safety','Two workers never edit the same files silently.'],
+  ['n','Per-task policy: paths, commands, network, approval','Safety',''],
+  ['n','Provider health checks','Workers','']]},
+ {v:'v0.4',name:'Control Room',s:'later',when:'Planned',goal:'See and steer everything from one screen.',items:[
+  ['n','Approval queue and patch inspector with apply and reject','UI',''],
+  ['n','Agent communication graph','UI','Claude, Codex, local models and you as one conversation map.'],
+  ['n','Parallel-work swimlanes and a usage and reset timeline','UI',''],
+  ['n','Routing explanations: why this worker, why this wait','Routing',''],
+  ['n','Task replay and searchable history','Reliability','']]},
+ {v:'v0.5',name:'More workers',s:'later',when:'Planned',goal:'Bring the agents and models you already use.',items:[
+  ['n','Adapters for LM Studio, llama.cpp and OpenAI-compatible servers','Workers',''],
+  ['n','AgentBridge-compatible provider adapter','Workers',''],
+  ['n','Automatic model capability detection','Workers',''],
+  ['n','Local model benchmark panel','UI','Pick models by measured speed and quality on your hardware.']]},
+ {v:'v1.0',name:'Stable',s:'later',when:'Planned',goal:'Dependable on every platform, extensible by others.',items:[
+  ['n','Full macOS and Linux parity, tested daily','Platform',''],
+  ['n','Plugin SDK for third-party agents','Workers',''],
+  ['n','Documentation site and examples','Docs',''],
+  ['n','Multi-project dashboard','UI','']]},
+ {v:'Beyond',name:'Ideas',s:'later',when:'Exploring',goal:'Where a community could take it.',items:[
+  ['n','Remote workers and team sharing','Platform',''],
+  ['n','Cost analytics and provider comparison','Routing',''],
+  ['n','Learning retry strategies from history','Routing','']]}
+];
+const AREAS = ['All', ...new Set(M.flatMap(m => m.items.map(i => i[2])))];
+let open = 'v0.2', area = 'All';
+const pct = m => Math.round(100 * m.items.reduce((a, i) => a + (i[0] === 'y' ? 1 : i[0] === 'w' ? .5 : 0), 0) / m.items.length);
+const done = M.flatMap(m => m.items).filter(i => i[0] === 'y').length, total = M.flatMap(m => m.items).length;
+document.getElementById('stats').innerHTML = [[M.filter(m => m.s === 'done').length + ' shipped', 'releases'],[done + ' of ' + total, 'roadmap items done'],[pct(M[1]) + '%', 'of v0.2 complete'],['MIT', 'open source']].map(s => `<div class="stat"><b>${esc(s[0])}</b><span>${esc(s[1])}</span></div>`).join('');
+const line = document.getElementById('line');
+line.insertAdjacentHTML('beforeend', M.map(m => `<button class="st" type="button" data-v="${esc(m.v)}" data-s="${m.s}" aria-pressed="${m.v === open}"><span class="dot"></span><b>${esc(m.v)}</b><small>${esc(m.name)}</small><span class="bar"><i style="width:${pct(m)}%"></i></span></button>`).join(''));
+const nowIdx = M.findIndex(m => m.s === 'now');
+document.getElementById('fill').style.width = `${(nowIdx + .5) / M.length * 94}%`;
+const tagCls = {done:'t-done',now:'t-now',next:'t-next',later:'t-later'};
+const tagTxt = {done:'Shipped',now:'In progress',next:'Next',later:'Planned'};
+function renderMs() {
+ const m = M.find(x => x.v === open);
+ const ck = s => `<span class="ck ${s === 'y' ? 'y' : s === 'w' ? 'w' : ''}" aria-label="${s === 'y' ? 'done' : s === 'w' ? 'in progress' : 'not started'}"></span>`;
+ document.getElementById('ms').innerHTML = `<div><span class="tag ${tagCls[m.s]}">${tagTxt[m.s]} · ${esc(m.when)}</span><h2>${esc(m.v)} · ${esc(m.name)}</h2><p>${esc(m.goal)}</p>
+  <div class="filters" id="filters">${AREAS.map(a => `<button type="button" data-a="${esc(a)}" aria-pressed="${a === area}">${esc(a)}</button>`).join('')}</div>
+  <ul class="items">${m.items.map(i => `<li data-a="${esc(i[2])}" class="${area !== 'All' && i[2] !== area ? 'hide' : ''}">${ck(i[0])}<span>${esc(i[1])}${i[3] ? `<span class="why">${esc(i[3])}</span>` : ''}</span><span class="area">${esc(i[2])}</span></li>`).join('')}</ul></div>
+  <div class="side"><h3>Progress</h3><p><b style="font:600 34px Spectral,Georgia,serif">${pct(m)}%</b><br>${m.items.filter(i => i[0] === 'y').length} done, ${m.items.filter(i => i[0] === 'w').length} in progress, ${m.items.filter(i => i[0] === 'n').length} to do.</p><h3 style="margin-top:14px">How to help</h3><p>${m.s === 'done' ? 'Shipped. Report bugs on your platform in Issues.' : m.s === 'now' ? 'Try the release candidate on Windows and report anything odd.' : 'Comment on the roadmap issue for any item you care about, or propose a design in Discussions.'}</p></div>`;
+ document.getElementById('filters').addEventListener('click', e => { const a = e.target.closest('button')?.dataset.a; if (!a) return; area = a; renderMs(); });
+}
+line.addEventListener('click', e => { const b = e.target.closest('.st'); if (!b) return; open = b.dataset.v; line.querySelectorAll('.st').forEach(x => x.setAttribute('aria-pressed', x.dataset.v === open)); renderMs(); });
+line.addEventListener('keydown', e => { if (!['ArrowRight','ArrowLeft'].includes(e.key)) return; const bs = [...line.querySelectorAll('.st')]; const i = bs.indexOf(document.activeElement); if (i < 0) return; const n = bs[(i + (e.key === 'ArrowRight' ? 1 : bs.length - 1)) % bs.length]; n.focus(); n.click(); });
+const COLS = [['done','Done','shipped in v0.1 and v0.2',M.filter(m => m.s !== 'later' && m.s !== 'next').flatMap(m => m.items.filter(i => i[0] === 'y').map(i => i[1])).slice(0, 8)],['now','Now','finishing v0.2',M[1].items.filter(i => i[0] === 'w').map(i => i[1])],['next','Next','v0.3 control plane',M[2].items.map(i => i[1])],['later','Later','v0.4 and beyond',M.slice(3).flatMap(m => m.items.slice(0, 2).map(i => i[1]))]];
+document.getElementById('cols').innerHTML = COLS.map(c => `<div class="col ${c[0]}"><span class="note">${esc(c[2])}</span><h3>${esc(c[1])}</h3><ul>${c[3].map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>`).join('');
+renderMs();
+}
+</script>
+</body>
+</html>
