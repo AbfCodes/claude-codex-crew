@@ -19,6 +19,10 @@
 
   Exit codes: 0 done, 1 failed, 2 timed out, 3 refused by a limit, 4 bad input,
               5 Codex is at its usage limit (rerun with -Queue), 6 queued.
+.PARAMETER AllowedFiles
+  Comma-separated repo-relative paths or PowerShell wildcard patterns for write jobs.
+  Use forward slashes (backslashes are normalised). Matching is case-insensitive.
+  An empty list disables scope checking.
 #>
 [CmdletBinding(DefaultParameterSetName = 'New')]
 param(
@@ -33,6 +37,7 @@ param(
   [Parameter(ParameterSetName = 'New')][string]$Session = '',
   [Parameter(ParameterSetName = 'New')][switch]$Queue,
   [Parameter(ParameterSetName = 'New')][switch]$NoLocal,
+  [Parameter(ParameterSetName = 'New')][string]$AllowedFiles,
   [Parameter(ParameterSetName = 'Queued', Mandatory)][string]$RunQueued
 )
 
@@ -57,6 +62,123 @@ function ConvertTo-ProcessArg([string]$Arg) {
   return $Arg
 }
 
+function Start-GitRead([string]$Dir, [string[]]$Arguments) {
+  $startInfo = [Diagnostics.ProcessStartInfo]::new('git')
+  $startInfo.WorkingDirectory = $Dir
+  $startInfo.RedirectStandardOutput = $true
+  $startInfo.StandardOutputEncoding = [Text.Encoding]::UTF8
+  $startInfo.UseShellExecute = $false
+  $startInfo.CreateNoWindow = $true
+  foreach ($argument in $Arguments) { $startInfo.ArgumentList.Add($argument) }
+  return [Diagnostics.Process]::Start($startInfo)
+}
+
+function Get-GitPathList([string]$Dir, [string[]]$Arguments) {
+  $process = Start-GitRead -Dir $Dir -Arguments $Arguments
+  try {
+    $output = $process.StandardOutput.ReadToEnd()
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) { throw "Could not list changed paths in $Dir." }
+    $output.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)
+  } finally { $process.Dispose() }
+}
+
+function Get-GitStatus([string]$Dir) {
+  Get-GitPathList -Dir $Dir -Arguments @('status', '--porcelain', '-z', '-uall', '--no-renames')
+}
+
+function Get-FilePrefix([IO.Stream]$Stream, [int]$Length) {
+  $reader = [IO.BinaryReader]::new($Stream, [Text.Encoding]::UTF8, $true)
+  try { return ,$reader.ReadBytes($Length) } finally { $reader.Dispose() }
+}
+
+function Test-Utf8Bom([byte[]]$Bytes) {
+  return $Bytes.Length -ge 3 -and $Bytes[0] -eq 0xEF -and $Bytes[1] -eq 0xBB -and $Bytes[2] -eq 0xBF
+}
+
+function Get-GuardPath([string]$Dir, [string]$Path) {
+  $root = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Dir))
+  $fullPath = [IO.Path]::GetFullPath([IO.Path]::Combine($root, $Path))
+  $parent = [IO.Path]::GetDirectoryName($fullPath)
+  while ($parent -and $parent -cne $root) {
+    $item = Get-Item -LiteralPath $parent -Force -ErrorAction SilentlyContinue
+    if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { return }
+    $parent = [IO.Path]::GetDirectoryName($parent)
+  }
+  if ($parent) { return $fullPath }
+}
+
+function Get-GuardFile([string]$Dir, [string]$Path) {
+  $fullPath = Get-GuardPath -Dir $Dir -Path $Path
+  if (-not $fullPath) { return }
+  $item = Get-Item -LiteralPath $fullPath -Force -ErrorAction SilentlyContinue
+  if ($item -is [IO.FileInfo] -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $item.FullName }
+}
+
+function Remove-OutOfScopeChange([string]$Dir, [string]$Path) {
+  $headType = & git -C $Dir cat-file -t "HEAD:$Path" 2>$null
+  if ($headType -in 'blob', 'commit') {
+    & git --literal-pathspecs -C $Dir checkout HEAD -- $Path
+    if ($LASTEXITCODE -ne 0) { throw "Could not restore out-of-scope path: $Path" }
+  } else {
+    $relativePath = $Path.TrimEnd('/')
+    & git --literal-pathspecs -C $Dir rm --cached -f --ignore-unmatch --quiet -- $relativePath
+    if ($LASTEXITCODE -ne 0) { throw "Could not unstage out-of-scope path: $Path" }
+    $fullPath = Get-GuardPath -Dir $Dir -Path $relativePath
+    if ($fullPath) {
+      $item = Get-Item -LiteralPath $fullPath -Force -ErrorAction SilentlyContinue
+      if ($item) {
+        if ($item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+          throw "Refusing to remove out-of-scope directory: $Path"
+        }
+        Remove-Item -LiteralPath $fullPath -Force
+      }
+    }
+  }
+}
+
+function Test-HeadBom([string]$Dir, [string]$Path) {
+  & git -C $Dir cat-file -e "HEAD:$Path" 2>$null
+  if ($LASTEXITCODE -ne 0) { return $false }
+  $process = Start-GitRead -Dir $Dir -Arguments @('show', "HEAD:$Path")
+  try {
+    $headStream = $process.StandardOutput.BaseStream
+    $headPrefix = Get-FilePrefix -Stream $headStream -Length 3
+    $headStream.CopyTo([IO.Stream]::Null)
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) { throw "Could not read HEAD content for $Path." }
+    return (Test-Utf8Bom -Bytes $headPrefix)
+  } finally { $process.Dispose() }
+}
+
+function Read-FilePrefix([string]$File, [int]$Length) {
+  $stream = [IO.File]::OpenRead($File)
+  try { return ,(Get-FilePrefix -Stream $stream -Length $Length) } finally { $stream.Dispose() }
+}
+
+function Remove-IntroducedBom([string]$Dir, [string]$Path, [hashtable]$BeforePrefixes) {
+  $file = Get-GuardFile -Dir $Dir -Path $Path
+  if (-not $file) { return $false }
+  $prefix = Read-FilePrefix -File $file -Length 8000
+  if (-not (Test-Utf8Bom -Bytes $prefix) -or $prefix -contains 0) { return $false }
+  $hadBom = if ($BeforePrefixes.ContainsKey($Path)) { Test-Utf8Bom -Bytes $BeforePrefixes[$Path] }
+            else { Test-HeadBom -Dir $Dir -Path $Path }
+  if ($hadBom) { return $false }
+  $stream = [IO.File]::Open($file, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite)
+  try {
+    $stream.Position = 3
+    $buffer = [byte[]]::new(65536)
+    while (($count = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
+      $next = $stream.Position
+      $stream.Position -= $count + 3
+      $stream.Write($buffer, 0, $count)
+      $stream.Position = $next
+    }
+    $stream.SetLength($stream.Length - 3)
+    return $true
+  } finally { $stream.Dispose() }
+}
+
 # ---------- load a queued job, or validate a new one ----------
 $fallbackFrom = $null
 if ($RunQueued) {
@@ -75,8 +197,10 @@ if ($RunQueued) {
   $queuedAt = $saved.queuedAt
   if ($saved.fallbackFrom) { $Tier = $saved.fallbackFrom }
   $NoLocal = [bool]$saved.noLocal
+  $allowedPatterns = @($saved.allowedFiles | Where-Object { $_ })
 }
 else {
+  $allowedPatterns = @($AllowedFiles -split ',' | ForEach-Object { $_.Trim().Replace('\', '/') } | Where-Object { $_ })
   if (-not (Test-Path -LiteralPath $Repo -PathType Container)) { Exit-Crew 4 "folder not found: $Repo" }
   $Repo = (Resolve-Path -LiteralPath $Repo).Path
   $gitTop = Get-GitTop $Repo
@@ -146,6 +270,7 @@ try {
     runnerPid = $PID; codexPid = $null; exitCode = $null; tokens = $null; attempts = $attempts
     worktree = $null; branch = $null; baseCommit = $null; repoWasDirty = $null
     filesChanged = @(); patch = $null; cleaned = $false
+    allowedFiles = $allowedPatterns; outOfScope = @(); bomStripped = @()
   }
   $today = (Get-Date).ToString('yyyy-MM-dd')
 
@@ -221,6 +346,7 @@ Rules for this job:
 - Do only what the brief asks. Do not refactor, rename, reformat or "improve" anything outside it.
 - Touch only the files and folders the brief names. If you need to touch others, stop and explain why instead.
 - Follow the project's existing style, structure and naming. Keep the change small and readable.
+- Write text files as UTF-8 without a BOM; never use Set-Content or Out-File without -Encoding utf8NoBOM.
 - Add or update tests for behaviour you change when the project has tests.
 - Do not run git commit, push, checkout, switch, reset, stash or rebase, and do not change branches.
 - Do not install packages or add dependencies unless the brief says you may.
@@ -257,8 +383,11 @@ if ($briefText -and -not $RunQueued) { Set-Content -LiteralPath (Join-Path $runD
 # ---------- prepare the working folder ----------
 $workDir = $Repo
 $beforeStatus = @()
+$pathComparer = if ($IsWindows) { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
+$beforePrefixes = [hashtable]::new($pathComparer)
 if ($gitTop) {
-  $beforeStatus = @(& git -C $gitTop status --porcelain 2>$null)
+  $beforeStatus = @(if ($Mode -eq 'write-inplace') { Get-GitStatus -Dir $gitTop }
+                   else { & git -C $gitTop status --porcelain 2>$null })
   $job.repoWasDirty = ($beforeStatus.Count -gt 0)
   $job.baseCommit = (& git -C $gitTop rev-parse HEAD 2>$null)
 }
@@ -277,6 +406,13 @@ if ($Mode -eq 'write') {
   # the repo through different routes, such as macOS's /var -> /private/var symlink.
   $prefix = "$(& git -C $Repo rev-parse --show-prefix 2>$null)".Trim().TrimEnd('/')
   $workDir = if (-not $prefix) { $wt } else { Join-Path $wt $prefix }
+}
+elseif ($Mode -eq 'write-inplace') {
+  foreach ($entry in $beforeStatus) {
+    $path = $entry.Substring(3)
+    $file = Get-GuardFile -Dir $gitTop -Path $path
+    $beforePrefixes[$path] = if ($file) { Read-FilePrefix -File $file -Length 3 }
+  }
 }
 
 # ---------- run Codex ----------
@@ -369,9 +505,34 @@ if ($hitLimit) {
   $job.reason = "Codex hit its usage limit $($job.attempts) times; giving up"
 }
 
-if ($Mode -eq 'write') {
+$discarded = @()
+$leftDirty = @()
+$guardsFailed = $false
+if ($Mode -in 'write', 'write-inplace') {
+  try {
+    $guardDir = if ($Mode -eq 'write') { $job.worktree } else { $gitTop }
+    $changedPaths = @(Get-GitStatus -Dir $guardDir | ForEach-Object { $_.Substring(3) } | Select-Object -Unique)
+    if ($allowedPatterns.Count -gt 0) {
+      $job.outOfScope = @(foreach ($path in $changedPaths) {
+        if (-not ($allowedPatterns | Where-Object { $path -like $_ })) { $path }
+      })
+      foreach ($path in $job.outOfScope) {
+        if ($beforePrefixes.ContainsKey($path)) { $leftDirty += $path }
+        else { Remove-OutOfScopeChange -Dir $guardDir -Path $path; $discarded += $path }
+      }
+    }
+    foreach ($path in $changedPaths) {
+      if ($path -cnotin $job.outOfScope -and (Remove-IntroducedBom -Dir $guardDir -Path $path -BeforePrefixes $beforePrefixes)) { $job.bomStripped += $path }
+    }
+  } catch {
+    $guardsFailed = $true
+    $job.status = 'failed'; $job.reason = "Output guard failed: $($_.Exception.Message)"
+  }
+}
+
+if ($Mode -eq 'write' -and -not $guardsFailed) {
   & git -C $job.worktree add -A 2>$null | Out-Null
-  $job.filesChanged = @(& git -C $job.worktree diff --cached --name-only 2>$null)
+  $job.filesChanged = @(Get-GitPathList -Dir $job.worktree -Arguments @('diff', '--cached', '--name-only', '-z', '--no-renames'))
   if ($job.filesChanged.Count -gt 0) {
     $patch = Join-Path $runDir 'changes.patch'
     & git -C $job.worktree diff --cached --binary "--output=$patch" 2>$null
@@ -379,8 +540,8 @@ if ($Mode -eq 'write') {
   }
 }
 elseif ($Mode -eq 'write-inplace') {
-  $afterStatus = @(& git -C $gitTop status --porcelain 2>$null)
-  $job.filesChanged = @($afterStatus | Where-Object { $_ -notin $beforeStatus } | ForEach-Object { $_.Substring(3) })
+  $afterStatus = @(Get-GitStatus -Dir $gitTop)
+  $job.filesChanged = @($afterStatus | Where-Object { $_ -cnotin $beforeStatus } | ForEach-Object { $_.Substring(3) } | Select-Object -Unique)
 }
 if ($job.status -eq 'failed' -and -not $job.reason) {
   $job.reason = (($allLog -split "`r?`n") | Where-Object { $_ -match '(?i)error' } | Select-Object -Last 1)
@@ -403,6 +564,9 @@ if ($Mode -in 'write', 'write-inplace') {
   $list = if ($job.filesChanged.Count) { $job.filesChanged -join ', ' } else { 'none' }
   Write-Output "Files changed: $list"
 }
+if ($discarded.Count) { Write-Output "Out of scope, discarded: $($discarded -join ', ')" }
+if ($leftDirty.Count) { Write-Output "Out of scope, left as they were dirty before the job: $($leftDirty -join ', ')" }
+if ($job.bomStripped.Count) { Write-Output "BOM stripped: $($job.bomStripped -join ', ')" }
 if ($job.patch) {
   Write-Output "Patch: $($job.patch)"
   Write-Output "Review: git -C `"$($job.worktree)`" diff --cached"

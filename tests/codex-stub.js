@@ -16,6 +16,8 @@ if (args[0] === 'login') {
       process.exitCode = 1;
       return;
     }
+    if (process.env.STUB_WRITE_BOM) fs.writeFileSync(process.env.STUB_WRITE_BOM, '\uFEFFprint(2)\n');
+    if (process.env.STUB_EXTRA) fs.writeFileSync(process.env.STUB_EXTRA, 'extra\n');
     if (index >= 0 && args[index + 1]) {
       fs.writeFileSync(args[index + 1], '## Changed files\nnone\n## Verified\nstub run\n## Not verified\nnone\n## Questions\nnone\n');
     }

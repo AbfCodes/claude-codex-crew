@@ -122,6 +122,61 @@ $w = pwsh -NoProfile -File $task -Name 'write test' -Repo $repo -Mode write -Tie
 Check 'write job done' ($w -match 'DONE') $w
 Check 'worktree created' ((git -C $repo worktree list | Measure-Object).Count -ge 2)
 
+Write-Output '=== output guards ==='
+$guardRepo = Join-Path $env:HOME 'guard-repo'
+New-Item -ItemType Directory -Path $guardRepo | Out-Null
+Set-Content -LiteralPath (Join-Path $guardRepo 'a.py') -Value 'print(1)' -Encoding utf8NoBOM
+Set-Content -LiteralPath (Join-Path $guardRepo 'keep.txt') -Value 'original' -Encoding utf8BOM
+git -C $guardRepo init -q -b main; git -C $guardRepo add -A; git -C $guardRepo commit -q -m init
+$guardArgs = @{ Repo = $guardRepo; Tier = 'standard'; BriefFile = (Join-Path $env:HOME 'brief.md'); NoLocal = $true }
+$env:STUB_SLEEP = '0.01'
+try {
+  $env:STUB_WRITE_BOM = 'a.py'; $env:STUB_EXTRA = 'extra.py'
+  $report = & $task @guardArgs -Mode write -Name 'guard worktree' -AllowedFiles 'a.py' 2>&1 | Out-String
+  Check 'guarded worktree job exits 0' ($LASTEXITCODE -eq 0) $report
+  $guardJob = Read-CrewJobs | Where-Object { $_.name -eq 'guard worktree' }
+  $expected = [Convert]::ToHexString([Text.Encoding]::UTF8.GetBytes("print(2)`n"))
+  Check 'worktree BOM stripped without changing other bytes' ([Convert]::ToHexString([IO.File]::ReadAllBytes((Join-Path $guardJob.worktree 'a.py'))) -ceq $expected)
+  $guardPatch = Get-Content -LiteralPath $guardJob.patch -Raw
+  Check 'extra file discarded from worktree and patch' (-not (Test-Path -LiteralPath (Join-Path $guardJob.worktree 'extra.py')) -and $guardPatch -notmatch 'extra\.py' -and $guardPatch -notmatch '\uFEFF') $guardPatch
+  Check 'guarded worktree metadata lists each output' ($guardJob.filesChanged.Count -eq 1 -and $guardJob.filesChanged[0] -ceq 'a.py' -and $guardJob.bomStripped.Count -eq 1 -and $guardJob.bomStripped[0] -ceq 'a.py' -and $guardJob.outOfScope.Count -eq 1 -and $guardJob.outOfScope[0] -ceq 'extra.py')
+  Check 'guarded worktree report lists both actions' ($report -match '(?m)^Out of scope, discarded: extra\.py\r?$' -and $report -match '(?m)^BOM stripped: a\.py\r?$') $report
+
+  $env:STUB_WRITE_BOM = 'keep.txt'
+  Remove-Item -LiteralPath Env:STUB_EXTRA
+  $report = & $task @guardArgs -Mode write -Name 'guard existing BOM' 2>&1 | Out-String
+  $kept = Read-CrewJobs | Where-Object { $_.name -eq 'guard existing BOM' }
+  Check 'committed BOM is kept without an allowlist' ($LASTEXITCODE -eq 0 -and $kept.allowedFiles.Count -eq 0 -and $kept.bomStripped.Count -eq 0 -and [Convert]::ToHexString([IO.File]::ReadAllBytes((Join-Path $kept.worktree 'keep.txt'))) -ceq "EFBBBF$expected") $report
+
+  $env:STUB_WRITE_BOM = 'a.py'; $env:STUB_EXTRA = 'extra.py'
+  $dirtyFile = Join-Path $guardRepo 'before.txt'
+  Set-Content -LiteralPath $dirtyFile -Value 'pre-existing' -NoNewline
+  $report = & $task @guardArgs -Mode write-inplace -Name 'guard in-place' -AllowedFiles 'a.py' 2>&1 | Out-String
+  Check 'in-place BOM stripped without changing other bytes' ($LASTEXITCODE -eq 0 -and [Convert]::ToHexString([IO.File]::ReadAllBytes((Join-Path $guardRepo 'a.py'))) -ceq $expected) $report
+  Check 'in-place guard removes only the new out-of-scope file' (-not (Test-Path -LiteralPath (Join-Path $guardRepo 'extra.py')) -and (Get-Content -LiteralPath $dirtyFile -Raw) -ceq 'pre-existing' -and $report -match '(?m)^Out of scope, left as they were dirty before the job: before\.txt\r?$') $report
+
+  $env:STUB_WRITE_BOM = 'keep.txt'
+  $env:STUB_EXTRA = 'a.py'
+  $dirtyText = Join-Path $guardRepo 'keep.txt'
+  Set-Content -LiteralPath $dirtyText -Value 'dirty without BOM' -Encoding utf8NoBOM
+  $original = git -C $guardRepo show HEAD:a.py
+  Set-Content -LiteralPath (Join-Path $guardRepo 'a.py') -Value $original -Encoding utf8NoBOM
+  $report = & $task @guardArgs -Mode write-inplace -Name 'guard dirty BOM' -AllowedFiles 'KEEP.*' 2>&1 | Out-String
+  Check 'dirty file BOM compared with its pre-job bytes, not HEAD' ($LASTEXITCODE -eq 0 -and [Convert]::ToHexString([IO.File]::ReadAllBytes($dirtyText)) -ceq $expected) $report
+  Check 'out-of-scope tracked file restored from HEAD' ((Get-Content -LiteralPath (Join-Path $guardRepo 'a.py')) -ceq $original -and $report -match '(?m)^Out of scope, discarded: a\.py\r?$') $report
+
+  Set-CodexLimited (Get-Date).AddMinutes(5) 'test output guards'
+  try {
+    $report = & $task @guardArgs -Mode write -Name 'guard queued' -AllowedFiles ' a.py, ,src\* ' -Queue 2>&1 | Out-String
+    $queueExit = $LASTEXITCODE
+    $guardQueue = Read-CrewJobs | Where-Object { $_.name -eq 'guard queued' }
+    Check 'queued job saves the normalised allowlist' ($queueExit -eq 6 -and $guardQueue.status -eq 'queued' -and ($guardQueue.allowedFiles -join ',') -ceq 'a.py,src/*') $report
+    if ($guardQueue) { Remove-Item -LiteralPath (Join-Path $guardQueue.dir 'job.json') }
+  } finally { Remove-Item -LiteralPath (Join-Path $crew 'codex-limited.json') }
+} finally {
+  Remove-Item -LiteralPath Env:STUB_WRITE_BOM, Env:STUB_EXTRA, Env:STUB_SLEEP -ErrorAction SilentlyContinue
+}
+
 Write-Output '=== two jobs at once (locking) ==='
 $env:STUB_SLEEP = '4'
 $window = @{}
@@ -208,7 +263,7 @@ Check 'limit marker written' (Test-Path (Join-Path $crew 'codex-limited.json'))
 
 Write-Output '=== queue + dispatcher resume after reset ==='
 Set-CodexLimited (Get-Date).AddMinutes(5) 'test'
-$q = pwsh -NoProfile -File $task -Name 'queued test' -Repo $work -Mode read -Tier bulk -BriefFile (Join-Path $env:HOME 'brief.md') -Session t -Queue -NoLocal 2>&1 | Out-String
+$q = pwsh -NoProfile -File $task -Name 'queued test' -Repo $work -Mode read -Tier bulk -BriefFile (Join-Path $env:HOME 'brief.md') -Session t -Queue -NoLocal -AllowedFiles 'a.py' 2>&1 | Out-String
 Check 'queued (exit 6)' ($LASTEXITCODE -eq 6) $q
 Start-Sleep -Seconds 3
 Check 'dispatcher running after caller exited' ((Test-CrewDispatcherRunning) -eq $true)
@@ -235,6 +290,7 @@ while ((Get-Date) -lt $deadline) {
 Check 'queued and requeued jobs ran after reset' $doneBoth (Get-Content (Join-Path $crew 'dispatcher.log') -Raw)
 $resumed = Read-CrewJobs | Where-Object { $_.name -eq 'queued test' }
 Check 'queued retry preserves NoLocal' ($resumed.status -eq 'done' -and $resumed.noLocal -and $resumed.provider -eq 'codex')
+Check 'queued retry preserves the allowlist' ($resumed.allowedFiles.Count -eq 1 -and $resumed.allowedFiles[0] -ceq 'a.py')
 
 Write-Output '=== timeout kills the process tree ==='
 $env:STUB_SLEEP = '300'
