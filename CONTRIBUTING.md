@@ -18,15 +18,22 @@ The end-to-end suite uses a Codex CLI stand-in. It does not use a Codex account 
 Requirements:
 
 - PowerShell 7.5 or later (`pwsh`)
-- Bash on Linux/macOS, or WSL on Windows
+- Git
+- Bash on Linux or macOS; Node.js on Windows for the Codex stand-in
 
-Run the checks from the repository root:
+Run the suite from the repository root on Linux or macOS:
 
 ```bash
 bash tests/run.sh
 ```
 
-On Windows, run the command from WSL. The automated GitHub workflow tests the supported Ubuntu environment.
+On Windows:
+
+```powershell
+pwsh -NoProfile -File tests/run.ps1
+```
+
+CI lints the PowerShell scripts with PSScriptAnalyzer on Ubuntu and runs the suite on Ubuntu, macOS and Windows.
 
 ## Change guidelines
 

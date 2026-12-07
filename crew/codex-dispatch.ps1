@@ -7,6 +7,13 @@
   Its log is dispatcher.log next to this script.
 #>
 $ErrorActionPreference = 'Stop'
+$envFile = Join-Path $PSScriptRoot 'dispatcher-env.json'
+if (Test-Path -LiteralPath $envFile) {
+  $snapshot = Get-Content -LiteralPath $envFile -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+  foreach ($key in 'PATH', 'HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR') {
+    if ($snapshot.Contains($key)) { [Environment]::SetEnvironmentVariable($key, $snapshot[$key]) }
+  }
+}
 . (Join-Path $PSScriptRoot 'crew-lib.ps1')
 $logFile = Join-Path $PSScriptRoot 'dispatcher.log'
 function Write-DispatchLog([string]$Text) { Add-Content -LiteralPath $logFile -Value "$((Get-Date).ToString('s'))  $Text" -Encoding utf8 }
