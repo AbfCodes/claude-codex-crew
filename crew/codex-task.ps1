@@ -138,9 +138,11 @@ try {
   $model = $tierCfg.model
   $effort = if ($Escalate) { 'xhigh' } else { $tierCfg.effort }
   $timeout = if ($TimeoutMin -gt 0) { [Math]::Min($TimeoutMin, [int]$cfg.maxTimeoutMin) } else { [int]$tierCfg.timeoutMin }
+  $timeoutOverride = [int]$cfg.timeoutSeconds
+  $timeoutSec = if ($timeoutOverride -gt 0) { $timeoutOverride } else { $timeout * 60 }
   $job = [ordered]@{
     id = $id; name = $Name; session = $Session; repo = $Repo; gitTop = $gitTop
-    mode = $Mode; tier = $Tier; provider = $provider; fallbackFrom = $fallbackFrom; model = $model; effort = $effort; timeoutMin = $timeout
+    mode = $Mode; tier = $Tier; provider = $provider; fallbackFrom = $fallbackFrom; model = $model; effort = $effort; timeoutMin = $timeout; timeoutSec = $timeoutSec
     timeoutRequested = $TimeoutMin; escalate = [bool]$Escalate; base = $Base; noLocal = [bool]$NoLocal; routingReason = $routingReason
     status = 'starting'; reason = $null; queuedAt = $queuedAt; started = (Get-Date).ToString('s'); ended = $null; durationSec = $null
     runnerPid = $PID; codexPid = $null; exitCode = $null; tokens = $null; attempts = $attempts
@@ -322,10 +324,11 @@ $proc = Start-Process -FilePath $launch.FilePath -ArgumentList $argLine -Working
 $null = $proc.Handle   # keeps ExitCode readable after the process ends
 $job.codexPid = $proc.Id; Save-CrewJob
 
-$finished = $proc.WaitForExit($timeout * 60 * 1000)
+$finished = $proc.WaitForExit($timeoutSec * 1000)
 if (-not $finished) {
   Stop-CrewProcessTree $proc
-  $job.status = 'timeout'; $job.reason = "stopped after the $timeout-minute limit"
+  $limit = if ($timeoutOverride -gt 0) { "$timeoutSec-second" } else { "$timeout-minute" }
+  $job.status = 'timeout'; $job.reason = "stopped after the $limit limit"
 }
 else {
   $job.exitCode = $proc.ExitCode

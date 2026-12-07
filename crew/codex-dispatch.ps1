@@ -34,7 +34,7 @@ try {
     $queued = @($jobs | Where-Object { $_.status -eq 'queued' } | Sort-Object { $_.queuedAt })
     if ($queued.Count -eq 0) {
       if (((Get-Date) - $idleSince).TotalMinutes -ge [double]$cfg.dispatcherIdleExitMin) { Write-DispatchLog 'queue empty, exiting'; break }
-      Start-Sleep -Seconds 30; continue
+      Start-Sleep -Seconds $cfg.dispatcherPollSeconds; continue
     }
     $idleSince = Get-Date
     $running = @($jobs | Where-Object { Test-JobAlive $_ })
@@ -71,7 +71,8 @@ try {
       $note = "waiting on Codex jobs: usage limit until $(Format-At (Get-CodexResetTime $codex $cfg))"
       if ($note -ne $lastNote) { Write-DispatchLog $note; $lastNote = $note }
     }
-    Start-Sleep -Seconds 30
+    $pollSeconds = if ($codexOut) { $cfg.dispatcherLimitedPollSeconds } else { $cfg.dispatcherPollSeconds }
+    Start-Sleep -Seconds $pollSeconds
   }
 }
 finally { Exit-CrewLock $lock }
