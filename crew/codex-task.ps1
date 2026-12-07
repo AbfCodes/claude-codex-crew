@@ -296,6 +296,14 @@ $codexAfter = Get-CodexUsage
 $hitLimit = ($job.status -eq 'failed') -and (($allLog -match '(?i)(usage limit|rate limit|hit your limit|limit reached|try again (at|in))') -or $codexAfter.reached)
 if ($hitLimit) {
   $until = Get-CodexResetTime $codexAfter $cfg
+  # Codex states the reset in its error, e.g. "try again at 4:24 AM". Trust that over a stale log.
+  $said = [regex]::Match($allLog, '(?i)try again at (\d{1,2}:\d{2}\s*[AP]M)')
+  if ($said.Success) {
+    $t = [datetime]::ParseExact(($said.Groups[1].Value -replace '\s+', ' ').ToUpper(), 'h:mm tt', [Globalization.CultureInfo]::InvariantCulture)
+    $at = (Get-Date).Date.Add($t.TimeOfDay)
+    if ($at -lt (Get-Date)) { $at = $at.AddDays(1) }
+    $until = $at
+  }
   if (-not $until -or $until -lt (Get-Date)) { $until = (Get-Date).AddMinutes(30) }
   Set-CodexLimited $until 'Codex reported a usage limit'
   if ($job.attempts -lt [int]$cfg.maxLimitRetries) {
