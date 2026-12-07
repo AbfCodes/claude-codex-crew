@@ -15,11 +15,10 @@ $portFinder.Stop()
 $env:OLLAMA_HOST = $ollamaUrl
 
 function Start-TestOllama {
-  $server = Start-Job -ArgumentList $ollamaUrl -ScriptBlock {
-    param($Url)
+  $server = Start-Job -ScriptBlock {
     $ErrorActionPreference = 'Stop'
     $listener = [Net.HttpListener]::new()
-    $listener.Prefixes.Add("$Url/")
+    $listener.Prefixes.Add("$using:ollamaUrl/")
     $listener.Start()
     try {
       while ($listener.IsListening) {
