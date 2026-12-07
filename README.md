@@ -2,19 +2,22 @@
 
 [![CI](https://github.com/AbfCodes/claude-codex-crew/actions/workflows/ci.yml/badge.svg)](https://github.com/AbfCodes/claude-codex-crew/actions/workflows/ci.yml)
 
+**[Master overview (interactive)](docs/overview.html)** · **[Roadmap](ROADMAP.md)** ([interactive](docs/roadmap.html))
+
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)
 
 Claude Code plans the work, writes briefs, reviews and tests changes, and applies approved patches. The runner sends suitable work to optional local models through Ollama, saving Codex and Claude usage. Codex handles larger jobs, and jobs can queue until their provider is available. A live jobs board shows work across local sessions.
 
 ## Documentation
 
+Read in this order (the [documentation index](docs/README.md) has the full list):
+
 - [Guide: start here](docs/GUIDE.md)
+- [Master overview](docs/overview.html): one interactive page with the whole system (open the file in a browser)
 - [Architecture and technical reference](docs/ARCHITECTURE.md)
 - [Internals: for nerds](docs/INTERNALS.md)
-- [System diagram](docs/architecture.svg) and [interactive explainer](docs/flow.html)
-- [Documentation index](docs/README.md)
-- [Roadmap](ROADMAP.md): where the project is heading after v0.2
 - [Tests](tests/README.md): an end-to-end suite that needs no Codex account
+- [Roadmap](ROADMAP.md): where the project is heading after v0.2
 
 ## Requirements
 
