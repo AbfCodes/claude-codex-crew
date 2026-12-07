@@ -109,7 +109,8 @@ These are defaults. Claude reads the mode before tasks and batches. The last 15%
 | `claude-usage.json` | `fiveHour`, `fiveHourResets`, `weekly`, `weeklyResets`, `asOf`, and `source`. The reset timestamps are saved in UTC. The usage command flags missing or older-than-30-minute Claude readings. |
 | `codex-limited.json` | `until`, `reason`, and `at`. Records a limit detected during a run. If no reset time is known, the runner uses a 30-minute wait. |
 | `handoffs/` | Timestamped Markdown notes by project. `-CloseHandoffs` renames open notes to end in `.done.md`. |
-| `dispatcher.log` | Background dispatcher starts, waits, queued-job launches, and idle exits. |
+| `dispatcher.log` | Background dispatcher starts, waits, queued-job launches, and idle exits. Before appending, the dispatcher rotates the log if it exceeds `dispatcherLogMaxKB` (256 KB by default). |
+| `dispatcher.log.1` | The previous dispatcher log. Each rotation replaces this file. |
 
 | `job.json` fields | Meaning |
 |---|---|

@@ -117,6 +117,20 @@ $e5 = [DateTimeOffset]::Now.AddHours(2).ToUnixTimeSeconds()
 $s = '{"rate_limits":{"five_hour":{"used_percentage":64,"resets_at":' + $e5 + '},"seven_day":{"used_percentage":30,"resets_at":' + $e5 + '}}}' | pwsh -NoProfile -File (Join-Path $crew 'crew-statusline.ps1') 2>&1 | Out-String
 Check 'status line saves Claude usage and shows mode' ($s -match 'Claude 5h 64%' -and $s -match 'claude-saver') $s
 
+Write-Output '=== log rotation ==='
+& {
+  $logFile = Join-Path $work 'dispatcher.log'
+  $oversized = 'x' * (257 * 1KB)
+  Set-Content -LiteralPath $logFile -Value $oversized -NoNewline -Encoding ascii
+  Set-Content -LiteralPath "$logFile.1" -Value 'older log'
+  $dispatch = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $crew 'codex-dispatch.ps1'), [ref]$null, [ref]$null)
+  $logger = $dispatch.Find({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Write-DispatchLog' }, $false)
+  . ([scriptblock]::Create($logger.Extent.Text))
+  Write-DispatchLog 'rotation test'
+  Check 'oversized dispatcher log replaces the old archive' ((Get-Content -LiteralPath "$logFile.1" -Raw) -ceq $oversized)
+  Check 'new dispatcher log is small and contains the new entry' ((Get-Item -LiteralPath $logFile).Length -lt 1KB -and (Get-Content -LiteralPath $logFile -Raw) -match 'rotation test')
+}
+
 Write-Output '=== uninstall ==='
 $un = pwsh -NoProfile -File (Join-Path $Pkg 'uninstall.ps1') -RemoveFiles 2>&1 | Out-String
 Check 'uninstall removes rules and files' (((Get-Content (Join-Path $claudeDir 'CLAUDE.md') -Raw) -notmatch 'codex-crew:start') -and -not (Test-Path $crew)) $un

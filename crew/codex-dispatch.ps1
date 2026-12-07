@@ -16,7 +16,14 @@ if (Test-Path -LiteralPath $envFile) {
 }
 . (Join-Path $PSScriptRoot 'crew-lib.ps1')
 $logFile = Join-Path $PSScriptRoot 'dispatcher.log'
-function Write-DispatchLog([string]$Text) { Add-Content -LiteralPath $logFile -Value "$((Get-Date).ToString('s'))  $Text" -Encoding utf8 }
+function Write-DispatchLog([string]$Text) {
+  $maxKB = (Read-CrewConfig).dispatcherLogMaxKB
+  if ($null -eq $maxKB) { $maxKB = 256 }
+  if ((Test-Path -LiteralPath $logFile) -and (Get-Item -LiteralPath $logFile).Length -gt ([double]$maxKB * 1KB)) {
+    Move-Item -LiteralPath $logFile -Destination "$logFile.1" -Force
+  }
+  Add-Content -LiteralPath $logFile -Value "$((Get-Date).ToString('s'))  $Text" -Encoding utf8
+}
 
 try { $lock = Enter-CrewLock 'dispatcher' 0 }
 catch [TimeoutException] { exit 0 }   # another dispatcher is already running
