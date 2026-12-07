@@ -8,6 +8,7 @@
   - Adds or updates the crew rules in ~/.claude/CLAUDE.md, between codex-crew markers.
   - Sets Claude Code's status line to the crew status line, unless another one is set (-ForceStatusLine replaces it).
   - With -SetCodexModel, sets Codex's default model to the standard tier's model.
+  - Prepares local models if Ollama is running. -PullLocalModels downloads missing base models.
   Every file it changes is backed up first as <file>.bak-<timestamp>. Safe to run again to update.
 
 .EXAMPLE
@@ -18,7 +19,8 @@
 param(
   [switch]$ResetConfig,
   [switch]$ForceStatusLine,
-  [switch]$SetCodexModel
+  [switch]$SetCodexModel,
+  [switch]$PullLocalModels
 )
 $ErrorActionPreference = 'Stop'
 $src = $PSScriptRoot
@@ -54,6 +56,27 @@ foreach ($f in Get-ChildItem -LiteralPath (Join-Path $src 'crew') -File) {
   Write-Step $f.Name
 }
 
+. (Join-Path $crew 'crew-lib.ps1')
+$cfg = Read-CrewConfig
+if (Get-Command ollama -CommandType Application -ErrorAction SilentlyContinue) {
+  $models = Test-OllamaReady $cfg
+  if ($null -ne $models) {
+    Write-Host 'Preparing local models'
+    foreach ($tier in $cfg.tiers.PSObject.Properties.Value | Where-Object { $_.provider -eq 'ollama' }) {
+      try {
+        if ($tier.baseModel -notin $models -and $PullLocalModels) {
+          Write-Step "Pulling $($tier.baseModel)"
+          Invoke-CrewOllama $cfg @('pull', $tier.baseModel)
+          $models = Test-OllamaReady $cfg
+        }
+        if ($tier.baseModel -notin $models) { Write-Step "Run: ollama pull $($tier.baseModel)"; continue }
+        Ensure-CrewLocalModel $cfg $tier $models
+        Write-Step "$($tier.model) ready"
+      } catch { Write-Warning $_.Exception.Message }
+    }
+  } else { Write-Step 'Ollama is not running; skipping local model setup.' }
+}
+
 Write-Host 'Updating CLAUDE.md'
 $claudeMd = Join-Path $claudeDir 'CLAUDE.md'
 $crewPath = $crew.Replace([IO.Path]::DirectorySeparatorChar, '/')
@@ -69,7 +92,6 @@ Set-Content -LiteralPath $claudeMd -Value $new -Encoding utf8 -NoNewline
 Write-Host 'Status line'
 $settingsFile = Join-Path $claudeDir 'settings.json'
 $settings = if (Test-Path -LiteralPath $settingsFile) { Get-Content -LiteralPath $settingsFile -Raw | ConvertFrom-Json -AsHashtable } else { [ordered]@{} }
-. (Join-Path $crew 'crew-lib.ps1')
 # Prefer the plain command name: install folders such as WindowsApps or snap revisions
 # change when PowerShell updates, which would silently break a hard-coded path.
 $pwsh = if (Get-Command pwsh -ErrorAction SilentlyContinue) { 'pwsh' } else { (Get-PwshPath).Replace([IO.Path]::DirectorySeparatorChar, '/') }
@@ -93,7 +115,6 @@ else {
 }
 
 if ($SetCodexModel) {
-  $cfg = Get-Content -LiteralPath (Join-Path $crew 'crew.json') -Raw | ConvertFrom-Json
   $model = $cfg.tiers.standard.model
   $toml = Join-Path $codexHome 'config.toml'
   $null = [IO.Directory]::CreateDirectory($codexHome)

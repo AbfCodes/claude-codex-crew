@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Add optional Ollama tiers with fixed-context models, separate local slots, and automatic fallback when Codex usage is high.
+
 ## [0.1.0] - 2026-12-07
 
 ### Added

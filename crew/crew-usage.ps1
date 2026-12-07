@@ -52,8 +52,14 @@ $claude = Get-ClaudeUsage
 $codex = Get-CodexUsage
 $m = Get-CrewMode $claude $codex $cfg
 $jobs = @(Read-CrewJobs)
-$running = @($jobs | Where-Object { Test-JobAlive $_ }).Count
+$running = @($jobs | Where-Object { $_.provider -ne 'ollama' -and (Test-JobAlive $_) }).Count
 $queued = @($jobs | Where-Object { $_.status -eq 'queued' }).Count
+$models = Test-OllamaReady $cfg
+$localState = if ($null -ne $models) { 'up' } else { 'down' }
+$localModels = foreach ($tier in $cfg.tiers.PSObject.Properties.Value | Where-Object { $_.provider -eq 'ollama' }) {
+  $availability = if ($null -eq $models) { 'unknown' } elseif ($tier.model -in $models) { 'present' } else { 'missing' }
+  "$($tier.model) $availability"
+}
 if ($queued -and -not (Test-CrewDispatcherRunning)) { $null = Start-CrewDispatcher }
 $staleClaude = (-not $claude.asOf) -or (((Get-Date) - [datetime]$claude.asOf).TotalMinutes -gt 30)
 
@@ -63,9 +69,10 @@ Write-Output ("Claude  5 h {0,-4} resets {1,-9}  week {2,-4} resets {3,-9}  [{4}
 Write-Output ("Codex   5 h {0,-4} resets {1,-9}  week {2,-4} resets {3,-9}  [Codex log{4}]" -f (Format-Pct $codex.fiveHour), (Format-At $codex.fiveHourResets),
   (Format-Pct $codex.weekly), (Format-At $codex.weeklyResets), $(if ($codex.asOf) { ', ' + (Format-At $codex.asOf) } else { '' }))
 if ($staleClaude) { Write-Output 'Note: Claude''s reading is missing or older than 30 minutes. In the desktop app, read the usage card (get_usage) and save it with -SetClaude5h.' }
+Write-Output "Local   Ollama $localState; $(if ($localModels) { $localModels -join ', ' } else { 'no local tiers configured' })"
 Write-Output "Mode:    $($m.mode)"
-Write-Output "Advice:  $($m.advice)"
-if ($m.codexOut) { Write-Output "Codex is usable again at $(Format-At $m.codexResets). Queued jobs start then on their own." }
-Write-Output "Queue:   $running running (limit $($cfg.maxConcurrent)), $queued queued"
+Write-Output "Advice:  Prefer local models for suitable work when available, then Codex, then Claude. $($m.advice)"
+if ($m.codexOut) { Write-Output "Codex is usable again at $(Format-At $m.codexResets). Eligible local jobs can start before then." }
+Write-Output "Queue:   $running Codex running (limit $($cfg.maxConcurrent)), $queued queued"
 $open = @(Get-ChildItem -LiteralPath $handoffDir -Filter '*.md' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '*.done.md' } | Sort-Object Name)
 if ($open.Count) { Write-Output "Open handoff notes (read them, then -CloseHandoffs):"; $open | ForEach-Object { Write-Output "  $($_.FullName)" } }

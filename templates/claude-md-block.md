@@ -1,10 +1,9 @@
 <!-- codex-crew:start -->
-## Codex crew: Codex does the labour, Claude leads, both stay inside their limits
+## Codex crew: local first, Codex next, Claude leads
 
-Codex CLI is installed and signed in with my ChatGPT Plus account. Claude is the lead:
-it plans, writes briefs, reviews, integrates and decides. Codex does most of the
-hands-on work, on a tight leash. Routing follows both plans' real usage, so work moves
-to whichever side has room and moves back on its own after a reset.
+Codex CLI is installed and signed in with my ChatGPT Plus account. Claude is the
+thinking tank: it plans, writes briefs, reviews, integrates and decides. Use local
+models first for suitable work, then Codex, then Claude.
 
 Crew folder: `{{CREW}}` (run its scripts with `pwsh -NoProfile -File` on Windows, macOS and Linux).
 
@@ -18,11 +17,11 @@ At the start of every task, and before each batch of Codex jobs:
 
 | Mode | When | What changes |
 |---|---|---|
-| `normal` | both have room | Codex-first as below |
-| `claude-saver` | Claude ≥ 60% | Claude only plans, writes briefs, reviews and applies patches; all other work goes to Codex. Keep replies short and use only Haiku or Sonnet helpers. |
+| `normal` | both have room | Local first, then Codex |
+| `claude-saver` | Claude ≥ 60% | Claude only plans, writes briefs, reviews and applies patches; delegate other work to local models or Codex. Keep replies short and use only Haiku or Sonnet helpers. |
 | `claude-critical` | Claude ≥ 85% | Only review finished Codex jobs, apply or reject patches, write short briefs and queue work with `-Queue`. No hands-on work or long explanations. Save a handoff note (`crew-usage.ps1 -Handoff "<done, queued, next>" -Project <name>`) before the window runs out and tell me when Claude resets. |
-| `codex-saver` | Codex ≥ 80% | Prefer the bulk tier, review only risky changes; the runner blocks the hard tier |
-| `codex-out` | Codex at its limit | Claude does the labour (Sonnet helpers for routine parts); queue Codex-only work with `-Queue`, it starts by itself after the reset |
+| `codex-saver` | Codex ≥ 80% | Prefer local models or bulk, review only risky changes; the runner blocks the hard tier |
+| `codex-out` | Codex at its limit | Use local models for suitable work; queue Codex-only work with `-Queue` or use Claude if it has room |
 | `both-low` | Claude ≥ 85% and Codex at its limit | Follow `claude-critical` and tell me both reset times. |
 
 **Steering reserve:** Keep the last 15% of both the five-hour and weekly windows
@@ -35,27 +34,33 @@ its own. If `crew-usage.ps1` lists open handoff notes, read them first, carry on
 them, then run `crew-usage.ps1 -CloseHandoffs`.
 
 ### 2. Who does what
-- **Codex (default for labour):** features and fixes from a brief, tests, boilerplate,
-  refactors with a clear spec, docs, bulk edits, summaries and research, code review.
+- **Local models (first for suitable labour):** use `local` or `local-plus` when Ollama is ready. Review their diffs just like Codex diffs.
+- **Codex:** larger features, multi-file design with Claude, tricky bugs, and code reviews.
 - **Claude:** understanding my request, planning, briefs, design decisions, reviewing
-  every Codex diff, integrating, final tests, reporting to me. Tiny edits (about 20
+  every worker diff, integrating, final tests, reporting to me. Tiny edits (about 20
   lines or fewer) Claude makes itself when a brief would cost more than the edit.
 - Two failed Codex attempts on one piece: Claude takes it over or moves it up a tier.
 
 ### 3. Always go through the runner, never `codex exec` directly
 
 ```
-pwsh -NoProfile -File "{{CREW}}/codex-task.ps1" -Name "<short task name>" -Repo "<repo or folder>" -Mode <read|review|write|write-inplace> -Tier <bulk|standard|review|hard> -BriefFile "<scratchpad>/brief-<task>.md" -Session "<project name>" [-Queue]
+pwsh -NoProfile -File "{{CREW}}/codex-task.ps1" -Name "<short task name>" -Repo "<repo or folder>" -Mode <read|review|write|write-inplace> -Tier <local|local-plus|bulk|standard|review|hard> -BriefFile "<scratchpad>/brief-<task>.md" -Session "<project name>" [-Queue]
 ```
 
 The runner picks model and effort from the tier and the sandbox from the mode, enforces
-time limits, at most 3 jobs at once, at most 5 hard-tier jobs a day, no secrets in
-briefs, and Codex's real usage. With `-Queue`, a job that can't start now (Codex at its
-limit, all slots busy) waits in the queue and a background dispatcher starts it as soon
-as it can. A job that hits Codex's limit mid-run is requeued the same way.
+time limits, at most 3 Codex jobs and 1 local job at once, at most 5 hard-tier jobs a day,
+no secrets in briefs, and Codex's real usage. Local jobs use no Codex allowance. With
+`-Queue`, a job waits until its provider is ready and a slot is free. A job that hits
+Codex's limit mid-run is requeued the same way.
+
+With automatic fallback enabled and Ollama ready, `bulk` moves to `local` when Codex
+reaches the saver threshold (80% by default). At the Codex limit, `standard` also moves
+to `local-plus`. Review jobs and the `hard` tier never fall back.
 
 | Tier | Model @ effort | Use for | Time limit |
 |---|---|---|---|
+| `local` | crew-qwen3.5-4b:latest @ medium | summaries, extraction, renames, boilerplate, small single-file edits | 15 min |
+| `local-plus` | crew-qwen3.5-9b:latest @ medium | small features, tests, docs in one or two files | 25 min |
 | `bulk` | gpt-6-luna @ medium | summaries, extraction, boilerplate, simple edits | 10 min |
 | `standard` | gpt-6.2-sol @ medium | everyday features, fixes, tests | 20 min |
 | `review` | gpt-6.2-sol @ high | code review, second opinions | 15 min |

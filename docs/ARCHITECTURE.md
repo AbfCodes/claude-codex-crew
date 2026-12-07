@@ -30,6 +30,8 @@ flowchart LR
     Claude -->|Brief| Runner[Runner: admission and limits]
     Runner -->|Admit| Codex[Codex: up to three jobs]
     Codex -->|Output| Runner
+    Runner -->|Admit| Ollama[Ollama through Codex CLI: one job]
+    Ollama -->|Output| Runner
     Runner -->|Patch and report| Claude
     Runner -->|Wait with -Queue or retry| Queue[Queue]
     Queue -->|Pending jobs| Dispatcher[Dispatcher]
@@ -45,7 +47,7 @@ flowchart LR
 
 ## Job lifecycle
 
-The runner validates new requests before admission. Bad input can exit before creating a job record. Admission checks Codex availability, the global slot count, hard-tier limits, and the one-`write-inplace`-job-per-repo rule. A wait condition is `queued` with `-Queue`; otherwise it is `refused`. A hard-tier rule can refuse a job even with `-Queue`.
+The runner validates new requests before admission. Bad input can exit before creating a job record. Admission checks the selected provider's availability and slot count, Codex-only hard-tier limits, and the one-`write-inplace`-job-per-repo rule across both providers. A wait condition is `queued` with `-Queue`; otherwise it is `refused`. A hard-tier rule can refuse a job even with `-Queue`.
 
 An admitted job is `starting` while the runner prepares the prompt and working folder, then `running` when the runner starts the Codex process. Exit zero is `done`; nonzero is `failed` unless an eligible usage-limit failure requeues the job. Setup can also fail before launch. On `timeout`, the runner stops the process tree. The board displays `lost` when a job still says `starting` or `running` but its runner process is gone. It does not write `lost` back to `job.json`.
 
@@ -72,6 +74,10 @@ stateDiagram-v2
 ```
 
 ## Routing and usage
+
+The `local` and `local-plus` tiers use provider `ollama`; tiers without a provider use `codex`. The runner and dispatcher check Ollama with `GET /api/tags` and a three-second timeout. `OLLAMA_HOST` overrides `ollamaUrl`. The runner uses the same endpoint for Codex OSS and model creation. If a tagged crew model is missing, the runner creates it from an available base model with `ollama create` and a temporary Modelfile that fixes `num_ctx`. If the base is missing, it reports the `ollama pull` command instead.
+
+Local jobs do not use the Codex plan or set a Codex limit marker. If `routing.localFallback` is enabled and Ollama responds, `bulk` routes to `local` at or above `codexSaverAt` or when Codex is limited. `standard` routes to `local-plus` only when Codex is limited. Review jobs and the `hard` tier never fall back. The result reports the requested and effective tiers for a fallback.
 
 `Get-CrewMode` takes the higher known usage reading across each plan's five-hour and weekly windows. A reading whose reset has passed counts as zero; a missing reading does not trigger a threshold. Codex is out when either window reaches 98%, a log reports a limit that has not cleared, or a local limit marker is active. The first match below wins.
 
@@ -116,6 +122,7 @@ These are defaults. Claude reads the mode before tasks and batches. The last 15%
 |---|---|
 | `id`, `name`, `session`, `repo`, `gitTop` | Job identity, label, session, working folder, and Git root if known. |
 | `mode`, `tier`, `model`, `effort`, `timeoutMin` | Job mode and selected execution settings. |
+| `provider`, `fallbackFrom` | Effective provider (`codex` or `ollama`) and original tier when a job falls back. Older records without a provider count as Codex. |
 | `timeoutRequested`, `escalate`, `base` | Caller options retained for queued runs. |
 | `status`, `reason`, `queuedAt`, `started`, `ended`, `durationSec` | Stored state, reason, timestamps, and elapsed seconds. |
 | `runnerPid`, `codexPid`, `exitCode`, `tokens`, `attempts` | Process IDs, exit code, reported token count when available, and attempt count. |
@@ -128,7 +135,7 @@ The board adds `state` when displaying jobs. The shared reader adds `dir` in mem
 
 | File lock in the crew folder | What it coordinates |
 |---|---|
-| `locks/registry.lock` | Coordinates runner admission and the initial job record. The defaults are three live jobs across sessions, five hard-tier jobs per day, and one `write-inplace` job per Git root. |
+| `locks/registry.lock` | Coordinates runner admission and the initial job record. Defaults are three Codex slots, one local slot, five hard-tier jobs per day, and one `write-inplace` job per Git root. |
 | `locks/dispatcher.lock` | Lets one dispatcher hold the queue loop for the lifetime of its process. |
 
 The open file handle holds the lock, not the presence of the file. If the dispatcher stops while jobs are queued, the usage command or terminal status line starts it again.
@@ -137,7 +144,7 @@ The runner starts the dispatcher independently of the session that queued the jo
 
 On Windows the runner starts the npm version of Codex with `node` and `codex.js`, or runs a native `codex.exe` from `PATH`. On macOS and Linux it runs the `codex` executable from `PATH` directly, whether that is the npm link or a native binary.
 
-The dispatcher sorts waiting records by `queuedAt`, checks Codex usage and free slots, then calls the runner with `-RunQueued <id>`. The runner checks admission again. If a limit interrupts a job, the runner can requeue it under the same ID, up to three total attempts by default. A retried `write` job starts with a new worktree. The dispatcher exits after 20 minutes with no queued jobs by default.
+The dispatcher sorts waiting records by `queuedAt`, checks availability and free slots per provider, then calls the runner with `-RunQueued <id>` for eligible jobs. The runner checks admission again. If a Codex limit interrupts a job, the runner can requeue it under the same ID, up to three total attempts by default. A retried `write` job starts with a new worktree. The dispatcher exits after 20 minutes with no queued jobs by default.
 
 ## Safety model
 
@@ -149,6 +156,8 @@ The dispatcher sorts waiting records by `queuedAt`, checks Codex usage and free 
 | `write-inplace` | `workspace-write`; edits the real repository. The runner prevents overlapping in-place Codex jobs on the same Git root, but not edits by Claude or other tools. |
 
 The runner checks supplied briefs for length and known secret patterns. It is not a complete secret scanner, so do not put secrets in briefs. It prepends the contractor rules to `read`, `write`, and `write-inplace` prompts. Review with a brief uses a separate review prompt with read-only instructions; built-in review without a brief uses the target flag and no custom prompt. The runner does not pass bypass flags or use `danger-full-access`.
+
+Local jobs run through `codex exec --oss --local-provider ollama` with the regular mode sandbox, no user config, no approvals, and apps, plugins, browsers, computer use, goals, image generation and multi-agent disabled. They keep crew logs and results, but do not write Codex session logs. Windows local jobs select the elevated sandbox backend, not unrestricted access.
 
 ## Extending the toolkit
 

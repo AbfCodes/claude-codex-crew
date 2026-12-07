@@ -67,7 +67,9 @@ function Get-Board {
   $todays = @($jobs | Where-Object { "$($_.started)".StartsWith($today) })
   $running = @($jobs | Where-Object { $_.state -in 'starting', 'running' })
   $hard = @($todays | Where-Object { $_.tier -eq 'hard' -and $_.status -ne 'refused' })
-  $tokens = ($todays | Measure-Object -Property tokens -Sum).Sum
+  $tokens = ($todays | Where-Object { $_.provider -ne 'ollama' } | Measure-Object -Property tokens -Sum).Sum
+  $runningLocal = @($running | Where-Object { $_.provider -eq 'ollama' }).Count
+  $localState = if ($null -ne (Test-OllamaReady $cfg)) { 'up' } else { 'down' }
   $refused = @($todays | Where-Object { $_.status -eq 'refused' }).Count
   $width = 120
   try { $width = [Math]::Max(100, $Host.UI.RawUI.WindowSize.Width) } catch { }
@@ -80,11 +82,12 @@ function Get-Board {
   $lines.Add(("Claude 5 h {0} (resets {1}), week {2}    Codex 5 h {3} (resets {4}), week {5}    Mode: {6}{7}{8}" -f `
         (Format-Pct $claude.fiveHour), (Format-At $claude.fiveHourResets), (Format-Pct $claude.weekly),
         (Format-Pct $codex.fiveHour), (Format-At $codex.fiveHourResets), (Format-Pct $codex.weekly), $b, $mode.mode, $r))
-  $lines.Add(("Running {0}/{1}   Queued {2}   Hard tier today {3}/{4}   Jobs today {5}   Refused today {6}   Tokens today {7:N0}" -f `
-        $running.Count, $cfg.maxConcurrent, $queuedN, $hard.Count, $cfg.hardPerDay, $todays.Count, $refused, [double]$tokens))
+  $lines.Add("Local: Ollama $localState, $runningLocal/$($cfg.maxLocalConcurrent) running")
+  $lines.Add(("Codex running {0}/{1}   Queued {2}   Hard tier today {3}/{4}   Jobs today {5}   Refused today {6}   Codex tokens today {7:N0}" -f `
+        ($running.Count - $runningLocal), $cfg.maxConcurrent, $queuedN, $hard.Count, $cfg.hardPerDay, $todays.Count, $refused, [double]$tokens))
   $lines.Add('')
-  $taskWidth = [Math]::Max(20, $width - 98)
-  $hdr = (Format-Cell 'ID' 17) + (Format-Cell 'STATE' 9) + (Format-Cell 'TIER' 9) + (Format-Cell 'MODEL @ EFFORT' 22) +
+  $taskWidth = [Math]::Max(20, $width - 107)
+  $hdr = (Format-Cell 'ID' 17) + (Format-Cell 'STATE' 9) + (Format-Cell 'PROVIDER' 9) + (Format-Cell 'TIER' 11) + (Format-Cell 'MODEL @ EFFORT' 22) +
          (Format-Cell 'MODE' 14) + (Format-Cell 'TIME' 9) + (Format-Cell 'TOKENS' 9) + (Format-Cell 'FILES' 6) + (Format-Cell 'TASK  (session)' $taskWidth)
   $lines.Add("$b$hdr$r")
   if ($jobs.Count -eq 0) { $lines.Add("${dim}No Codex jobs yet.$r") }
@@ -98,7 +101,8 @@ function Get-Board {
     $task = "$($j.name)  ($($j.session))"
     if ($j.status -eq 'refused' -and $j.reason) { $task = "$($j.name): $($j.reason)" }
     $row = (Format-Cell $j.id 17) + (Get-StateColor $j.state) + (Format-Cell $j.state 9) + $r +
-           (Format-Cell $j.tier 9) + (Format-Cell "$($j.model) @ $($j.effort)" 22) + (Format-Cell $j.mode 14) +
+           (Format-Cell $(if ($j.provider -eq 'ollama') { 'local' } else { 'codex' }) 9) +
+           (Format-Cell $j.tier 11) + (Format-Cell "$($j.model) @ $($j.effort)" 22) + (Format-Cell $j.mode 14) +
            (Format-Cell $time 9) + (Format-Cell $(if ($j.tokens) { '{0:N0}' -f $j.tokens } else { '-' }) 9) +
            (Format-Cell $files 6) + (Format-Cell $task $taskWidth)
     $lines.Add($row)

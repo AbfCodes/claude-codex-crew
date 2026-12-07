@@ -21,7 +21,7 @@ try {
   Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'codex-stub.js') -Destination $entry
   '@node "%~dp0node_modules\@openai\codex\bin\codex.js" %*' | Set-Content -LiteralPath (Join-Path $bin 'codex.cmd') -Encoding ascii
 
-  foreach ($key in 'HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PATH', 'GIT_CONFIG_GLOBAL') {
+  foreach ($key in 'HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'PATH', 'GIT_CONFIG_GLOBAL', 'OLLAMA_HOST') {
     $saved[$key] = [Environment]::GetEnvironmentVariable($key)
   }
   $null = [IO.Directory]::CreateDirectory($testHome)
@@ -30,6 +30,7 @@ try {
   $env:CODEX_HOME = Join-Path $testHome '.codex'
   $env:PATH = "$bin;$PSHOME;$env:PATH"
   $env:GIT_CONFIG_GLOBAL = Join-Path $testHome '.gitconfig'
+  Remove-Item Env:OLLAMA_HOST -ErrorAction SilentlyContinue
   git config --global user.name test
   if ($LASTEXITCODE -ne 0) { throw 'Could not set test git name.' }
   git config --global user.email test@example.invalid

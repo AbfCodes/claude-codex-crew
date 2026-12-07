@@ -20,5 +20,5 @@ $jobs = @(Read-CrewJobs)
 $running = @($jobs | Where-Object { Test-JobAlive $_ }).Count
 $queued = @($jobs | Where-Object { $_.status -eq 'queued' }).Count
 if ($queued -and -not (Test-CrewDispatcherRunning)) { $null = Start-CrewDispatcher }
-"Claude 5h {0} wk {1} | Codex 5h {2} wk {3} | {4} | Codex jobs {5} running, {6} queued" -f `
+"Claude 5h {0} wk {1} | Codex 5h {2} wk {3} | {4} | Crew jobs {5} running, {6} queued" -f `
   (Format-Pct $claude.fiveHour), (Format-Pct $claude.weekly), (Format-Pct $codex.fiveHour), (Format-Pct $codex.weekly), $m.mode, $running, $queued

@@ -4,7 +4,7 @@
 
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)
 
-Claude Code plans the work, writes briefs, reviews and tests changes, and applies approved patches. Codex CLI does the hands-on work on your ChatGPT plan through a runner with hard limits. Routing follows both plans' actual usage: work shifts to whichever plan has room, and Codex jobs can wait in a queue and restart after a reset. A live jobs board shows work across local sessions.
+Claude Code plans the work, writes briefs, reviews and tests changes, and applies approved patches. The runner sends suitable work to optional local models through Ollama, saving Codex and Claude usage. Codex handles larger jobs, and jobs can queue until their provider is available. A live jobs board shows work across local sessions.
 
 ## Documentation
 
@@ -27,6 +27,7 @@ Claude Code plans the work, writes briefs, reviews and tests changes, and applie
   ```
 
 - Claude Code in the desktop app's Code tab, the CLI, or an IDE extension
+- Optional: Ollama for local jobs. See [Using local models](docs/GUIDE.md#using-local-models).
 
 ## Install
 
@@ -57,7 +58,7 @@ pwsh -NoProfile -File ./install.ps1
 ## How it works
 
 1. Claude writes a brief with the goal, allowed files, constraints, and tests to run.
-2. The runner checks usage and limits, then selects the tier's model and effort and the mode's sandbox. By default, at most three jobs can run at once and at most five hard-tier jobs can start per day.
+2. The runner checks usage and limits, then selects the tier's model and effort and the mode's sandbox. By default, three Codex jobs and one local job can run at once, and at most five hard-tier jobs can start per day.
 3. Codex does the job. In `write` mode it works in a private Git worktree; the runner returns a patch if files changed, along with Codex's report.
 4. Claude reads the whole diff and runs the tests before applying the patch with `git apply --3way` or rejecting it.
 
@@ -65,6 +66,8 @@ pwsh -NoProfile -File ./install.ps1
 
 | Tier | Model @ effort | Use for | Time limit |
 |---|---|---|---|
+| `local` | crew-qwen3.5-4b:latest @ medium | summaries, extraction, renames, boilerplate, small single-file edits | 15 min |
+| `local-plus` | crew-qwen3.5-9b:latest @ medium | small features, tests, docs in one or two files | 25 min |
 | `bulk` | gpt-6-luna @ medium | summaries, extraction, boilerplate, simple edits | 10 min |
 | `standard` | gpt-6.2-sol @ medium | everyday features, fixes, tests | 20 min |
 | `review` | gpt-6.2-sol @ high | code review, second opinions | 15 min |
@@ -87,20 +90,20 @@ Claude checks `crew-usage.ps1` at the start of each task and before each batch. 
 
 | Mode | When | What changes |
 |---|---|---|
-| `normal` | both have room | Codex does most of the hands-on work |
-| `claude-saver` | Claude ≥ 60% | Claude only plans, writes briefs, reviews and applies patches; all other work goes to Codex. Keep replies short and use only Haiku or Sonnet helpers. |
+| `normal` | both have room | Local models first for suitable jobs, then Codex |
+| `claude-saver` | Claude ≥ 60% | Claude only plans, writes briefs, reviews and applies patches; delegate other work to local models or Codex. Keep replies short and use only Haiku or Sonnet helpers. |
 | `claude-critical` | Claude ≥ 85% | Only review finished Codex jobs, apply or reject patches, write short briefs and queue work with `-Queue`. No hands-on work or long explanations. Save a handoff note with `crew-usage.ps1 -Handoff` before the window runs out and tell the user when Claude resets. |
-| `codex-saver` | Codex ≥ 80% | Prefer the bulk tier, review only risky changes; the runner blocks the hard tier |
-| `codex-out` | Codex at its limit | Claude does the labour (Sonnet helpers for routine parts); queue Codex-only work with `-Queue`, it starts by itself after the reset |
+| `codex-saver` | Codex ≥ 80% | Prefer local models or bulk, review only risky changes; the runner blocks the hard tier |
+| `codex-out` | Codex at its limit | Use local models for suitable jobs; queue Codex-only work with `-Queue` or use Claude if it has room |
 | `both-low` | Claude ≥ 85% and Codex at its limit | Follow `claude-critical` and tell the user both reset times. |
 
 **Steering reserve:** Claude keeps the last 15% of its five-hour and weekly windows for steering Codex: writing briefs, reviewing work and applying patches. It never starts large Claude-side work that would eat into the reserve, even if Codex is at its limit.
 
 ### Queue and handoffs
 
-Pass `-Queue` to let a job wait if Codex is at its usage limit or no slot is available. Exit code `6` means queued, not finished. The runner starts `codex-dispatch.ps1` in the background when needed. The dispatcher tries the oldest queued jobs first once Codex is under its limit and a slot is free. Its log is `dispatcher.log` in the crew folder.
+Pass `-Queue` to let a job wait for its provider or a free slot. Exit code `6` means queued, not finished. The runner starts `codex-dispatch.ps1` in the background when needed. The dispatcher tries the oldest eligible jobs first. Local jobs can run while Codex is at its limit. The dispatcher log is `dispatcher.log` in the crew folder.
 
-A job that hits the Codex limit mid-run is automatically requeued and restarted after the reset, up to the configured attempt limit.
+A job that hits the Codex limit mid-run is automatically requeued, up to the configured attempt limit. It can restart on a local tier if eligible, or on Codex after the reset.
 
 Use `crew-usage.ps1 -Handoff "What is done, what is queued, what to review next" -Project my-project` to leave a note. `crew-usage.ps1` lists open notes. Read them first when you resume, then run `crew-usage.ps1 -CloseHandoffs`.
 
@@ -147,7 +150,8 @@ Edit `~/.claude/codex-crew/crew.json` to change the defaults:
 
 | Field | What it controls |
 |---|---|
-| `maxConcurrent`, `hardPerDay` | Concurrent jobs across sessions and hard-tier jobs per day (3 and 5). |
+| `maxConcurrent`, `maxLocalConcurrent`, `hardPerDay` | Concurrent Codex jobs, concurrent local jobs, and hard-tier jobs per day (3, 1 and 5). |
+| `ollamaUrl`, `routing.localFallback` | Ollama address (overridden by `OLLAMA_HOST`) and whether bulk and standard can fall back to local models. |
 | `maxTimeoutMin`, `maxBriefChars` | Cap on a requested timeout (45 minutes) and maximum brief length (40,000 characters). |
 | `maxLimitRetries`, `dispatcherIdleExitMin` | Maximum job attempts when Codex hits a usage limit (3), and minutes the dispatcher waits with an empty queue before exiting (20). |
 | `pruneAfterDays` | Number of days to keep finished jobs when running `-Prune` (14). |

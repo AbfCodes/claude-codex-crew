@@ -32,6 +32,7 @@ ln -s "$PWSH_BIN" "$T/bin/pwsh"
 export HOME="$T/home"
 export CLAUDE_CONFIG_DIR="$T/home/.claude"
 export CODEX_HOME="$T/home/.codex"
+unset OLLAMA_HOST
 export PATH="$T/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin"
 # Lets pwsh start on minimal systems without libicu (some WSL and container images).
 export DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1
