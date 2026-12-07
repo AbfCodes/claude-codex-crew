@@ -13,6 +13,7 @@ Claude Code plans the work, writes briefs, reviews and tests changes, and applie
 - [Internals: for nerds](docs/INTERNALS.md)
 - [System diagram](docs/architecture.svg) and [interactive explainer](docs/flow.html)
 - [Documentation index](docs/README.md)
+- [Roadmap](ROADMAP.md): where the project is heading after v0.2
 - [Tests](tests/README.md): an end-to-end suite that needs no Codex account
 
 ## Requirements
