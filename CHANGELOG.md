@@ -3,6 +3,10 @@
 ## [Unreleased]
 
 - Add optional Ollama tiers with fixed-context models, separate local slots, and automatic fallback when Codex usage is high.
+- Compare weekly usage with elapsed time and show when either plan is over pace.
+- Route bulk and standard work to ready local tiers by default; use `-NoLocal` to force Codex.
+- Add an optional ten-minute dispatcher heartbeat and desktop handoff resume rules.
+- Document the routing, job lifecycle, and scheduler internals.
 
 ## [0.1.0] - 2026-12-07
 

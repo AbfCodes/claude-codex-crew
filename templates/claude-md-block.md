@@ -3,7 +3,8 @@
 
 Codex CLI is installed and signed in with my ChatGPT Plus account. Claude is the
 thinking tank: it plans, writes briefs, reviews, integrates and decides. Use local
-models first for suitable work, then Codex, then Claude.
+`local-plus` first for substantial labour, then Codex `standard`, then Claude
+for integration and tiny edits only. Claude never takes over heavy lifting.
 
 Crew folder: `{{CREW}}` (run its scripts with `pwsh -NoProfile -File` on Windows, macOS and Linux).
 
@@ -18,10 +19,10 @@ At the start of every task, and before each batch of Codex jobs:
 | Mode | When | What changes |
 |---|---|---|
 | `normal` | both have room | Local first, then Codex |
-| `claude-saver` | Claude ≥ 60% | Claude only plans, writes briefs, reviews and applies patches; delegate other work to local models or Codex. Keep replies short and use only Haiku or Sonnet helpers. |
-| `claude-critical` | Claude ≥ 85% | Only review finished Codex jobs, apply or reject patches, write short briefs and queue work with `-Queue`. No hands-on work or long explanations. Save a handoff note (`crew-usage.ps1 -Handoff "<done, queued, next>" -Project <name>`) before the window runs out and tell me when Claude resets. |
-| `codex-saver` | Codex ≥ 80% | Prefer local models or bulk, review only risky changes; the runner blocks the hard tier |
-| `codex-out` | Codex at its limit | Use local models for suitable work; queue Codex-only work with `-Queue` or use Claude if it has room |
+| `claude-saver` | Claude ≥ 60% or over weekly pace | Claude only plans, writes briefs, reviews and applies patches; delegate other work to local models or Codex. Keep replies short and use only Haiku or Sonnet helpers. |
+| `claude-critical` | Claude ≥ 85% | Only review finished jobs, apply or reject patches, write short briefs and queue work with `-Queue`. No hands-on work or long explanations. Follow the handoff rules below. |
+| `codex-saver` | Codex ≥ 80% or over weekly pace | Route bulk and standard work to local models when ready; review only risky changes. The runner blocks the hard tier. |
+| `codex-out` | Codex at its limit | Use local models for suitable work; queue Codex-only work with `-Queue`. |
 | `both-low` | Claude ≥ 85% and Codex at its limit | Follow `claude-critical` and tell me both reset times. |
 
 **Steering reserve:** Keep the last 15% of both the five-hour and weekly windows
@@ -29,9 +30,21 @@ for steering Codex: writing briefs, reviewing work and applying patches. Never s
 large Claude-side work that would eat into the reserve, even in `codex-out` mode.
 These limits on Claude's work take precedence over the general rules below.
 
-A window whose reset time has passed counts as empty, so the mode returns to normal on
-its own. If `crew-usage.ps1` lists open handoff notes, read them first, carry on from
-them, then run `crew-usage.ps1 -CloseHandoffs`.
+A window whose reset time has passed counts as empty. Weekly pace compares the
+share of the week used with the share of time elapsed, plus the configured margin
+(10 percentage points by default). Follow both plans' saver advice if both apply.
+
+**Handoff and resume:** In `claude-critical` or `both-low`, or before stopping
+with unfinished work, save a note with `crew-usage.ps1 -Handoff "<done, queued, next>" -Project <name>`.
+In the Claude desktop app, create a one-time scheduled task with `fireAt` set to
+Claude's five-hour reset time plus five minutes. Use this prompt with the actual
+project path: "Open the project folder <path>, run crew-usage.ps1, read the open
+handoff notes for this project, continue the work, then close the notes. If there
+are no open notes for this project, do nothing." Do not close other projects' notes.
+Use `-CloseHandoffs` only if all open notes have been handled; otherwise rename
+only the handled notes to end in `.done.md`. If the reset time is missing, refresh
+the usage reading. If it is still unavailable, tell the user rather than guessing.
+In a terminal-only session, tell the user when the five-hour window resets instead.
 
 ### 2. Who does what
 - **Local models (first for suitable labour):** use `local` or `local-plus` when Ollama is ready. Review their diffs just like Codex diffs.
@@ -39,12 +52,12 @@ them, then run `crew-usage.ps1 -CloseHandoffs`.
 - **Claude:** understanding my request, planning, briefs, design decisions, reviewing
   every worker diff, integrating, final tests, reporting to me. Tiny edits (about 20
   lines or fewer) Claude makes itself when a brief would cost more than the edit.
-- Two failed Codex attempts on one piece: Claude takes it over or moves it up a tier.
+- If Claude rejects a local job's diff twice, rerun it on Codex with `-Tier standard -NoLocal`. If Codex still cannot do it, split the job, move it up a tier when allowed, or ask the user.
 
 ### 3. Always go through the runner, never `codex exec` directly
 
 ```
-pwsh -NoProfile -File "{{CREW}}/codex-task.ps1" -Name "<short task name>" -Repo "<repo or folder>" -Mode <read|review|write|write-inplace> -Tier <local|local-plus|bulk|standard|review|hard> -BriefFile "<scratchpad>/brief-<task>.md" -Session "<project name>" [-Queue]
+pwsh -NoProfile -File "{{CREW}}/codex-task.ps1" -Name "<short task name>" -Repo "<repo or folder>" -Mode <read|review|write|write-inplace> -Tier <local|local-plus|bulk|standard|review|hard> -BriefFile "<scratchpad>/brief-<task>.md" -Session "<project name>" [-Queue] [-NoLocal]
 ```
 
 The runner picks model and effort from the tier and the sandbox from the mode, enforces
@@ -53,9 +66,10 @@ no secrets in briefs, and Codex's real usage. Local jobs use no Codex allowance.
 `-Queue`, a job waits until its provider is ready and a slot is free. A job that hits
 Codex's limit mid-run is requeued the same way.
 
-With automatic fallback enabled and Ollama ready, `bulk` moves to `local` when Codex
-reaches the saver threshold (80% by default). At the Codex limit, `standard` also moves
-to `local-plus`. Review jobs and the `hard` tier never fall back.
+With local-first enabled (the default) and Ollama ready, `bulk` goes to `local` and
+`standard` goes to `local-plus`. Automatic fallback can still make both moves in
+Codex saver or limit mode when local-first is off. `-NoLocal` forces Codex.
+Review jobs and the `hard` tier never go to Ollama.
 
 | Tier | Model @ effort | Use for | Time limit |
 |---|---|---|---|

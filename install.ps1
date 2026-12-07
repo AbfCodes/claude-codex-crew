@@ -9,6 +9,7 @@
   - Sets Claude Code's status line to the crew status line, unless another one is set (-ForceStatusLine replaces it).
   - With -SetCodexModel, sets Codex's default model to the standard tier's model.
   - Prepares local models if Ollama is running. -PullLocalModels downloads missing base models.
+  - With -Heartbeat, schedules a user heartbeat every ten minutes.
   Every file it changes is backed up first as <file>.bak-<timestamp>. Safe to run again to update.
 
 .EXAMPLE
@@ -20,7 +21,8 @@ param(
   [switch]$ResetConfig,
   [switch]$ForceStatusLine,
   [switch]$SetCodexModel,
-  [switch]$PullLocalModels
+  [switch]$PullLocalModels,
+  [switch]$Heartbeat
 )
 $ErrorActionPreference = 'Stop'
 $src = $PSScriptRoot
@@ -127,6 +129,13 @@ if ($SetCodexModel) {
 }
 
 Write-Host ''
+if ($Heartbeat) {
+  . (Join-Path $crew 'crew-heartbeat-schedule.ps1')
+  Save-CrewDispatcherEnvironment
+  Set-CrewHeartbeatSchedule (Get-PwshPath) (Join-Path $crew 'crew-heartbeat.ps1')
+  Set-Content -LiteralPath (Join-Path $crew 'heartbeat.installed') -Value 'codex-crew-heartbeat' -Encoding utf8
+  Write-Step 'scheduled the crew heartbeat every ten minutes'
+}
 Write-Host 'Done. Check it with:' -ForegroundColor Green
 Write-Host "  pwsh -NoProfile -File `"$(Join-Path $crew 'crew-usage.ps1')`""
 Write-Host "  pwsh -NoProfile -File `"$(Join-Path $crew 'codex-jobs.ps1')`" -Watch"

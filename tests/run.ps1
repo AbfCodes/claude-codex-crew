@@ -9,8 +9,9 @@ $pkg = Join-Path $temp.FullName 'pkg'
 $testHome = Join-Path $temp.FullName 'home'
 $saved = @{}
 try {
-  $files = git -C $repo ls-files
+  $files = @(git -C $repo ls-files)
   if ($LASTEXITCODE -ne 0) { throw 'Could not list repository files.' }
+  $files = ($files + @('crew/crew-heartbeat.ps1', 'crew/crew-heartbeat-schedule.ps1')) | Sort-Object -Unique
   foreach ($file in $files) {
     $dest = Join-Path $pkg $file
     $null = [IO.Directory]::CreateDirectory((Split-Path $dest))

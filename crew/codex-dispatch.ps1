@@ -17,12 +17,7 @@ if (Test-Path -LiteralPath $envFile) {
 . (Join-Path $PSScriptRoot 'crew-lib.ps1')
 $logFile = Join-Path $PSScriptRoot 'dispatcher.log'
 function Write-DispatchLog([string]$Text) {
-  $maxKB = (Read-CrewConfig).dispatcherLogMaxKB
-  if ($null -eq $maxKB) { $maxKB = 256 }
-  if ((Test-Path -LiteralPath $logFile) -and (Get-Item -LiteralPath $logFile).Length -gt ([double]$maxKB * 1KB)) {
-    Move-Item -LiteralPath $logFile -Destination "$logFile.1" -Force
-  }
-  Add-Content -LiteralPath $logFile -Value "$((Get-Date).ToString('s'))  $Text" -Encoding utf8
+  Write-CrewLog $logFile $Text
 }
 
 try { $lock = Enter-CrewLock 'dispatcher' 0 }
@@ -51,10 +46,13 @@ try {
     }
     $codex = Get-CodexUsage
     $codexOut = Test-CodexLimited $codex $cfg
+    $codexSaver = Test-CodexSaver $codex $cfg
     $ollamaReady = $null
     foreach ($q in $queued) {
-      $provider = Get-CrewTierProvider $cfg $q.tier
-      $fallback = if ($provider -eq 'codex') { Get-CrewLocalFallback $cfg $q.tier $q.mode $codex $codexOut }
+      $requested = if ($q.fallbackFrom) { $q.fallbackFrom } else { $q.tier }
+      $routing = Get-CrewWorkerTier $cfg $requested $q.mode ([bool]$q.noLocal) $codexSaver $codexOut
+      $provider = Get-CrewTierProvider $cfg $routing.tier
+      $fallback = $routing.localTier
       if (($provider -eq 'ollama' -or $fallback) -and $null -eq $ollamaReady) {
         $ollamaReady = $null -ne (Test-OllamaReady $cfg)
       }

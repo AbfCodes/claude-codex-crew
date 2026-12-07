@@ -93,18 +93,18 @@ pre,.scroll{overflow-x:auto}
   <div class="wrap">
     <div class="top">
       <div>
-        <h1>Claude leads, Codex does the labour, and every job goes through a checkpoint</h1>
-        <p class="lede">Claude plans, writes the briefs and checks every change. Codex, on your ChatGPT Plus account, does most of the hands-on work. One runner script picks Codex's model and effort, enforces the limits and records every job on a board you can watch live.</p>
+        <h1>Claude leads, Ollama and Codex do the labour</h1>
+        <p class="lede">Claude plans, writes the briefs and checks every change. The runner prefers ready Ollama models for suitable work and uses Codex for the rest. It enforces limits and records every job on a board you can watch live.</p>
       </div>
       <div class="facts">
-        <div class="fact blue"><b>4</b><span>tiers, Luna to Astra; the runner sets the model</span></div>
+        <div class="fact blue"><b>6</b><span>tiers across Ollama and Codex</span></div>
         <div class="fact"><b>3</b><span>Codex jobs at once, at most</span></div>
         <div class="fact red"><b>5</b><span>hard-tier (Astra) jobs a day, at most</span></div>
       </div>
     </div>
 
     <figure style="margin:0">
-      <div class="fig" id="figbox"><svg id="flow" role="img" aria-label="Your request goes to Claude, which plans and writes a brief. The runner checks the limits and starts up to three Codex jobs. Each job returns a patch and a report, which Claude reviews and tests before applying. Rejected work goes back as a sharper brief, at most twice. Every job is recorded on the jobs board."></svg></div>
+      <div class="fig" id="figbox"><svg id="flow" role="img" aria-label="Claude plans and writes a brief. The runner checks usage and pace before choosing Ollama or Codex. Claude reviews and tests the patch, and the jobs board records the outcome."></svg></div>
       <figcaption>The red dot follows one job. Nothing reaches your files until Claude has read the diff and run the tests. A job the runner refuses never starts.</figcaption>
     </figure>
   </div>
@@ -114,6 +114,10 @@ pre,.scroll{overflow-x:auto}
   <div class="wrap cols">
     <div>
       <h2>Who does what</h2>
+      <div class="card" style="margin-bottom:14px">
+        <h3><span class="dot" style="background:var(--red)"></span>Ollama, the local crew</h3>
+        <p style="margin:0">Handles suitable jobs first without using the Codex plan. Bulk maps to local and standard maps to local-plus when Ollama is ready.</p>
+      </div>
       <div class="card" style="margin-bottom:14px">
         <h3><span class="dot" style="background:var(--ink)"></span>Codex, the crew</h3>
         <p style="margin:0">Implements features and fixes from a brief, writes tests, boilerplate and docs, makes bulk edits, summarises and researches files, and reviews code.</p>
@@ -128,10 +132,10 @@ pre,.scroll{overflow-x:auto}
       <ol class="steps">
         <li>Claude writes a brief file: the goal, the exact files Codex may touch, the constraints, what "done" means and the command that checks it.</li>
         <li>The job appears on Claude's task list as "Codex: &lt;task&gt;".</li>
-        <li>The runner checks the limits, then starts Codex in the background. Up to three jobs run at once when they touch different files.</li>
+        <li>The runner checks usage and weekly pace, then picks Ollama or Codex. The defaults allow one local job and three Codex jobs at once.</li>
         <li>Codex works in a private copy of the repo and ends with a four-part report: changed files, verified, not verified, questions.</li>
         <li>Claude reads the whole diff and runs the tests, then applies the patch or rejects it.</li>
-        <li>Wrong work goes back with a sharper brief, at most twice. After that, Claude takes it over or moves it up a tier.</li>
+        <li>After rejecting a local diff twice, Claude reruns the job on Codex standard with <code>-NoLocal</code>. Claude keeps planning and reviewing rather than taking over large edits.</li>
         <li>Claude cleans up the copy and reports to you in a table: job, task, model, outcome, what it checked.</li>
       </ol>
     </div>
@@ -209,17 +213,18 @@ pre,.scroll{overflow-x:auto}
 <section class="band">
   <div class="wrap">
     <h2>Routing follows both plans' usage</h2>
+    <p><strong>Weekly pace:</strong> The board compares the percentage used with how far you are through the week. For example, <code>week 49% (pace 24%) over pace</code> means usage is ahead of schedule by more than the default 10-point margin.</p>
     <p>Claude checks both plans before starting work and before each batch of jobs. The routing mode changes what Claude takes on and what it hands to Codex.</p>
     <p><strong>Steering reserve:</strong> Claude keeps the last 15% of its five-hour and weekly windows for writing Codex briefs, reviewing work and applying patches. It never starts large Claude-side work that would eat into the reserve, even if Codex is at its limit.</p>
     <div class="scroll">
       <table class="stack">
         <thead><tr><th>Mode</th><th>When</th><th>What changes</th></tr></thead>
         <tbody>
-          <tr><td><code>normal</code></td><td>both have room</td><td>Codex-first as usual</td></tr>
-          <tr><td><code>claude-saver</code></td><td>Claude ≥ 60%</td><td>Claude only plans, writes briefs, reviews and applies patches; all other work goes to Codex. Keep replies short and use only Haiku or Sonnet helpers.</td></tr>
+          <tr><td><code>normal</code></td><td>both have room</td><td>Local-first for bulk and standard when ready. Use <code>-NoLocal</code> for Codex.</td></tr>
+          <tr><td><code>claude-saver</code></td><td>Claude ≥ 60% or over weekly pace</td><td>Claude only plans, writes briefs, reviews and applies patches; local models and Codex do the rest.</td></tr>
           <tr><td><code>claude-critical</code></td><td>Claude ≥ 85%</td><td>Only review finished Codex jobs, apply or reject patches, write short briefs and queue work with <code>-Queue</code>. No hands-on work or long explanations. Save a handoff note with <code>crew-usage.ps1 -Handoff</code> before the window runs out and report when Claude resets.</td></tr>
-          <tr><td><code>codex-saver</code></td><td>Codex ≥ 80%</td><td>Prefer the bulk tier, review only risky changes; the runner blocks the hard tier</td></tr>
-          <tr><td><code>codex-out</code></td><td>Codex at its limit</td><td>Claude does the labour (Sonnet helpers for routine parts); queue Codex-only work with <code>-Queue</code>, it starts by itself after the reset</td></tr>
+          <tr><td><code>codex-saver</code></td><td>Codex ≥ 80% or over weekly pace</td><td>Bulk and standard fall back to Ollama when ready, even with local-first off if fallback is enabled. Hard is blocked.</td></tr>
+          <tr><td><code>codex-out</code></td><td>Codex at its limit</td><td>Use local models or queue Codex-only work with <code>-Queue</code>.</td></tr>
           <tr><td><code>both-low</code></td><td>Claude ≥ 85% and Codex at its limit</td><td>Follow <code>claude-critical</code> and report both reset times.</td></tr>
         </tbody>
       </table>
@@ -228,7 +233,8 @@ pre,.scroll{overflow-x:auto}
       <li>Codex usage comes from its session logs. Claude usage comes from the terminal status line or the desktop app's usage card via <code>get_usage</code>.</li>
       <li>With <code>-Queue</code>, a job that can't start because Codex is at its limit or all slots are busy waits in the queue. Exit code <code>6</code> means queued. The background dispatcher starts it when Codex resets or a slot frees up, once both checks pass.</li>
       <li>If a job hits Codex's usage limit mid-run, the runner puts it back in the queue, up to the configured attempt limit.</li>
-      <li>Save what is done, queued, and next with <code>crew-usage.ps1 -Handoff</code>. When you resume, read the open notes and close them with <code>crew-usage.ps1 -CloseHandoffs</code>.</li>
+      <li>The optional heartbeat checks every ten minutes and restarts the dispatcher if it has stopped with work waiting.</li>
+      <li>Save what is done, queued, and next with <code>crew-usage.ps1 -Handoff</code>. Claude schedules the desktop resume for five minutes after its five-hour reset, or reports the reset time in the terminal.</li>
     </ul>
   </div>
 </section>
@@ -294,6 +300,8 @@ pre,.scroll{overflow-x:auto}
 <script>
 {
   const tiers = [
+    ['local', 'crew-qwen3.5-4b @ medium', 'Summaries, boilerplate and small edits', '15 min', 'No Codex usage'],
+    ['local-plus', 'crew-qwen3.5-9b @ medium', 'Small features, tests and docs', '25 min', 'No Codex usage'],
     ['bulk', 'gpt-6-luna @ medium', 'Summaries, extraction, boilerplate, simple edits', '10 min', '~350–3,000'],
     ['standard', 'gpt-6.2-sol @ medium', 'Everyday features, fixes and tests', '20 min', '~17–180'],
     ['review', 'gpt-6.2-sol @ high', 'Code review and second opinions', '15 min', '~17–180'],
@@ -358,15 +366,15 @@ pre,.scroll{overflow-x:auto}
     o += `<rect x="0" y="0" width="${c1}" height="${H}" style="fill:color-mix(in srgb,var(--blue) 8%,var(--bg))"/>`;
     o += `<rect x="${c1}" y="0" width="${c2 - c1}" height="${H}" style="fill:color-mix(in srgb,var(--red) 7%,var(--bg))"/>`;
     o += `<rect x="${c2}" y="0" width="${W - c2}" height="${H}" style="fill:color-mix(in srgb,var(--ink) 6%,var(--bg))"/>`;
-    o += `<text class="zl" x="16" y="26">Claude · the lead</text><text class="zl" x="${c1 + 14}" y="26">Runner · the leash</text><text class="zl" x="${c2 + 14}" y="26">Codex · the crew</text>`;
+    o += `<text class="zl" x="16" y="26">Claude · the lead</text><text class="zl" x="${c1 + 14}" y="26">Runner · the leash</text><text class="zl" x="${c2 + 14}" y="26">Ollama and Codex</text>`;
     o += line([[2, my(rT)], [plan - 2, my(rT)]]) + lab(4, rT - 10, 'request', 'start');
     o += node(plan, rT, nw, nh, 'Plan & split', 'decide the jobs', 'c');
     o += node(brief, rT, nw, nh, 'Write brief', 'files, limits, done', 'c');
     o += line([[plan + nw, my(rT)], [brief - 3, my(rT)]]);
-    o += node(rx, rT, rw, nh, 'Limits check', 'tier → model, sandbox', 'r');
+    o += node(rx, rT, rw, nh, 'Local-first routing', 'usage, pace, slots', 'r');
     o += line([[brief + nw, my(rT)], [rx - 3, my(rT)]]) + lab((brief + nw + rx) / 2, rT - 10, 'brief file');
     o += line([[rx + rw / 2, rT], [rx + rw / 2, 52]], 'red') + lab(rx + rw / 2, 44, 'refused · exit 3', 'middle', 'red');
-    const jobs = [['Job A', 'bulk · Luna'], ['Job B', 'standard · Sol'], ['Job C', 'review · Sol']];
+    const jobs = [['Job A', 'Ollama · local'], ['Job B', 'Ollama · local-plus'], ['Job C', 'Codex · review']];
     jobs.forEach((j, i) => { o += node(jx, jy + i * (jh + jg), jw, jh, j[0], j[1], 'x'); });
     o += line([[rx + rw, my(rT)], [jx - 3, my(rT)]]);
     const jBottom = jy + 3 * jh + 2 * jg;
@@ -391,8 +399,8 @@ pre,.scroll{overflow-x:auto}
     let y = 30, o = defs, d = `M${W / 2},4`;
     const steps = [
       ['zone', 'Claude · the lead'], ['c', 'Plan & split', 'decide the jobs'], ['c', 'Write brief', 'files, limits, done'],
-      ['zone', 'Runner · the leash'], ['r', 'Limits check', 'tier → model, sandbox', 'refused · exit 3'],
-      ['zone', 'Codex · the crew'], ['jobs'],
+      ['zone', 'Runner · the leash'], ['r', 'Local-first routing', 'usage, pace, slots', 'refused · exit 3'],
+      ['zone', 'Ollama and Codex'], ['jobs'],
       ['zone', 'Runner'], ['r', 'Patch + report', 'diff, 4-part report'],
       ['zone', 'Claude'], ['c', 'Review & test', 'read diff, run tests', 'retry ≤2×'], ['c', 'Apply or reject', 'result to you']
     ];
@@ -403,7 +411,7 @@ pre,.scroll{overflow-x:auto}
       if (prevBottom !== null) { o += line([[W / 2, prevBottom], [W / 2, y - 3]]); }
       if (st[0] === 'jobs') {
         const jw = (nw - 16) / 3;
-        ['bulk', 'standard', 'review'].forEach((t, i) => { o += node(x + i * (jw + 8), y, jw, nh, 'Job ' + 'ABC'[i], t, 'x'); });
+        ['local', 'local-plus', 'review'].forEach((t, i) => { o += node(x + i * (jw + 8), y, jw, nh, 'Job ' + 'ABC'[i], t, 'x'); });
       } else {
         o += node(x, y, nw, nh, st[1], st[2], st[0]);
         if (st[3]) { o += lab(x + nw, y - 8, st[3], 'end', st[3].startsWith('refused') ? 'red' : ''); }

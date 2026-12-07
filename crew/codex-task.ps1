@@ -32,6 +32,7 @@ param(
   [Parameter(ParameterSetName = 'New')][switch]$Escalate,
   [Parameter(ParameterSetName = 'New')][string]$Session = '',
   [Parameter(ParameterSetName = 'New')][switch]$Queue,
+  [Parameter(ParameterSetName = 'New')][switch]$NoLocal,
   [Parameter(ParameterSetName = 'Queued', Mandatory)][string]$RunQueued
 )
 
@@ -72,7 +73,8 @@ if ($RunQueued) {
   $gitTop = $saved.gitTop
   $attempts = [int]$saved.attempts
   $queuedAt = $saved.queuedAt
-  $fallbackFrom = $saved.fallbackFrom
+  if ($saved.fallbackFrom) { $Tier = $saved.fallbackFrom }
+  $NoLocal = [bool]$saved.noLocal
 }
 else {
   if (-not (Test-Path -LiteralPath $Repo -PathType Container)) { Exit-Crew 4 "folder not found: $Repo" }
@@ -120,18 +122,18 @@ try {
   }
   $running = @($jobs | Where-Object { Test-JobAlive $_ })
   $runningCodex = @($running | Where-Object { $_.provider -ne 'ollama' }).Count
-  $provider = Get-CrewTierProvider $cfg $Tier
-  $codexOut = $false
+  $codex = Get-CodexUsage
+  $codexOut = Test-CodexLimited $codex $cfg
+  $codexSaver = Test-CodexSaver $codex $cfg
+  $routing = Get-CrewWorkerTier $cfg $Tier $Mode ([bool]$NoLocal) $codexSaver $codexOut
+  $Tier = $routing.tier
   $models = $null
-  if ($provider -eq 'codex') {
-    $codex = Get-CodexUsage
-    $codexOut = Test-CodexLimited $codex $cfg
-    $fallback = Get-CrewLocalFallback $cfg $Tier $Mode $codex $codexOut
-    if ($fallback) {
-      $models = Test-OllamaReady $cfg
-      if ($null -ne $models) { $fallbackFrom = $Tier; $Tier = $fallback; $provider = 'ollama' }
-    }
-  } else { $models = Test-OllamaReady $cfg }
+  $routingReason = $null
+  if ($routing.localTier -or (Get-CrewTierProvider $cfg $Tier) -eq 'ollama') { $models = Test-OllamaReady $cfg }
+  if ($routing.localTier -and $null -ne $models) {
+    $fallbackFrom = $Tier; $Tier = $routing.localTier; $routingReason = $routing.reason
+  }
+  $provider = Get-CrewTierProvider $cfg $Tier
   $tierCfg = $cfg.tiers.$Tier
   $model = $tierCfg.model
   $effort = if ($Escalate) { 'xhigh' } else { $tierCfg.effort }
@@ -139,7 +141,7 @@ try {
   $job = [ordered]@{
     id = $id; name = $Name; session = $Session; repo = $Repo; gitTop = $gitTop
     mode = $Mode; tier = $Tier; provider = $provider; fallbackFrom = $fallbackFrom; model = $model; effort = $effort; timeoutMin = $timeout
-    timeoutRequested = $TimeoutMin; escalate = [bool]$Escalate; base = $Base
+    timeoutRequested = $TimeoutMin; escalate = [bool]$Escalate; base = $Base; noLocal = [bool]$NoLocal; routingReason = $routingReason
     status = 'starting'; reason = $null; queuedAt = $queuedAt; started = (Get-Date).ToString('s'); ended = $null; durationSec = $null
     runnerPid = $PID; codexPid = $null; exitCode = $null; tokens = $null; attempts = $attempts
     worktree = $null; branch = $null; baseCommit = $null; repoWasDirty = $null
@@ -165,8 +167,8 @@ try {
     if ($hardToday.Count -ge [int]$cfg.hardPerDay) {
       $decision = 'refuse'; $why = "the hard tier has been used $($hardToday.Count) times today (limit $($cfg.hardPerDay)). Use the standard tier or ask the user."
     }
-    elseif ($codex.weekly -ge [double]$cfg.routing.codexSaverAt -or $codex.fiveHour -ge [double]$cfg.routing.codexSaverAt) {
-      $decision = 'refuse'; $why = "Codex usage is at $(Format-Pct $codex.fiveHour) (5 h) / $(Format-Pct $codex.weekly) (week), so the hard tier is blocked until it resets. Use the standard tier."
+    elseif ($codexSaver) {
+      $decision = 'refuse'; $why = 'Codex is in saver mode, so the hard tier is blocked. Use the standard tier.'
     }
   }
   if ($decision -eq 'run' -and $Mode -eq 'write-inplace') {
@@ -186,7 +188,7 @@ try {
     Save-CrewJob
   }
   else {
-    $job.reason = $null; Save-CrewJob
+    Save-CrewJob
   }
 }
 finally { Exit-CrewLock $lock }
@@ -198,10 +200,10 @@ if ($job.status -eq 'queued') {
 }
 if ($decision -eq 'wait') {
   $code = if ($provider -eq 'codex' -and $codexOut) { 5 } else { 3 }
-  Exit-Crew $code "refused job '$Name': $why Rerun with -Queue to start it automatically later, or do it with Claude."
+  Exit-Crew $code "refused job '$Name': $why Rerun with -Queue to start it automatically later."
 }
 if ($decision -eq 'refuse') { Exit-Crew 3 "refused job '$Name': $why" }
-if ($fallbackFrom) { Write-Output "Fallback: $fallbackFrom -> $Tier (Ollama)." }
+if ($fallbackFrom) { Write-Output "Fallback: $fallbackFrom -> $Tier (Ollama, $routingReason)." }
 if ($provider -eq 'ollama') {
   try { Initialize-CrewLocalModel $cfg $tierCfg $models }
   catch {
@@ -383,6 +385,7 @@ elseif ($Mode -eq 'write-inplace') {
 if ($job.status -eq 'failed' -and -not $job.reason) {
   $job.reason = (($allLog -split "`r?`n") | Where-Object { $_ -match '(?i)error' } | Select-Object -Last 1)
 }
+if ($job.status -eq 'done') { $job.reason = $routingReason }
 Save-CrewJob
 
 # ---------- report back to the caller ----------
