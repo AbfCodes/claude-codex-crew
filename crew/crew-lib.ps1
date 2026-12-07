@@ -190,6 +190,15 @@ function Get-PwshPath {
 # Detach the dispatcher so it can outlive the session that queued the job.
 function Start-CrewDispatcher {
   if (Test-CrewDispatcherRunning) { return 'running' }
+  $snapshot = @{}
+  foreach ($key in 'PATH', 'HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR') {
+    $value = [Environment]::GetEnvironmentVariable($key)
+    if ($null -ne $value) { $snapshot[$key] = $value }
+  }
+  $envFile = Join-Path $script:CrewDir 'dispatcher-env.json'
+  $pending = "$envFile.$PID.tmp"
+  $snapshot | ConvertTo-Json | Set-Content -LiteralPath $pending -Encoding utf8
+  [IO.File]::Move($pending, $envFile, $true)
   $pwsh = Get-PwshPath
   $script = Join-Path $script:CrewDir 'codex-dispatch.ps1'
   if ($IsWindows) {
@@ -214,13 +223,13 @@ function Get-CodexLaunch {
     $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($node) {
       $candidates = @()
-      if ($env:APPDATA) { $candidates += Join-Path $env:APPDATA 'npm' 'node_modules' '@openai' 'codex' 'bin' 'codex.js' }
       $cmd = Get-Command codex -ErrorAction SilentlyContinue | Select-Object -First 1
       if ($cmd.Source) {
         $dir = Split-Path $cmd.Source
         $candidates += Join-Path $dir 'node_modules' '@openai' 'codex' 'bin' 'codex.js'
         $candidates += Join-Path $dir 'codex.js'
       }
+      if ($env:APPDATA) { $candidates += Join-Path $env:APPDATA 'npm' 'node_modules' '@openai' 'codex' 'bin' 'codex.js' }
       foreach ($entry in $candidates) {
         if (Test-Path -LiteralPath $entry -PathType Leaf) { return @{ FilePath = $node.Source; PrefixArgs = @($entry) } }
       }

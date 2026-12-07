@@ -239,8 +239,10 @@ if ($Mode -eq 'write') {
     Exit-Crew 1 $job.reason
   }
   $job.worktree = $wt; $job.branch = $branch
-  $rel = [IO.Path]::GetRelativePath($gitTop, $Repo)
-  $workDir = if ($rel -eq '.') { $wt } else { Join-Path $wt $rel }
+  # Ask git where the folder sits inside the repo. Comparing paths breaks when they reach
+  # the repo through different routes, such as macOS's /var -> /private/var symlink.
+  $prefix = "$(& git -C $Repo rev-parse --show-prefix 2>$null)".Trim().TrimEnd('/')
+  $workDir = if (-not $prefix) { $wt } else { Join-Path $wt $prefix }
 }
 
 # ---------- run Codex ----------

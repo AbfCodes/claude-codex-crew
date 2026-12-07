@@ -1,7 +1,7 @@
 # Tests
 
 The suite installs the crew into a throwaway folder and runs the real scripts end to end.
-A small stand-in (`codex-stub.sh`) replaces the Codex CLI, so you need no Codex account
+A small stand-in (`codex-stub.sh` on Unix, `codex-stub.js` on Windows) replaces the Codex CLI, so you need no Codex account
 and no quota is used. Your real Claude and Codex settings are never touched.
 
 ## Run it
@@ -9,18 +9,20 @@ and no quota is used. Your real Claude and Codex settings are never touched.
 Linux or macOS, with PowerShell 7.5+ and git installed:
 
 ```bash
-tests/run.sh
+bash tests/run.sh
 ```
 
-Windows: run it inside WSL (Ubuntu or another distribution) with PowerShell 7.5+ installed there:
+Windows, with PowerShell 7.5+, Git and Node.js installed:
 
 ```powershell
-wsl bash tests/run.sh
+pwsh -NoProfile -File tests/run.ps1
 ```
 
-Set `PWSH=/path/to/pwsh` to use a specific PowerShell. The last line reads
+On Linux or macOS, set `PWSH=/path/to/pwsh` to use a specific PowerShell. The last line reads
 `RESULT: N passed, M failed`, and the script exits with a non-zero code if anything failed.
 A full run takes about two minutes, mostly waiting for a simulated limit to reset.
+
+CI lints all PowerShell scripts on Ubuntu and runs the suite on Ubuntu, macOS and Windows.
 
 ## What it checks
 
@@ -38,6 +40,3 @@ A full run takes about two minutes, mostly waiting for a simulated limit to rese
 ## What it does not cover
 
 - Real Codex runs. To try one, install the crew and run a small `bulk` read job.
-- The Windows-only code paths (the WMI dispatcher launch, the Node launch of Codex).
-  Check those by installing on Windows and queueing a job while Codex is at its limit.
-- macOS-specific behaviour has only been checked by reading the code so far.
