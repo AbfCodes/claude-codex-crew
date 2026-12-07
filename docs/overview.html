@@ -1,0 +1,262 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codex Crew Overview</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Spectral:wght@500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE work: the owner's master map of the whole system, opened often
+   IDEA a control-room wall map: one route from request to applied change, switchable by condition
+   PICTURE the full system diagram; pick a situation and a kind of work, the live route lights up
+   COLOUR white ground, ink; Claude ultramarine, Codex ink, local GPU burnt orange, rules signal red
+   TYPE Spectral 500 headings + Inter
+   LAYOUT title + controls, diagram with inspector beside it, then routing table, lifecycle, roadmap, docs */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#ecebf3);--muted:light-dark(#5b5f6b,#a3a6b8);--line:light-dark(#d9dbe2,#2a2d40);--panel:light-dark(#f3f4f8,#151728);--claude:light-dark(#1d2bd8,#7c87ff);--codex:light-dark(#14110f,#d9d8e4);--local:light-dark(#b45309,#f59e4b);--rule:light-dark(#d93a1f,#ff6e52);--off:light-dark(#c9ccd6,#3a3d52)}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.band{padding:clamp(24px,4vw,48px) max(4vw,16px)}
+.wrap{max-width:1240px;margin:0 auto}
+h1,h2,h3{font-family:Spectral,Georgia,serif;font-weight:500;line-height:1.08;letter-spacing:-.02em;margin:0}
+h1{font-size:clamp(32px,4.4vw,48px);max-width:22ch}
+h2{font-size:clamp(24px,2.8vw,32px);margin-bottom:12px}
+h3{font-size:19px;margin-bottom:6px}
+p{margin:0 0 10px;max-width:70ch}
+.lede{color:var(--muted);font-size:17px;margin-top:10px}
+.controls{display:flex;flex-wrap:wrap;gap:18px 28px;margin:22px 0 14px}
+.group b{display:block;font-size:13px;color:var(--muted);margin-bottom:6px}
+.seg{display:flex;flex-wrap:wrap;gap:6px}
+.seg button{font:600 14px Inter,sans-serif;min-height:40px;padding:0 14px;border-radius:999px;border:1.5px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+.seg button:focus-visible{outline:2px solid var(--claude);outline-offset:2px}
+.stage{display:grid;grid-template-columns:minmax(0,1fr) 330px;gap:20px;align-items:start}
+.mapbox{background:var(--panel);border-radius:14px;padding:10px;overflow-x:auto}
+.mapbox svg{display:block;width:100%;min-width:760px;height:auto}
+.verdict{margin:12px 2px 0;font-size:15px}
+.verdict strong{font-weight:700}
+.insp{background:var(--panel);border-radius:14px;padding:18px 20px;position:sticky;top:16px}
+.insp .kind{font-size:13px;color:var(--muted)}
+.insp ul{margin:8px 0 0;padding-left:18px}
+.insp li{margin:4px 0}
+.insp code,.cmd code{font:13px/1.5 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+.cmd{background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px 10px;margin-top:10px}
+svg text{font-family:Inter,sans-serif}
+.nd{cursor:pointer}
+.nd rect{stroke-width:2}
+.nd:focus{outline:none}
+.nd:focus rect,.nd.sel rect{stroke-width:3.5}
+.nt{font-size:14px;font-weight:700}
+.ns{font-size:11.5px}
+.zl{font-size:12px;font-weight:700;fill:var(--muted);letter-spacing:.02em}
+.ed{fill:none;stroke:var(--off);stroke-width:2}
+.ed.on{stroke:var(--ink);stroke-width:3}
+.ed.blk{stroke:var(--rule);stroke-dasharray:6 5;stroke-width:2.5}
+.el{font-size:11.5px;fill:var(--muted)}
+.dim{opacity:.35}
+.tok{fill:var(--rule)}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{text-align:left;border-bottom:2px solid var(--ink);padding:8px 10px 8px 0;font-weight:600}
+td{border-bottom:1px solid var(--line);padding:9px 10px 9px 0;vertical-align:top}
+tr.cur td{background:color-mix(in srgb,var(--claude) 8%,transparent)}
+.chip{display:inline-block;font-size:12.5px;font-weight:600;padding:2px 9px;border-radius:999px;white-space:nowrap}
+.c-local{background:color-mix(in srgb,var(--local) 18%,transparent);color:var(--local)}
+.c-codex{background:color-mix(in srgb,var(--codex) 12%,transparent);color:var(--codex)}
+.c-wait{background:color-mix(in srgb,var(--rule) 15%,transparent);color:var(--rule)}
+.steps{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:10px;counter-reset:s}
+.step{background:var(--panel);border-radius:12px;padding:14px;font-size:14px}
+.step b{display:block;font-size:15px;margin-bottom:4px}
+.step .who{font-size:12px;font-weight:700}
+.alt{background:var(--panel)}
+.alt .step,.alt .rm{background:var(--bg)}
+.road{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.rm{background:var(--panel);border-radius:12px;padding:16px 18px;border-top:4px solid var(--line)}
+.rm.done{border-color:var(--claude)}.rm.now{border-color:var(--local)}.rm.next{border-color:var(--rule)}
+.rm ul{margin:6px 0 0;padding-left:18px;font-size:14.5px}
+.rm li{margin:3px 0}
+.rm .tag{font-size:12.5px;color:var(--muted)}
+.docs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
+.doc{display:block;background:var(--panel);border-radius:12px;padding:14px 16px;color:inherit;text-decoration:none;border:1.5px solid transparent}
+.doc:hover,.doc:focus-visible{border-color:var(--claude)}
+.doc b{display:block;margin-bottom:2px}
+.doc span{font-size:14px;color:var(--muted)}
+.note{font-size:13.5px;color:var(--muted)}
+@media(max-width:1000px){.stage{grid-template-columns:minmax(0,1fr)}.insp{position:static}.steps{grid-template-columns:repeat(2,minmax(0,1fr))}.road{grid-template-columns:repeat(2,minmax(0,1fr))}.docs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:600px){.road,.docs{grid-template-columns:minmax(0,1fr)}table{font-size:13px}th,td{padding:6px 4px}}
+@media(prefers-reduced-motion:reduce){.tok{display:none}}
+</style>
+</head>
+<body>
+<section class="band">
+ <div class="wrap">
+  <h1>Claude plans and reviews; local models and Codex do the work</h1>
+  <p class="lede">The master map of claude-codex-crew. Pick a situation and a kind of work, and the diagram lights up the route that work takes today. Click any box for details.</p>
+  <div class="controls">
+   <div class="group"><b>Situation</b><div class="seg" id="scen"></div></div>
+   <div class="group"><b>Kind of work</b><div class="seg" id="work"></div></div>
+  </div>
+  <div class="stage">
+   <div>
+    <div class="mapbox"><svg id="map" viewBox="0 0 1100 590" role="img" aria-label="System map: you, Claude, the runner with its limits and routing, the local and Codex workers, the patch and review loop, the queue, dispatcher and heartbeat, usage sources and the Control Room."></svg></div>
+    <p class="verdict" id="verdict"></p>
+   </div>
+   <aside class="insp" id="insp" aria-live="polite"></aside>
+  </div>
+ </div>
+</section>
+
+<section class="band alt">
+ <div class="wrap">
+  <h2>Who does what, in every situation</h2>
+  <p>The runner decides this, not Claude, so the rules hold in every session. The highlighted row is the situation selected above.</p>
+  <div style="overflow-x:auto"><table id="rt"></table></div>
+  <p class="note" style="margin-top:10px">Thresholds: Claude saves from 60% and only steers from 85%. Codex saves from 80% and stops at 98%. Weekly pace: a plan that has used more of its week than the time passed plus 10 points saves too.</p>
+ </div>
+</section>
+
+<section class="band">
+ <div class="wrap">
+  <h2>One job, start to finish</h2>
+  <div class="steps" id="steps"></div>
+ </div>
+</section>
+
+<section class="band alt">
+ <div class="wrap">
+  <h2>Roadmap</h2>
+  <div class="road" id="road"></div>
+ </div>
+</section>
+
+<section class="band">
+ <div class="wrap">
+  <h2>Read more</h2>
+  <div class="docs" id="docs"></div>
+  <p class="note" style="margin-top:14px">Repository: <a href="https://github.com/AbfCodes/claude-codex-crew">github.com/AbfCodes/claude-codex-crew</a> · MIT · Windows first, macOS and Linux supported in code.</p>
+ </div>
+</section>
+
+<script>
+{
+const esc = t => String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const N = {
+ you:{x:20,y:250,w:110,h:60,t:'You',s:'ask for work',c:'ink',k:'Person',d:'You ask Claude for work in any Claude Code session on this PC. You can watch everything live and approve risky steps.',l:['Ask in plain words: "fix this test", "add this feature".','Ask "what is Codex doing?" to see the board.']},
+ claude:{x:160,y:190,w:170,h:180,t:'Claude',s:'plan · brief · review · apply',c:'claude',k:'Lead (thinking tank)',d:'Plans the work, writes a short brief per job, reads every diff, runs the tests and applies or rejects. Does only tiny edits itself.',l:['Rules live in ~/.claude/CLAUDE.md.','Checks usage before every task and batch.','At 85% it only steers, saves a handoff note and schedules its own resume.'],cmd:'crew-usage.ps1'},
+ runner:{x:380,y:170,w:200,h:220,t:'Runner',s:'limits · routing · sandbox',c:'rule',k:'codex-task.ps1',d:'Every job goes through it. It picks the worker from the tier and the situation, sets model, effort, sandbox and time limit, and refuses or queues what breaks the rules.',l:['At most 3 Codex jobs and 1 local job at once.','Hard tier: 5 a day, blocked in saver modes.','Secrets in briefs are refused; -AllowedFiles limits what a job may change.','Local-first: bulk and standard go to local models unless -NoLocal.'],cmd:'codex-task.ps1 -Name "…" -Repo . -Mode write -Tier standard -BriefFile brief.md -Queue'},
+ l4:{x:640,y:96,w:200,h:52,t:'Local 4B',s:'qwen3.5 · bulk',c:'local',k:'Ollama on your GPU',d:'Summaries, extraction, renames, boilerplate, small single-file edits. Free and unlimited; about 10 to 30 seconds.',l:['Model crew-qwen3.5-4b (32K context, fits in 8 GB).','Tier: local (bulk routes here).']},
+ l9:{x:640,y:158,w:200,h:52,t:'Local 9B',s:'qwen3.5 · standard',c:'local',k:'Ollama on your GPU',d:'Small features, tests and docs in one or two files. Free and unlimited; about 30 to 90 seconds.',l:['Model crew-qwen3.5-9b (32K context).','Tier: local-plus (standard routes here).','Rejected twice by Claude: rerun on Codex with -NoLocal.']},
+ sol:{x:640,y:248,w:200,h:52,t:'Codex Sol',s:'gpt-6.2-sol · review',c:'codex',k:'ChatGPT Plus',d:'Code reviews and second opinions at high effort, and standard work when local models are down or not good enough.',l:['Tier: review (and standard with -NoLocal).','Reviews never go to local models.']},
+ astra:{x:640,y:310,w:200,h:52,t:'Codex Astra',s:'gpt-6.2-astra · hard',c:'codex',k:'ChatGPT Plus',d:'Hard multi-file bugs, tricky algorithms and security. Small allowance, so at most 5 a day.',l:['Tier: hard.','Blocked while Codex is in saver mode or over weekly pace.']},
+ luna:{x:640,y:372,w:200,h:52,t:'Codex Luna',s:'gpt-6-luna · bulk backup',c:'codex',k:'ChatGPT Plus',d:'Cheap bulk work, used only when local models are unavailable.',l:['Tier: bulk with -NoLocal or Ollama down.']},
+ patch:{x:900,y:220,w:180,h:120,t:'Patch + report',s:'diff · 4-part report',c:'ink',k:'Output',d:'Write jobs work in a private git worktree and return a patch plus a report: changed files, verified, not verified, questions. Out-of-scope edits and added BOMs are removed automatically.',l:['Nothing touches your files until Claude applies it.','git apply --3way <patch> after review.']},
+ queue:{x:380,y:520,w:170,h:56,t:'Queue',s:'waits for a slot or reset',c:'rule',k:'-Queue',d:'A job that cannot start (Codex at its limit, all slots busy, Ollama down) waits here instead of failing. A job that hits a limit mid-run comes back here.',l:['Exit code 6 = queued.']},
+ disp:{x:600,y:520,w:170,h:56,t:'Dispatcher',s:'starts queued jobs',c:'rule',k:'codex-dispatch.ps1',d:'Runs in the background and starts queued jobs, oldest first, the moment a worker has room. Reads the reset time from Codex\'s own message.',l:['Restarted by the usage check, status line and heartbeat.']},
+ hb:{x:820,y:520,w:170,h:56,t:'Heartbeat',s:'every 10 min',c:'rule',k:'Task Scheduler',d:'A tiny scheduled check, with no window and no quota, that restarts the dispatcher after sleep or reboot and clears stale locks.',l:['install.ps1 -Heartbeat registers it.'],cmd:'schtasks /Query /TN codex-crew-heartbeat'},
+ usage:{x:170,y:520,w:170,h:56,t:'Usage',s:'5-hour + weekly pace',c:'ink',k:'crew-usage.ps1',d:'Codex limits come from its session logs, Claude limits from the status line or the desktop usage card. A window whose reset has passed counts as empty, so routing recovers on its own.',l:['Modes: normal, claude-saver, claude-critical, codex-saver, codex-out, both-low.']},
+ room:{x:20,y:520,w:130,h:56,t:'Control Room',s:'live board',c:'ink',k:'Dashboard + jobs board',d:'A local read-only dashboard at http://localhost:4777 and the terminal board: what is running, who has it, what is waiting and why, what needs review, and usage bars.',l:['codex-jobs.ps1 -Watch in a terminal.'],cmd:'crew-dashboard.ps1 -Open'}
+};
+const COL = {claude:'--claude',codex:'--codex',local:'--local',rule:'--rule',ink:'--ink'};
+const SCEN = [
+ {id:'normal',t:'Normal',why:'Both plans have room. Local models take the heavy lifting; Codex keeps reviews and hard work.'},
+ {id:'saver',t:'Codex low or over pace',why:'Codex is at 80% or ahead of weekly pace. Hard work is blocked; everything else stays local or on Sol for reviews.'},
+ {id:'out',t:'Codex at its limit',why:'Codex is out until its reset. Local work continues; reviews and hard work wait in the queue and start by themselves after the reset.'},
+ {id:'critical',t:'Claude nearly out',why:'Claude is at 85% or more. Workers keep going; Claude only reviews and queues, saves a handoff note and schedules its own resume.'},
+ {id:'ollama',t:'Local models off',why:'Ollama is not running. Bulk and standard work move to Codex Luna and Sol.'}
+];
+const WORK = [{id:'bulk',t:'Bulk'},{id:'standard',t:'Standard'},{id:'review',t:'Review'},{id:'hard',t:'Hard'}];
+const ROUTE = {
+ normal:{bulk:'l4',standard:'l9',review:'sol',hard:'astra'},
+ saver:{bulk:'l4',standard:'l9',review:'sol',hard:'blocked'},
+ out:{bulk:'l4',standard:'l9',review:'queue',hard:'queue'},
+ critical:{bulk:'l4',standard:'l9',review:'sol',hard:'astra'},
+ ollama:{bulk:'luna',standard:'sol',review:'sol',hard:'astra'}
+};
+const NAME = {l4:'Local 4B',l9:'Local 9B',sol:'Codex Sol',astra:'Codex Astra',luna:'Codex Luna',queue:'Queue, until Codex resets',blocked:'Blocked: use Standard or wait'};
+let scen = 'normal', work = 'standard', sel = 'runner';
+const s = document.getElementById('map');
+const mid = (n, side) => { const b = N[n]; return side === 'r' ? [b.x + b.w, b.y + b.h / 2] : side === 'l' ? [b.x, b.y + b.h / 2] : side === 'b' ? [b.x + b.w / 2, b.y + b.h] : [b.x + b.w / 2, b.y]; };
+const path = pts => 'M' + pts.map(p => p.join(',')).join(' L');
+function draw() {
+ const target = ROUTE[scen][work];
+ const onWorker = N[target] && ['l4','l9','sol','astra','luna'].includes(target) ? target : null;
+ const live = new Set(['you-claude','claude-runner']);
+ if (onWorker) { live.add('runner-' + onWorker); live.add(onWorker + '-patch'); live.add('patch-claude'); }
+ if (target === 'queue') { live.add('runner-queue'); live.add('queue-disp'); }
+ let o = '<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--muted)"/></marker><marker id="ahon" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" style="fill:var(--ink)"/></marker></defs>';
+ o += `<text class="zl" x="160" y="180">LEAD</text><text class="zl" x="380" y="160">RULES</text><text class="zl" x="640" y="86" style="fill:var(--local)">LOCAL GPU · FREE</text><text class="zl" x="640" y="238">CODEX · CHATGPT PLUS</text><text class="zl" x="380" y="510">KEEPS WORK MOVING</text>`;
+ const E = (id, pts, lab, lx, ly, cls) => { const on = live.has(id); const c = cls || (on ? 'ed on' : 'ed'); o += `<path class="${c}" d="${path(pts)}" marker-end="url(#${on ? 'ahon' : 'ah'})"/>`; if (lab) o += `<text class="el" x="${lx}" y="${ly}" text-anchor="middle">${esc(lab)}</text>`; };
+ const clampY = y => Math.min(Math.max(y, 184), 376);
+ E('you-claude', [[130, 280], [157, 280]], 'request', 144, 270);
+ E('claude-runner', [[330, 260], [377, 260]], 'brief', 354, 252);
+ ['l4','l9','sol','astra','luna'].forEach(w => { const [x2, y2] = mid(w,'l'); E('runner-' + w, [[580, clampY(y2)], [610, y2], [x2 - 3, y2]]); });
+ ['l4','l9','sol','astra','luna'].forEach(w => { const [x1, y1] = mid(w,'r'); E(w + '-patch', [[x1, y1], [870, y1], [870, 280], [897, 280]]); });
+ E('patch-claude', [[990, 220], [990, 40], [245, 40], [245, 187]], 'review, test, apply or reject', 620, 32);
+ E('runner-queue', [[465, 390], [465, 517]], 'can\'t start', 512, 470);
+ E('queue-disp', [[550, 548], [597, 548]], '', 0, 0);
+ E('disp-runner', [[685, 520], [685, 455], [560, 455], [560, 393]], 'starts it', 622, 448);
+ E('hb-disp', [[820, 548], [773, 548]], 'restarts', 796, 540);
+ E('usage-runner', [[300, 520], [300, 470], [355, 470], [355, 320], [377, 320]], 'limits', 327, 462);
+ E('usage-room', [[170, 548], [153, 548]], '', 0, 0);
+ if (target === 'blocked') o += `<path class="ed blk" d="${path([[583, 336], [637, 336]])}"/><text class="el" x="610" y="328" text-anchor="middle" style="fill:var(--rule)">blocked</text>`;
+ for (const [id, b] of Object.entries(N)) {
+  const col = `var(${COL[b.c]})`;
+  const solid = b.c === 'claude' || b.c === 'codex';
+  const isLive = id === onWorker || id === 'claude' || id === 'runner' || id === 'you' || (onWorker && id === 'patch') || (target === 'queue' && (id === 'queue' || id === 'disp'));
+  const dim = ['l4','l9','sol','astra','luna'].includes(id) && id !== onWorker ? ' dim' : '';
+  const fill = solid ? col : 'var(--bg)';
+  const tc = solid ? 'var(--bg)' : 'var(--ink)';
+  o += `<g class="nd${dim}${sel === id ? ' sel' : ''}" data-id="${id}" tabindex="0" role="button" aria-label="${esc(b.t)}: ${esc(b.s)}"><rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" rx="10" style="fill:${fill};stroke:${col}${isLive && !solid ? ';stroke-width:3' : ''}"/><text class="nt" x="${b.x + b.w / 2}" y="${b.y + b.h / 2 - 2}" text-anchor="middle" style="fill:${tc}">${esc(b.t)}</text><text class="ns" x="${b.x + b.w / 2}" y="${b.y + b.h / 2 + 15}" text-anchor="middle" style="fill:${tc};opacity:.85">${esc(b.s)}</text></g>`;
+ }
+ if (onWorker && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+  const [wx, wy] = mid(onWorker, 'l'), [rx, ry] = mid(onWorker, 'r');
+  o += `<circle class="tok" r="6"><animateMotion dur="5s" repeatCount="indefinite" path="M130,280 L330,260 L580,${Math.min(Math.max(wy,184),376)} L610,${wy} L${wx},${wy} L${rx},${ry} L870,${ry} L870,280 L990,280 L990,40 L245,40 L245,190"/></circle>`;
+ }
+ s.innerHTML = o;
+ s.querySelectorAll('.nd').forEach(g => {
+  const pick = () => { sel = g.dataset.id; draw(); inspect(); };
+  g.addEventListener('click', pick);
+  g.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
+ });
+ const sc = SCEN.find(x => x.id === scen);
+ document.getElementById('verdict').innerHTML = `<strong>${esc(WORK.find(w => w.id === work).t)} work → ${esc(NAME[target])}.</strong> ${esc(sc.why)}`;
+ document.querySelectorAll('#rt tbody tr').forEach(tr => tr.classList.toggle('cur', tr.dataset.s === scen));
+}
+function inspect() {
+ const b = N[sel];
+ document.getElementById('insp').innerHTML = `<div class="kind">${esc(b.k)}</div><h3>${esc(b.t)}</h3><p>${esc(b.d)}</p><ul>${b.l.map(x => `<li>${esc(x)}</li>`).join('')}</ul>${b.cmd ? `<div class="cmd"><code>${esc(b.cmd)}</code></div>` : ''}`;
+}
+function seg(el, items, get, set) {
+ el.innerHTML = items.map(i => `<button type="button" data-v="${i.id}" aria-pressed="${get() === i.id}">${esc(i.t)}</button>`).join('');
+ el.addEventListener('click', e => { const v = e.target.closest('button')?.dataset.v; if (!v) return; set(v); el.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === v)); draw(); });
+}
+seg(document.getElementById('scen'), SCEN, () => scen, v => scen = v);
+seg(document.getElementById('work'), WORK, () => work, v => work = v);
+const chip = t => t === 'queue' ? '<span class="chip c-wait">waits for reset</span>' : t === 'blocked' ? '<span class="chip c-wait">blocked</span>' : `<span class="chip ${t.startsWith('l') && t !== 'luna' ? 'c-local' : 'c-codex'}">${esc(NAME[t])}</span>`;
+document.getElementById('rt').innerHTML = '<thead><tr><th>Situation</th>' + WORK.map(w => `<th>${w.t}</th>`).join('') + '<th>Claude</th></tr></thead><tbody>' +
+ SCEN.map(sc => `<tr data-s="${sc.id}"><td><b>${esc(sc.t)}</b></td>${WORK.map(w => `<td>${chip(ROUTE[sc.id][w.id])}</td>`).join('')}<td>${sc.id === 'critical' ? 'steers only, hands off' : 'plans and reviews'}</td></tr>`).join('') + '</tbody>';
+const STEPS = [
+ ['Ask','You','You ask for work in plain words.'],
+ ['Plan','Claude','Splits it into jobs and checks usage.'],
+ ['Brief','Claude','Goal, allowed files, tests, what done means.'],
+ ['Route','Runner','Picks the worker, sandbox and limits; queues if needed.'],
+ ['Work','Local or Codex','Edits a private worktree, never your files.'],
+ ['Review','Claude','Reads the diff, runs the tests, asks for a Codex review if risky.'],
+ ['Apply','Claude','Applies or rejects, cleans up, reports to you.']
+];
+document.getElementById('steps').innerHTML = STEPS.map((x, i) => `<div class="step"><span class="who" style="color:var(${x[1] === 'Claude' ? '--claude' : x[1] === 'Runner' ? '--rule' : x[1] === 'You' ? '--muted' : '--local'})">${i + 1} · ${esc(x[1])}</span><b>${esc(x[0])}</b>${esc(x[2])}</div>`).join('');
+const ROAD = [
+ ['done','Done','v0.1 and v0.2',['Runner with tiers, modes and hard limits','Usage-aware routing and the steering reserve','Queue, dispatcher and handoff notes','Local models (4B and 9B) with local-first routing','Weekly pacing for both plans','Heartbeat and Claude auto-resume','Installer, guides, internals, tests and CI']],
+ ['now','Now','finishing v0.2',['Headless, update-proof heartbeat','Output guards: allowed files, no added BOMs','Control Room dashboard (read-only)','Release v0.2.0 and close out']],
+ ['next','Next','P0 control plane',['Provider-neutral adapter interface','Durable event log (SQLite) and resumable sessions','Structured task lifecycle with approvals','File claims for safe parallel work','Per-task policy enforcement and provider health']],
+ ['later','Later','P1 and P2',['Agent communication graph and swimlanes','Routing explanations and task replay','Local model benchmarks and capability detection','Multi-project dashboard, remote workers','Plugin SDK for other agents']]
+];
+document.getElementById('road').innerHTML = ROAD.map(r => `<div class="rm ${r[0]}"><span class="tag">${esc(r[2])}</span><h3>${esc(r[1])}</h3><ul>${r[3].map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>`).join('');
+const REPO = 'https://github.com/AbfCodes/claude-codex-crew/blob/main/';
+const DOCS = [['Guide','Set it up and use it, in plain words','docs/GUIDE.md'],['README','What it is, install, commands, settings','README.md'],['Architecture','Components, routing, data files, safety','docs/ARCHITECTURE.md'],['Internals','Detailed diagrams and design trade-offs','docs/INTERNALS.md'],['Roadmap','Done, now, next and later','ROADMAP.md'],['Tests','How to run the end-to-end suite','tests/README.md']];
+document.getElementById('docs').innerHTML = DOCS.map(d => `<a class="doc" href="${REPO + d[2]}"><b>${esc(d[0])}</b><span>${esc(d[1])}</span></a>`).join('');
+draw(); inspect();
+}
+</script>
+</body>
+</html>
