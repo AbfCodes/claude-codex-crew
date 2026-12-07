@@ -312,6 +312,14 @@ function Save-CrewDispatcherEnvironment {
   [IO.File]::Move($pending, $envFile, $true)
 }
 
+# How to start a background pwsh script on Windows without a visible window. Windows
+# Terminal, the default console on Windows 11, ignores -WindowStyle Hidden and leaves an
+# empty window open; conhost --headless runs the console app with no window at all.
+function Get-CrewHeadlessLaunch([string]$Pwsh, [string]$ScriptPath, [string[]]$ScriptArgs = @()) {
+  $arguments = @('--headless', "`"$Pwsh`"", '-NoProfile', '-File', "`"$ScriptPath`"") + $ScriptArgs
+  return @{ FilePath = 'conhost.exe'; ArgumentList = $arguments; CommandLine = 'conhost.exe ' + ($arguments -join ' ') }
+}
+
 # Detach the dispatcher so it can outlive the session that queued the job.
 function Start-CrewDispatcher([switch]$KeepEnvironment) {
   if (Test-CrewDispatcherRunning) { return 'running' }
@@ -319,7 +327,7 @@ function Start-CrewDispatcher([switch]$KeepEnvironment) {
   $pwsh = Get-PwshPath
   $script = Join-Path $script:CrewDir 'codex-dispatch.ps1'
   if ($IsWindows) {
-    $cmd = "`"$pwsh`" -NoProfile -WindowStyle Hidden -File `"$script`""
+    $cmd = (Get-CrewHeadlessLaunch -Pwsh $pwsh -ScriptPath $script).CommandLine
     $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = $script:CrewDir } -ErrorAction Stop
     if ($result.ReturnValue -ne 0) { throw "Could not start dispatcher (WMI code $($result.ReturnValue))." }
   }

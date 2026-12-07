@@ -2,9 +2,11 @@ function Get-CrewHeartbeatSchedule([string]$Platform, [string]$Pwsh, [string]$Sc
   $task = 'codex-crew-heartbeat'
   switch ($Platform) {
     'Windows' {
+      # conhost --headless runs the console app without ever showing a window;
+      # -WindowStyle Hidden alone still flashes one every run.
       return @{
         query = @('/Query', '/TN', $task)
-        register = @('/Create', '/SC', 'MINUTE', '/MO', '10', '/TN', $task, '/TR', "`"$Pwsh`" -NoProfile -WindowStyle Hidden -File `"$ScriptPath`"", '/F')
+        register = @('/Create', '/SC', 'MINUTE', '/MO', '10', '/TN', $task, '/TR', "conhost.exe --headless `"$Pwsh`" -NoProfile -WindowStyle Hidden -File `"$ScriptPath`"", '/F')
         remove = @('/Delete', '/TN', $task, '/F')
       }
     }
