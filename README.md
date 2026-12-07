@@ -154,6 +154,16 @@ pwsh -NoProfile -File "$crew/codex-task.ps1" -Name 'Fix parser test' -Repo . `
 | `5` | Codex at its usage limit; rerun with `-Queue` |
 | `6` | Queued or requeued |
 
+## Control Room
+
+Open a local, read-only dashboard for running and queued jobs, patches awaiting review, usage, workers, and open handoffs. Click a job to read its brief and result or copy its patch command; the dashboard never runs it.
+
+```powershell
+pwsh -NoProfile -File "<crew>/crew-dashboard.ps1" -Open
+```
+
+Replace `<crew>` with the crew directory printed by the installer. The default URL is `http://127.0.0.1:4777/`; press Ctrl+C in the terminal to stop the dashboard.
+
 ## Customising
 
 Edit `~/.claude/codex-crew/crew.json` to change the defaults:

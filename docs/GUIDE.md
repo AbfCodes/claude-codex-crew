@@ -110,6 +110,14 @@ pwsh -NoProfile -File "$HOME/.claude/codex-crew/crew-usage.ps1"
 
 Look for `Claude`, `Codex`, `Mode`, and `Queue`. A question mark means the number is not known yet. If Claude's numbers are missing or old in the desktop app, ask Claude to read and save its usage card.
 
+## Open the Control Room
+
+Run the dashboard command printed at the end of installation, or run `pwsh -NoProfile -File "<crew>/crew-dashboard.ps1" -Open` with `<crew>` replaced by your installed crew directory. Without `-Open`, paste the printed URL into your browser. If port 4777 is already in use, add `-Port 4780`.
+
+If Windows reports `Access is denied` when starting the listener, ask an administrator to reserve the exact loopback URL for your account. The dashboard does not change HTTP permissions.
+
+The page refreshes automatically. Choose a job to see its brief, result, changed files, and patch command. Copying the command does not apply the patch. Press Ctrl+C in the dashboard terminal to stop it.
+
 ## What the mode means
 
 The mode tells Claude who should do the work. The percentages below are defaults and apply to either usage window.

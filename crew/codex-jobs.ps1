@@ -141,7 +141,7 @@ function Remove-CrewWorktree($Job, [switch]$RequireSuccess) {
   $f = Join-Path $Job.dir 'job.json'
   $raw = Get-Content -LiteralPath $f -Raw | ConvertFrom-Json -DateKind String
   $raw.cleaned = $true
-  $raw | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $f -Encoding utf8
+  Write-CrewFileAtomic -Path $f -Text ($raw | ConvertTo-Json -Depth 5)
   return "cleaned $($Job.id): removed worktree and branch $($Job.branch) (patch and logs kept in $($Job.dir))"
 }
 

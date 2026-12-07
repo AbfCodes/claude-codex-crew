@@ -437,6 +437,81 @@ foreach ($id in 'prune-recent', 'prune-queued', 'prune-starting', 'prune-running
   Check "prune keeps $id" (Test-Path (Join-Path $RunsDir $id)) $pruned
 }
 
+Write-Output '=== control room ==='
+$dashboard = Join-Path $crew 'crew-dashboard.ps1'
+. $dashboard
+$stateTimer = [Diagnostics.Stopwatch]::StartNew()
+$dashboardState = Get-CrewDashboardState
+Write-Output "dashboard state built in $($stateTimer.ElapsedMilliseconds) ms"
+Check 'dashboard reads jobs, usage and mode directly' ($dashboardState.jobs.Count -gt 0 -and $dashboardState.usage.claude.fiveHour -eq 64 -and [bool]$dashboardState.mode)
+Check 'dashboard detects stale running jobs and preserves queued jobs' (
+  ($dashboardState.jobs | Where-Object { $_.id -eq 'prune-running' }).status -eq 'lost' -and
+  ($dashboardState.jobs | Where-Object { $_.id -eq 'prune-queued' }).status -eq 'queued')
+Check 'dashboard flags finished write jobs with a patch for review' (
+  [bool]($dashboardState.jobs | Where-Object { $_.name -eq 'guard worktree' -and $_.needsReview }) -and
+  -not ($dashboardState.jobs | Where-Object { $_.name -eq 'read test' -and $_.needsReview }))
+$dashboardJob = $dashboardState.jobs | Where-Object { $_.name -eq 'read test' } | Select-Object -First 1
+$portFinder = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+try {
+  $portFinder.Start()
+  $dashboardPort = $portFinder.LocalEndpoint.Port
+} finally { $portFinder.Stop() }
+$dashboardUrl = "http://127.0.0.1:$dashboardPort"
+$dashboardProcess = @{
+  FilePath = Get-PwshPath
+  ArgumentList = @('-NoProfile', '-File', ('"{0}"' -f $dashboard), '-Port', $dashboardPort)
+  PassThru = $true
+}
+if ($IsWindows) { $dashboardProcess.WindowStyle = 'Hidden' }
+$dashboardWeb = @{ NoProxy = $true; ConnectionTimeoutSeconds = 5; OperationTimeoutSeconds = 20; ErrorAction = 'Stop' }
+$server = Start-Process @dashboardProcess
+try {
+  $httpState = $null
+  $deadline = (Get-Date).AddSeconds(40)
+  do {
+    try { $httpState = Invoke-RestMethod -Uri "$dashboardUrl/api/state" @dashboardWeb } catch { $httpError = $_.Exception.Message; Start-Sleep -Milliseconds 100 }
+  } until ($httpState -or $server.HasExited -or (Get-Date) -ge $deadline)
+  Check 'dashboard API serves jobs, usage and mode' ($httpState.jobs.Count -gt 0 -and $httpState.usage.claude.fiveHour -eq 64 -and [bool]$httpState.mode) "exited=$($server.HasExited) error=$httpError jobs=$($httpState.jobs.Count) claude=$($httpState.usage.claude.fiveHour) mode=$($httpState.mode)"
+  if ($httpState) {
+    $html = Invoke-WebRequest -Uri "$dashboardUrl/" @dashboardWeb
+    Check 'dashboard serves the Control Room and security headers' ($html.Content -match 'Control Room' -and
+      $html.Headers['X-Content-Type-Options'] -contains 'nosniff' -and ($html.Headers['Content-Security-Policy'] -join '') -match "default-src 'none'")
+    $post = Invoke-WebRequest -Uri "$dashboardUrl/api/state" -Method Post -Body 'ignored' -SkipHttpErrorCheck @dashboardWeb
+    Check 'dashboard rejects POST' ($post.StatusCode -eq 405)
+    $missing = Invoke-WebRequest -Uri "$dashboardUrl/missing" -SkipHttpErrorCheck @dashboardWeb
+    Check 'dashboard returns 404 for unknown paths' ($missing.StatusCode -eq 404)
+    $detail = Invoke-RestMethod -Uri "$dashboardUrl/api/state?job=$($dashboardJob.id)" -ResponseHeadersVariable detailHeaders @dashboardWeb
+    Check 'dashboard loads brief and result for a known job' ($detail.detail.id -eq $dashboardJob.id -and
+      [bool]$detail.detail.brief -and [bool]$detail.detail.result)
+    Check 'dashboard state is not cached' ($detailHeaders['Cache-Control'] -contains 'no-store')
+    $invalid = Invoke-RestMethod -Uri "$dashboardUrl/api/state?job=../x" @dashboardWeb
+    Check 'dashboard does not return file content for traversal' ($null -eq $invalid.detail)
+    $badHost = Invoke-WebRequest -Uri "$dashboardUrl/api/state" -Headers @{ Host = "127.0.0.1:0$dashboardPort" } -SkipHeaderValidation -SkipHttpErrorCheck @dashboardWeb
+    Check 'dashboard returns 403 for a rejected Host header' ($badHost.StatusCode -eq 403) "$($badHost.StatusCode)"
+    $foreignHost = Invoke-WebRequest -Uri "$dashboardUrl/api/state" -Headers @{ Host = "other.invalid:$dashboardPort" } -SkipHttpErrorCheck @dashboardWeb
+    Check 'a foreign Host cannot read dashboard state' ($foreignHost.StatusCode -in 400, 403, 404) "$($foreignHost.StatusCode)"
+  }
+} catch {
+  Check 'dashboard HTTP checks complete' $false $_.Exception.Message
+} finally {
+  if (-not $server.HasExited) { $server.Kill(); $server.WaitForExit() }
+  $server.Dispose()
+}
+$dashboardProcess.ArgumentList += @('-BindAddress', '0.0.0.0')
+$server = Start-Process @dashboardProcess
+try {
+  $exited = $server.WaitForExit(5000)
+  $probe = [Net.Sockets.TcpClient]::new()
+  try {
+    $connected = $probe.ConnectAsync('127.0.0.1', $dashboardPort).Wait(1000) -and $probe.Connected
+  } catch { $connected = $false }
+  finally { $probe.Dispose() }
+  Check 'dashboard refuses a non-loopback bind without listening' ($exited -and $server.ExitCode -eq 4 -and -not $connected)
+} finally {
+  if (-not $server.HasExited) { $server.Kill(); $server.WaitForExit() }
+  $server.Dispose()
+}
+
 Write-Output '=== uninstall ==='
 $un = pwsh -NoProfile -File (Join-Path $Pkg 'uninstall.ps1') -RemoveFiles 2>&1 | Out-String
 Check 'uninstall removes rules and files' (((Get-Content (Join-Path $claudeDir 'CLAUDE.md') -Raw) -notmatch 'codex-crew:start') -and -not (Test-Path $crew)) $un
