@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 
 const args = process.argv.slice(2);
 fs.appendFileSync(path.join(process.env.HOME, 'stub-args.log'), args.join('\n') + '\n');
@@ -18,6 +19,11 @@ if (args[0] === 'login') {
     }
     if (process.env.STUB_WRITE_BOM) fs.writeFileSync(process.env.STUB_WRITE_BOM, '\uFEFFprint(2)\n');
     if (process.env.STUB_EXTRA) fs.writeFileSync(process.env.STUB_EXTRA, 'extra\n');
+    if (process.env.STUB_BOM_FROM) {
+      const file = process.env.STUB_BOM_FROM;
+      fs.writeFileSync(file, Buffer.concat([Buffer.from('\uFEFF'), fs.readFileSync(file)]));
+    }
+    if (process.env.STUB_FORCE_ADD) execFileSync('git', ['--literal-pathspecs', 'add', '-f', '--', process.env.STUB_FORCE_ADD]);
     if (index >= 0 && args[index + 1]) {
       fs.writeFileSync(args[index + 1], '## Changed files\nnone\n## Verified\nstub run\n## Not verified\nnone\n## Questions\nnone\n');
     }

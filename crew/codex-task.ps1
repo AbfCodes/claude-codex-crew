@@ -115,7 +115,7 @@ function Get-GuardFile([string]$Dir, [string]$Path) {
   if ($item -is [IO.FileInfo] -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $item.FullName }
 }
 
-function Remove-OutOfScopeChange([string]$Dir, [string]$Path) {
+function Remove-OutOfScopeChange([string]$Dir, [string]$Path, [datetime]$JobStartUtc) {
   $headType = & git -C $Dir cat-file -t "HEAD:$Path" 2>$null
   if ($headType -in 'blob', 'commit') {
     & git --literal-pathspecs -C $Dir checkout HEAD -- $Path
@@ -128,6 +128,7 @@ function Remove-OutOfScopeChange([string]$Dir, [string]$Path) {
     if ($fullPath) {
       $item = Get-Item -LiteralPath $fullPath -Force -ErrorAction SilentlyContinue
       if ($item) {
+        if ($item.CreationTimeUtc -lt $JobStartUtc.AddSeconds(-2)) { return $false }
         if ($item.PSIsContainer -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
           throw "Refusing to remove out-of-scope directory: $Path"
         }
@@ -135,6 +136,7 @@ function Remove-OutOfScopeChange([string]$Dir, [string]$Path) {
       }
     }
   }
+  return $true
 }
 
 function Test-HeadBom([string]$Dir, [string]$Path) {
@@ -156,16 +158,22 @@ function Read-FilePrefix([string]$File, [int]$Length) {
   try { return ,(Get-FilePrefix -Stream $stream -Length $Length) } finally { $stream.Dispose() }
 }
 
-function Remove-IntroducedBom([string]$Dir, [string]$Path, [hashtable]$BeforePrefixes) {
+function Remove-IntroducedBom([string]$Dir, [string]$Path, [Collections.Generic.Dictionary[string, object]]$BeforePrefixes) {
+  if ($BeforePrefixes.ContainsKey($Path) -and $null -eq $BeforePrefixes[$Path]) { return $false }
   $file = Get-GuardFile -Dir $Dir -Path $Path
   if (-not $file) { return $false }
-  $prefix = Read-FilePrefix -File $file -Length 8000
-  if (-not (Test-Utf8Bom -Bytes $prefix) -or $prefix -contains 0) { return $false }
+  $prefix = Read-FilePrefix -File $file -Length 3
+  if (-not (Test-Utf8Bom -Bytes $prefix)) { return $false }
   $hadBom = if ($BeforePrefixes.ContainsKey($Path)) { Test-Utf8Bom -Bytes $BeforePrefixes[$Path] }
             else { Test-HeadBom -Dir $Dir -Path $Path }
   if ($hadBom) { return $false }
   $stream = [IO.File]::Open($file, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite)
   try {
+    $bytes = [byte[]]::new($stream.Length)
+    $stream.ReadExactly($bytes, 0, $bytes.Length)
+    if (-not (Test-Utf8Bom -Bytes $bytes) -or $bytes -contains 0) { return $false }
+    try { $null = [Text.UTF8Encoding]::new($false, $true).GetCharCount($bytes) }
+    catch [Text.DecoderFallbackException] { return $false }
     $stream.Position = 3
     $buffer = [byte[]]::new(65536)
     while (($count = $stream.Read($buffer, 0, $buffer.Length)) -gt 0) {
@@ -384,7 +392,7 @@ if ($briefText -and -not $RunQueued) { Set-Content -LiteralPath (Join-Path $runD
 $workDir = $Repo
 $beforeStatus = @()
 $pathComparer = if ($IsWindows) { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
-$beforePrefixes = [hashtable]::new($pathComparer)
+$beforePrefixes = [Collections.Generic.Dictionary[string, object]]::new($pathComparer)
 if ($gitTop) {
   $beforeStatus = @(if ($Mode -eq 'write-inplace') { Get-GitStatus -Dir $gitTop }
                    else { & git -C $gitTop status --porcelain 2>$null })
@@ -411,7 +419,11 @@ elseif ($Mode -eq 'write-inplace') {
   foreach ($entry in $beforeStatus) {
     $path = $entry.Substring(3)
     $file = Get-GuardFile -Dir $gitTop -Path $path
-    $beforePrefixes[$path] = if ($file) { Read-FilePrefix -File $file -Length 3 }
+    $beforePrefixes[$path] = [byte[]]::new(0)
+    if ($file) {
+      try { $beforePrefixes[$path] = Read-FilePrefix -File $file -Length 3 }
+      catch [IO.IOException], [UnauthorizedAccessException] { $beforePrefixes[$path] = $null }
+    }
   }
 }
 
@@ -452,6 +464,7 @@ $t0 = Get-Date
 $window = @{}
 if ($provider -eq 'ollama') { $window.Environment = @{ CODEX_OSS_BASE_URL = "$(Get-CrewOllamaUrl $cfg)/v1" } }
 if ($IsWindows) { $window.NoNewWindow = $true }
+$jobStartUtc = [DateTime]::UtcNow
 $proc = Start-Process -FilePath $launch.FilePath -ArgumentList $argLine -WorkingDirectory $workDir `
   -RedirectStandardInput $promptFile -RedirectStandardOutput $logFile -RedirectStandardError $errFile `
   @window -PassThru
@@ -506,7 +519,7 @@ if ($hitLimit) {
 }
 
 $discarded = @()
-$leftDirty = @()
+$leftInPlace = @()
 $guardsFailed = $false
 if ($Mode -in 'write', 'write-inplace') {
   try {
@@ -514,11 +527,12 @@ if ($Mode -in 'write', 'write-inplace') {
     $changedPaths = @(Get-GitStatus -Dir $guardDir | ForEach-Object { $_.Substring(3) } | Select-Object -Unique)
     if ($allowedPatterns.Count -gt 0) {
       $job.outOfScope = @(foreach ($path in $changedPaths) {
-        if (-not ($allowedPatterns | Where-Object { $path -like $_ })) { $path }
+        if (-not ($allowedPatterns | Where-Object { $path -ieq $_ -or $path -like $_ })) { $path }
       })
       foreach ($path in $job.outOfScope) {
-        if ($beforePrefixes.ContainsKey($path)) { $leftDirty += $path }
-        else { Remove-OutOfScopeChange -Dir $guardDir -Path $path; $discarded += $path }
+        if ($beforePrefixes.ContainsKey($path)) { $leftInPlace += $path }
+        elseif (Remove-OutOfScopeChange -Dir $guardDir -Path $path -JobStartUtc $jobStartUtc) { $discarded += $path }
+        else { $leftInPlace += $path }
       }
     }
     foreach ($path in $changedPaths) {
@@ -531,7 +545,8 @@ if ($Mode -in 'write', 'write-inplace') {
 }
 
 if ($Mode -eq 'write' -and -not $guardsFailed) {
-  & git -C $job.worktree add -A 2>$null | Out-Null
+  $excludedPaths = @($leftInPlace | ForEach-Object { ":(exclude,literal)$_" })
+  & git -C $job.worktree add -A -- @excludedPaths 2>$null | Out-Null
   $job.filesChanged = @(Get-GitPathList -Dir $job.worktree -Arguments @('diff', '--cached', '--name-only', '-z', '--no-renames'))
   if ($job.filesChanged.Count -gt 0) {
     $patch = Join-Path $runDir 'changes.patch'
@@ -565,7 +580,7 @@ if ($Mode -in 'write', 'write-inplace') {
   Write-Output "Files changed: $list"
 }
 if ($discarded.Count) { Write-Output "Out of scope, discarded: $($discarded -join ', ')" }
-if ($leftDirty.Count) { Write-Output "Out of scope, left as they were dirty before the job: $($leftDirty -join ', ')" }
+if ($leftInPlace.Count) { Write-Output "Out of scope, left in place (not created by this job or dirty before it): $($leftInPlace -join ', ')" }
 if ($job.bomStripped.Count) { Write-Output "BOM stripped: $($job.bomStripped -join ', ')" }
 if ($job.patch) {
   Write-Output "Patch: $($job.patch)"
