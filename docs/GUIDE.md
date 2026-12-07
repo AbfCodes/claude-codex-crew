@@ -71,6 +71,25 @@ Enable [Microsoft's package repository for your distribution](https://learn.micr
 
 5. Start a new local Claude Code session in your project folder. In the terminal, run `claude`; in the desktop app, select **Code** and choose the folder. The Chat tab and cloud sessions do not use this toolkit.
 
+## Using local models
+
+Ollama is optional. It runs suitable jobs on your own machine without using your Codex allowance.
+
+1. Install Ollama from `ollama.com/download`, then open the Ollama app or run `ollama serve` if it isn't already running.
+2. In a terminal, download the base models you want:
+
+   ```powershell
+   ollama pull qwen3.5:4b
+   ollama pull qwen3.5:9b
+   ```
+
+3. Run `pwsh -NoProfile -File ./install.ps1` from the toolkit folder. It creates the crew variants for the downloaded models. Alternatively, run the installer with `-PullLocalModels` to download missing base models as well. When updating an older install, copy the local tier definitions and settings from the new `crew/crew.json` into your installed `crew.json`, or back up your existing file and reinstall with `-ResetConfig` to use all defaults.
+4. Run `crew-usage.ps1` to check whether Ollama is up and the crew models are present. Ask Claude to use `local` for routine work or `local-plus` for a small feature, test, or docs change.
+
+Use the tagged crew variants, not the base model names. Each variant sets the context to 32,768 tokens so Codex does not request the model's full context, which can spill to the CPU. Local jobs have their own slot and Claude reviews their changes the same way it reviews Codex changes.
+
+With fallback enabled and Ollama ready, `bulk` switches to `local` when Codex usage gets high (80% by default). At the Codex limit, `standard` also switches to `local-plus`. Reviews and `hard` jobs stay on Codex. With `-Queue`, a local job can wait for Ollama to come back or a local slot to open.
+
 ## Daily use
 
 Just ask Claude for work in the Code session. For example: “Find why this test fails and fix it.” Claude decides what to hand to Codex and checks its work before applying changes. You can ask “What is Codex doing?” at any time.
@@ -97,10 +116,10 @@ The mode tells Claude who should do the work. The percentages below are defaults
 
 | Mode | What it means for you |
 |---|---|
-| `normal` | Codex does most of the work. Claude plans and checks it. |
-| `claude-saver` | At 60% Claude usage, Claude only plans, writes job instructions, reviews, and applies changes. Codex takes the rest. Claude keeps replies short and uses only Haiku or Sonnet if it needs a helper. |
+| `normal` | Local models handle suitable work first, then Codex. Claude plans and checks it. |
+| `claude-saver` | At 60% Claude usage, Claude only plans, writes job instructions, reviews, and applies changes. Local models and Codex take the rest. Claude keeps replies short and uses only Haiku or Sonnet if it needs a helper. |
 | `claude-critical` | At 85% Claude usage, Claude only checks finished jobs, accepts or rejects changes, writes short instructions, and queues jobs. It leaves a note before running out and tells you when the allowance renews. |
-| `codex-saver` | At 80% Codex usage, Claude prefers the lighter `bulk` tier and asks Codex to review only risky changes. The runner blocks the `hard` tier. |
+| `codex-saver` | At 80% Codex usage, Claude prefers local models or `bulk` and asks Codex to review only risky changes. The runner blocks the `hard` tier. |
 | `codex-out` | At 98% Codex usage, or when Codex reports a limit, Codex waits. Claude can do work that fits without using its reserve. Jobs that need Codex can wait in line. |
 | `both-low` | Claude is in its reserve and Codex is at its limit. Claude follows the same rules as `claude-critical` and tells you both reset times. |
 
@@ -108,7 +127,7 @@ The mode tells Claude who should do the work. The percentages below are defaults
 
 ## When an allowance runs out
 
-- Claude can put Codex jobs in a queue, a waiting line, by using `-Queue`. A background script starts them automatically after Codex resets and a slot opens. Keep the computer running; closing Claude does not stop the background script.
+- Claude can put jobs in a queue, a waiting line, by using `-Queue`. A background script starts them when their provider is ready and a slot opens. Local jobs do not wait for Codex to reset. Keep the computer running; closing Claude does not stop the background script.
 - If Codex hits its limit during a job, the runner puts it back in line when it still has attempts left. The job starts over rather than continuing from where it stopped.
 - Before Claude runs out, it saves a handoff note: what is done, what is waiting, and what to check next. After Claude resets, return to Code and ask it to pick up the note. The background script restarts queued Codex jobs, not the Claude conversation.
 

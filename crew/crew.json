@@ -1,5 +1,7 @@
 {
   "maxConcurrent": 3,
+  "maxLocalConcurrent": 1,
+  "ollamaUrl": "http://127.0.0.1:11434",
   "hardPerDay": 5,
   "maxTimeoutMin": 45,
   "maxBriefChars": 40000,
@@ -12,9 +14,12 @@
     "claudeCriticalAt": 85,
     "steeringReservePct": 15,
     "codexSaverAt": 80,
-    "codexStopAt": 98
+    "codexStopAt": 98,
+    "localFallback": true
   },
   "tiers": {
+    "local":    { "provider": "ollama", "baseModel": "qwen3.5:4b", "model": "crew-qwen3.5-4b:latest", "contextTokens": 32768, "effort": "medium", "timeoutMin": 15 },
+    "local-plus": { "provider": "ollama", "baseModel": "qwen3.5:9b", "model": "crew-qwen3.5-9b:latest", "contextTokens": 32768, "effort": "medium", "timeoutMin": 25 },
     "bulk":     { "model": "gpt-6-luna",    "effort": "medium", "timeoutMin": 10 },
     "standard": { "model": "gpt-6.2-sol",   "effort": "medium", "timeoutMin": 20 },
     "review":   { "model": "gpt-6.2-sol",   "effort": "high",   "timeoutMin": 15 },

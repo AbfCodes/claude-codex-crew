@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const args = process.argv.slice(2);
+fs.appendFileSync(path.join(process.env.HOME, 'stub-args.log'), args.join('\n') + '\n');
 if (args[0] === 'login') {
   console.log('Logged in using ChatGPT (stub)');
 } else if (args[0] === '--version') {
@@ -10,7 +11,7 @@ if (args[0] === 'login') {
   const index = args.slice(0, -1).lastIndexOf('-o');
   fs.readFileSync(0);
   setTimeout(() => {
-    if (fs.statSync(path.join(process.env.HOME, 'stub-limit'), { throwIfNoEntry: false })?.isFile()) {
+    if (!args.includes('--oss') && fs.statSync(path.join(process.env.HOME, 'stub-limit'), { throwIfNoEntry: false })?.isFile()) {
       console.error("ERROR: You've hit your usage limit. Try again at 11:00 PM.");
       process.exitCode = 1;
       return;

@@ -8,6 +8,40 @@ function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
 $claudeDir = $env:CLAUDE_CONFIG_DIR
 $crew = Join-Path $claudeDir 'codex-crew'
 $task = Join-Path $crew 'codex-task.ps1'
+$portFinder = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+$portFinder.Start()
+$ollamaUrl = "http://localhost:$($portFinder.LocalEndpoint.Port)"
+$portFinder.Stop()
+$env:OLLAMA_HOST = $ollamaUrl
+
+function Start-TestOllama {
+  $server = Start-Job -ScriptBlock {
+    $ErrorActionPreference = 'Stop'
+    $listener = [Net.HttpListener]::new()
+    $listener.Prefixes.Add("$using:ollamaUrl/")
+    $listener.Start()
+    try {
+      while ($listener.IsListening) {
+        $request = $listener.GetContext()
+        if ($request.Request.HttpMethod -eq 'GET' -and $request.Request.Url.AbsolutePath -eq '/api/tags') {
+          $body = [Text.Encoding]::UTF8.GetBytes('{"models":[{"name":"qwen3.5:4b"},{"name":"crew-qwen3.5-4b:latest"}]}')
+          $request.Response.ContentType = 'application/json'
+          $request.Response.ContentLength64 = $body.Length
+          $request.Response.OutputStream.Write($body, 0, $body.Length)
+        } else { $request.Response.StatusCode = 404 }
+        $request.Response.Close()
+      }
+    } finally { $listener.Close() }
+  }
+  $readyBy = (Get-Date).AddSeconds(15)
+  do {
+    if ($null -ne (Test-OllamaReady $cfg)) { return $server }
+    Start-Sleep -Milliseconds 200
+  } while ($server.State -notin 'Failed', 'Stopped' -and (Get-Date) -lt $readyBy)
+  Receive-Job $server -ErrorAction Continue
+  Remove-Job $server -Force
+  throw 'Fake Ollama did not start.'
+}
 
 # Fake Codex session log with plan limits (10% of the 5-hour window used).
 $day = Join-Path $env:CODEX_HOME 'sessions' (Get-Date).ToString('yyyy') (Get-Date).ToString('MM') (Get-Date).ToString('dd')
@@ -30,6 +64,11 @@ $out2 = pwsh -NoProfile -File (Join-Path $Pkg 'install.ps1') 2>&1 | Out-String
 Check 'reinstall finishes' ($LASTEXITCODE -eq 0 -and $out2 -match 'Done') $out2
 $md2 = Get-Content (Join-Path $claudeDir 'CLAUDE.md') -Raw
 Check 'reinstall keeps one rules block' (([regex]::Matches($md2, 'codex-crew:start')).Count -eq 1)
+$configFile = Join-Path $crew 'crew.json'
+$cfg = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
+$cfg.ollamaUrl = $ollamaUrl
+$cfg | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configFile
+Remove-Item Env:OLLAMA_HOST
 
 Write-Output '=== usage ==='
 $u = pwsh -NoProfile -File (Join-Path $crew 'crew-usage.ps1') 2>&1 | Out-String
@@ -65,6 +104,56 @@ $p2 = Start-Process pwsh -ArgumentList @('-NoProfile', '-File', "`"$task`"", '-N
 $p1.WaitForExit(60000) | Out-Null; $p2.WaitForExit(60000) | Out-Null
 Check 'parallel jobs both done' (((Get-Content (Join-Path $env:HOME 'p1.txt') -Raw) -match 'DONE') -and ((Get-Content (Join-Path $env:HOME 'p2.txt') -Raw) -match 'DONE'))
 $env:STUB_SLEEP = '2'
+
+Write-Output '=== local jobs ==='
+$server = Start-TestOllama
+try {
+  Set-CodexLimited (Get-Date).AddMinutes(5) 'local jobs test'
+  $local = pwsh -NoProfile -File $task -Name 'local test' -Repo $work -Mode read -Tier local -BriefFile $brief 2>&1 | Out-String
+  Check 'local job runs while Codex is limited' ($LASTEXITCODE -eq 0 -and $local -match 'DONE' -and $local -notmatch 'Codex usage now') $local
+  $argsLog = Get-Content (Join-Path $env:HOME 'stub-args.log')
+  Check 'local job passes the OSS flags, tagged model and read-only sandbox' (
+    '--oss' -in $argsLog -and '--local-provider' -in $argsLog -and 'ollama' -in $argsLog -and
+    'crew-qwen3.5-4b:latest' -in $argsLog -and '--ignore-user-config' -in $argsLog -and 'read-only' -in $argsLog -and
+    'approval_policy="never"' -in $argsLog -and (-not $IsWindows -or 'windows.sandbox="elevated"' -in $argsLog))
+
+  $fallback = pwsh -NoProfile -File $task -Name 'fallback test' -Repo $work -Mode read -Tier bulk -BriefFile $brief 2>&1 | Out-String
+  Check 'limited bulk job reports fallback' ($LASTEXITCODE -eq 0 -and $fallback -match 'Fallback: bulk -> local') $fallback
+  $fallbackJob = Read-CrewJobs | Where-Object { $_.name -eq 'fallback test' }
+  Check 'fallback recorded with its provider and original tier' ($fallbackJob.provider -eq 'ollama' -and $fallbackJob.tier -eq 'local' -and $fallbackJob.fallbackFrom -eq 'bulk')
+  $missing = pwsh -NoProfile -File $task -Name 'missing base test' -Repo $work -Mode read -Tier standard -BriefFile $brief 2>&1 | Out-String
+  Check 'standard fallback identifies a missing base model' ($LASTEXITCODE -eq 3 -and $missing -match 'standard -> local-plus' -and $missing -match 'ollama pull qwen3\.5:9b') $missing
+  $review = pwsh -NoProfile -File $task -Name 'review stays on Codex' -Repo $work -Mode read -Tier review -BriefFile $brief 2>&1 | Out-String
+  Check 'review tier does not fall back' ($LASTEXITCODE -eq 5 -and $review -notmatch 'Fallback:') $review
+
+  $env:STUB_SLEEP = '10'
+  $first = Start-Process pwsh -ArgumentList @('-NoProfile', '-File', "`"$task`"", '-Name', 'local-active', '-Repo', "`"$work`"", '-Mode', 'read', '-Tier', 'local', '-BriefFile', "`"$brief`"") @window -PassThru -RedirectStandardOutput (Join-Path $env:HOME 'local-active.txt')
+  $activeBy = (Get-Date).AddSeconds(15)
+  do {
+    $active = Read-CrewJobs | Where-Object { $_.name -eq 'local-active' -and (Test-JobAlive $_) }
+    if (-not $active) { Start-Sleep -Milliseconds 100 }
+  } while (-not $active -and -not $first.HasExited -and (Get-Date) -lt $activeBy)
+  $busy = pwsh -NoProfile -File $task -Name 'local-busy' -Repo $work -Mode read -Tier local -BriefFile $brief 2>&1 | Out-String
+  Check 'only one local job can run at once' ($active -and $LASTEXITCODE -eq 3 -and $busy -match '1 local jobs are already running') $busy
+  $first.WaitForExit(30000) | Out-Null
+  $env:STUB_SLEEP = '2'
+} finally { Remove-Job $server -Force }
+$down = pwsh -NoProfile -File $task -Name 'local-down' -Repo $work -Mode read -Tier local -BriefFile $brief 2>&1 | Out-String
+Check 'local job refused while Ollama is down' ($LASTEXITCODE -eq 3 -and $down -match 'Ollama is not ready') $down
+$localQueue = pwsh -NoProfile -File $task -Name 'local-queued' -Repo $work -Mode read -Tier local -BriefFile $brief -Queue 2>&1 | Out-String
+Check 'local job queues while Ollama is down' ($LASTEXITCODE -eq 6 -and $localQueue -match 'Ollama is not ready') $localQueue
+$server = Start-TestOllama
+try {
+  $doneBy = (Get-Date).AddSeconds(75)
+  do {
+    $queuedLocal = Read-CrewJobs | Where-Object { $_.name -eq 'local-queued' -and $_.status -eq 'done' }
+    if (-not $queuedLocal) { Start-Sleep -Seconds 1 }
+  } while (-not $queuedLocal -and (Get-Date) -lt $doneBy)
+  Check 'dispatcher runs queued local job before Codex resets' ($null -ne $queuedLocal -and (Get-CodexUsage).limitedUntil) $localQueue
+  $usage = pwsh -NoProfile -File (Join-Path $crew 'crew-usage.ps1') 2>&1 | Out-String
+  Check 'usage reports Ollama and model availability' ($usage -match 'Ollama up; crew-qwen3\.5-4b:latest present, crew-qwen3\.5-9b:latest missing') $usage
+} finally { Remove-Job $server -Force }
+Remove-Item -LiteralPath (Join-Path $crew 'codex-limited.json')
 
 Write-Output '=== limit hit mid-run is requeued ==='
 $cfg = Read-CrewConfig
@@ -111,8 +200,8 @@ Check 'no stray codex process left' ($left.Count -eq 0) "$($left.Count) left"
 $env:STUB_SLEEP = '2'
 
 Write-Output '=== board and status line ==='
-$b = pwsh -NoProfile -File (Join-Path $crew 'codex-jobs.ps1') 2>&1 | Out-String
-Check 'board renders' ($b -match 'Codex crew' -and $b -match 'read test') $b
+$b = pwsh -NoProfile -File (Join-Path $crew 'codex-jobs.ps1') -Last 30 2>&1 | Out-String
+Check 'board renders provider and local slot status' ($b -match 'Codex crew' -and $b -match 'read test' -and $b -match 'Local: Ollama down, 0/1 running' -and $b -match 'local\s+local\s+crew-qwen') $b
 $e5 = [DateTimeOffset]::Now.AddHours(2).ToUnixTimeSeconds()
 $s = '{"rate_limits":{"five_hour":{"used_percentage":64,"resets_at":' + $e5 + '},"seven_day":{"used_percentage":30,"resets_at":' + $e5 + '}}}' | pwsh -NoProfile -File (Join-Path $crew 'crew-statusline.ps1') 2>&1 | Out-String
 Check 'status line saves Claude usage and shows mode' ($s -match 'Claude 5h 64%' -and $s -match 'claude-saver') $s

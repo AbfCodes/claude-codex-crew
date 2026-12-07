@@ -7,7 +7,56 @@ $script:ClaudeUsageFile = Join-Path $PSScriptRoot 'claude-usage.json'
 $script:CodexLimitFile = Join-Path $PSScriptRoot 'codex-limited.json'
 
 function Read-CrewConfig {
-  Get-Content -LiteralPath (Join-Path $script:CrewDir 'crew.json') -Raw | ConvertFrom-Json
+  $cfg = Get-Content -LiteralPath (Join-Path $script:CrewDir 'crew.json') -Raw | ConvertFrom-Json
+  if ($null -eq $cfg.maxLocalConcurrent) { $cfg | Add-Member -NotePropertyName maxLocalConcurrent -NotePropertyValue 1 -Force }
+  return $cfg
+}
+
+function Get-CrewTierProvider($Cfg, [string]$Tier) {
+  if ($Cfg.tiers.$Tier.provider -eq 'ollama') { return 'ollama' }
+  return 'codex'
+}
+
+function Get-CrewOllamaUrl($Cfg) {
+  $url = if ($env:OLLAMA_HOST) { $env:OLLAMA_HOST } elseif ($Cfg.ollamaUrl) { $Cfg.ollamaUrl } else { 'http://127.0.0.1:11434' }
+  if ($url -notmatch '^https?://') { $url = "http://$url" }
+  return $url.TrimEnd('/')
+}
+
+function Test-OllamaReady($Cfg) {
+  try {
+    $tags = Invoke-RestMethod -Uri "$(Get-CrewOllamaUrl $Cfg)/api/tags" -ConnectionTimeoutSeconds 3 -OperationTimeoutSeconds 3 -ErrorAction Stop
+    if ($null -ne $tags.models) { return ,@($tags.models | ForEach-Object { $_.name }) }
+  } catch { }
+  return $null
+}
+
+function Invoke-CrewOllama($Cfg, [string[]]$Arguments) {
+  $ollama = Get-Command ollama -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $ollama) { throw 'Ollama CLI not found on PATH.' }
+  $previous = $env:OLLAMA_HOST
+  try {
+    $env:OLLAMA_HOST = Get-CrewOllamaUrl $Cfg
+    $output = & $ollama.Source @Arguments 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "ollama $($Arguments[0]) $($Arguments[1]) failed: $output" }
+  } finally { $env:OLLAMA_HOST = $previous }
+}
+
+function Initialize-CrewLocalModel($Cfg, $Tier, $Models) {
+  if ($Tier.model -in $Models) { return }
+  if ($Tier.baseModel -notin $Models) { throw "Ollama model $($Tier.baseModel) is missing. Run: ollama pull $($Tier.baseModel)" }
+  $modelfile = [IO.Path]::GetTempFileName()
+  try {
+    [IO.File]::WriteAllText($modelfile, "FROM $($Tier.baseModel)`nPARAMETER num_ctx $($Tier.contextTokens)`n")
+    Invoke-CrewOllama $Cfg @('create', $Tier.model, '-f', $modelfile)
+  } finally { Remove-Item -LiteralPath $modelfile }
+}
+
+function Get-CrewLocalFallback($Cfg, [string]$Tier, [string]$Mode, $Codex, [bool]$CodexOut) {
+  if (-not $Cfg.routing.localFallback -or $Mode -eq 'review') { return }
+  $target = if ($Tier -eq 'bulk' -and ($CodexOut -or $Codex.fiveHour -ge $Cfg.routing.codexSaverAt -or $Codex.weekly -ge $Cfg.routing.codexSaverAt)) { 'local' }
+            elseif ($Tier -eq 'standard' -and $CodexOut) { 'local-plus' }
+  if ($target -and (Get-CrewTierProvider $Cfg $target) -eq 'ollama') { return $target }
 }
 
 function Read-CrewJobs {
@@ -146,11 +195,11 @@ function Get-CrewMode($Claude, $Codex, $Cfg) {
           elseif ($codexMax -ge [double]$r.codexSaverAt) { 'codex-saver' }
           else { 'normal' }
   $advice = switch ($mode) {
-    'normal' { 'Codex-first as usual. Claude plans, briefs, reviews and integrates.' }
-    'claude-saver' { 'Claude is at or past 60% and keeps the last 15% for steering. Only plan, write briefs, review and apply patches. Send all other work to Codex. Keep replies short; use Haiku or Sonnet helpers only.' }
+    'normal' { 'Use Codex for larger work. Claude plans, briefs, reviews and integrates.' }
+    'claude-saver' { 'Claude is at or past 60% and keeps the last 15% for steering. Only plan, write briefs, review and apply patches. Delegate other work to local models or Codex. Keep replies short; use Haiku or Sonnet helpers only.' }
     'claude-critical' { 'Claude is in its steering reserve (85% or more). Only review finished Codex jobs, apply or reject patches, write short briefs, and queue work with -Queue. No hands-on work or long explanations. Save a handoff note with crew-usage.ps1 -Handoff before the window runs out, and tell the user when Claude resets.' }
-    'codex-out' { 'Codex is at its limit. Claude does the labour itself, with Sonnet helpers for routine parts. Queue Codex-only work (reviews, bulk jobs) with -Queue; it starts automatically after the reset.' }
-    'codex-saver' { 'Codex is getting low. Prefer the bulk tier, run reviews only for risky changes. The hard tier is blocked until it resets.' }
+    'codex-out' { 'Codex is at its limit. Queue Codex-only work with -Queue, or use Claude if it has room.' }
+    'codex-saver' { 'Codex is getting low. Prefer local models or the bulk tier, and run reviews only for risky changes. The hard tier is blocked until it resets.' }
     'both-low' { 'Claude is in its steering reserve (85% or more) and Codex is at its limit. Only review finished Codex jobs, apply or reject patches, write short briefs, and queue work with -Queue. No hands-on work or long explanations. Save a handoff note with crew-usage.ps1 -Handoff before the window runs out, and tell the user both reset times.' }
   }
   [pscustomobject]@{ mode = $mode; advice = $advice; claudeMax = $claudeMax; codexMax = $codexMax; codexOut = $codexOut
@@ -196,6 +245,7 @@ function Start-CrewDispatcher {
     if ($null -ne $value) { $snapshot[$key] = $value }
   }
   $envFile = Join-Path $script:CrewDir 'dispatcher-env.json'
+  if ($env:OLLAMA_HOST) { $snapshot.OLLAMA_HOST = Get-CrewOllamaUrl (Read-CrewConfig) }
   $pending = "$envFile.$PID.tmp"
   $snapshot | ConvertTo-Json | Set-Content -LiteralPath $pending -Encoding utf8
   [IO.File]::Move($pending, $envFile, $true)
