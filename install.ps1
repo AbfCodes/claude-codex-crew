@@ -70,7 +70,7 @@ if (Get-Command ollama -CommandType Application -ErrorAction SilentlyContinue) {
           $models = Test-OllamaReady $cfg
         }
         if ($tier.baseModel -notin $models) { Write-Step "Run: ollama pull $($tier.baseModel)"; continue }
-        Ensure-CrewLocalModel $cfg $tier $models
+        Initialize-CrewLocalModel $cfg $tier $models
         Write-Step "$($tier.model) ready"
       } catch { Write-Warning $_.Exception.Message }
     }

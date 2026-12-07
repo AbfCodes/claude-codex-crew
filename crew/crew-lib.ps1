@@ -42,7 +42,7 @@ function Invoke-CrewOllama($Cfg, [string[]]$Arguments) {
   } finally { $env:OLLAMA_HOST = $previous }
 }
 
-function Ensure-CrewLocalModel($Cfg, $Tier, $Models) {
+function Initialize-CrewLocalModel($Cfg, $Tier, $Models) {
   if ($Tier.model -in $Models) { return }
   if ($Tier.baseModel -notin $Models) { throw "Ollama model $($Tier.baseModel) is missing. Run: ollama pull $($Tier.baseModel)" }
   $modelfile = [IO.Path]::GetTempFileName()

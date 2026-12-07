@@ -203,7 +203,7 @@ if ($decision -eq 'wait') {
 if ($decision -eq 'refuse') { Exit-Crew 3 "refused job '$Name': $why" }
 if ($fallbackFrom) { Write-Output "Fallback: $fallbackFrom -> $Tier (Ollama)." }
 if ($provider -eq 'ollama') {
-  try { Ensure-CrewLocalModel $cfg $tierCfg $models }
+  try { Initialize-CrewLocalModel $cfg $tierCfg $models }
   catch {
     $job.status = 'refused'; $job.reason = $_.Exception.Message; $job.ended = (Get-Date).ToString('s'); $job.runnerPid = $null
     Save-CrewJob
