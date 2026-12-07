@@ -131,6 +131,35 @@ Write-Output '=== log rotation ==='
   Check 'new dispatcher log is small and contains the new entry' ((Get-Item -LiteralPath $logFile).Length -lt 1KB -and (Get-Content -LiteralPath $logFile -Raw) -match 'rotation test')
 }
 
+Write-Output '=== prune ==='
+$oldEnd = (Get-Date).AddDays(-10).ToString('s')
+$recentEnd = (Get-Date).AddDays(-1).ToString('s')
+foreach ($record in @(
+  @{ id = 'prune-old'; status = 'done'; ended = $oldEnd },
+  @{ id = 'prune-recent'; status = 'failed'; ended = $recentEnd },
+  @{ id = 'prune-queued'; status = 'queued'; ended = $oldEnd },
+  @{ id = 'prune-starting'; status = 'starting'; ended = $oldEnd },
+  @{ id = 'prune-running'; status = 'running'; ended = $oldEnd }
+)) {
+  $run = Join-Path $RunsDir $record.id
+  New-Item -ItemType Directory -Path $run | Out-Null
+  $record | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run 'job.json')
+}
+$jobsScript = Join-Path $crew 'codex-jobs.ps1'
+$writeJob = Read-CrewJobs | Where-Object { $_.name -eq 'write test' }
+$writeRecord = Join-Path $writeJob.dir 'job.json'
+$writeData = Get-Content -LiteralPath $writeRecord -Raw | ConvertFrom-Json -DateKind String
+$writeData.ended = $oldEnd
+$writeData | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $writeRecord
+$preview = pwsh -NoProfile -File $jobsScript -Prune -OlderThanDays 7 -DryRun 2>&1 | Out-String
+Check 'prune dry run lists both old jobs without deleting them' ($LASTEXITCODE -eq 0 -and $preview -match 'Would prune 2 job\(s\)' -and (Test-Path (Join-Path $RunsDir 'prune-old')) -and (Test-Path $writeJob.worktree)) $preview
+$pruned = pwsh -NoProfile -File $jobsScript -Prune -OlderThanDays 7 2>&1 | Out-String
+Check 'prune removes the old finished job' ($LASTEXITCODE -eq 0 -and $pruned -match 'Pruned 2 job\(s\); [1-9]\d* bytes freed' -and -not (Test-Path (Join-Path $RunsDir 'prune-old'))) $pruned
+Check 'prune removes the old write job and its worktree and branch' (-not (Test-Path $writeJob.dir) -and (git -C $repo worktree list | Measure-Object).Count -eq 1 -and -not (git -C $repo branch --list $writeJob.branch)) $pruned
+foreach ($id in 'prune-recent', 'prune-queued', 'prune-starting', 'prune-running') {
+  Check "prune keeps $id" (Test-Path (Join-Path $RunsDir $id)) $pruned
+}
+
 Write-Output '=== uninstall ==='
 $un = pwsh -NoProfile -File (Join-Path $Pkg 'uninstall.ps1') -RemoveFiles 2>&1 | Out-String
 Check 'uninstall removes rules and files' (((Get-Content (Join-Path $claudeDir 'CLAUDE.md') -Raw) -notmatch 'codex-crew:start') -and -not (Test-Path $crew)) $un
