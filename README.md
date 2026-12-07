@@ -122,6 +122,8 @@ pwsh -NoProfile -File "$crew/codex-jobs.ps1" -Clean JOB_ID
 
 `-Watch` refreshes the board until you press Ctrl+C. Replace JOB_ID with a job ID or a unique prefix. `-Show` displays the brief, result, and available diff summary. `-Clean` removes a finished write job's worktree and branch but keeps its patch and logs. Use `-Clean finished` to clean all finished write jobs.
 
+Run `codex-jobs.ps1 -Prune` to delete old finished jobs, including patches and logs. Use `-OlderThanDays 7` to override the retention period and `-DryRun` to preview without deleting anything.
+
 From the target repo, with the brief saved as `brief.md`, run a standard worktree job:
 
 ```powershell
@@ -148,6 +150,7 @@ Edit `~/.claude/codex-crew/crew.json` to change the defaults:
 | `maxConcurrent`, `hardPerDay` | Concurrent jobs across sessions and hard-tier jobs per day (3 and 5). |
 | `maxTimeoutMin`, `maxBriefChars` | Cap on a requested timeout (45 minutes) and maximum brief length (40,000 characters). |
 | `maxLimitRetries`, `dispatcherIdleExitMin` | Maximum job attempts when Codex hits a usage limit (3), and minutes the dispatcher waits with an empty queue before exiting (20). |
+| `pruneAfterDays` | Number of days to keep finished jobs when running `-Prune` (14). |
 | `routing.claudeSaverAt`, `routing.claudeCriticalAt` | Claude usage thresholds (60% and 85%). |
 | `routing.steeringReservePct` | Records the 15% steering reserve. The routing code uses `routing.claudeCriticalAt` to decide when it begins. |
 | `routing.codexSaverAt`, `routing.codexStopAt` | Codex usage thresholds for blocking the hard tier and stopping new jobs (80% and 98%). |

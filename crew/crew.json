@@ -6,6 +6,7 @@
   "maxLimitRetries": 3,
   "dispatcherIdleExitMin": 20,
   "dispatcherLogMaxKB": 256,
+  "pruneAfterDays": 14,
   "routing": {
     "claudeSaverAt": 60,
     "claudeCriticalAt": 85,

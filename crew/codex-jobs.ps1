@@ -9,6 +9,7 @@
   pwsh -File codex-jobs.ps1 -Show 1206-1530 # one job: brief, result, changed files (an ID prefix is enough)
   pwsh -File codex-jobs.ps1 -Clean 1206-1530  # remove a finished write job's worktree and branch
   pwsh -File codex-jobs.ps1 -Clean finished   # the same for every finished write job
+  pwsh -File codex-jobs.ps1 -Prune -DryRun    # preview removal of old finished jobs
 #>
 [CmdletBinding(DefaultParameterSetName = 'List')]
 param(
@@ -16,7 +17,10 @@ param(
   [Parameter(ParameterSetName = 'List')][switch]$Watch,
   [Parameter(ParameterSetName = 'List')][int]$Interval = 2,
   [Parameter(ParameterSetName = 'Show', Mandatory)][string]$Show,
-  [Parameter(ParameterSetName = 'Clean', Mandatory)][string]$Clean
+  [Parameter(ParameterSetName = 'Clean', Mandatory)][string]$Clean,
+  [Parameter(ParameterSetName = 'Prune', Mandatory)][switch]$Prune,
+  [Parameter(ParameterSetName = 'Prune')][int]$OlderThanDays,
+  [Parameter(ParameterSetName = 'Prune')][switch]$DryRun
 )
 
 $ErrorActionPreference = 'Stop'
@@ -111,18 +115,71 @@ function Find-CrewJob([string]$Prefix) {
   return $hits[0]
 }
 
-function Remove-CrewWorktree($Job) {
+function Remove-CrewWorktree($Job, [switch]$RequireSuccess) {
   if ($Job.mode -ne 'write' -or -not $Job.worktree) { return "skip $($Job.id): not a worktree job" }
   if ($Job.state -in 'starting', 'running') { return "skip $($Job.id): still running" }
   if ($Job.cleaned) { return "skip $($Job.id): already cleaned" }
-  if (Test-Path -LiteralPath $Job.worktree) { & git -C $Job.gitTop worktree remove --force $Job.worktree 2>&1 | Out-Null }
+  if (Test-Path -LiteralPath $Job.worktree) {
+    & git -C $Job.gitTop worktree remove --force $Job.worktree 2>&1 | Out-Null
+    if ($RequireSuccess -and $LASTEXITCODE -ne 0) { throw 'could not remove worktree' }
+  }
   & git -C $Job.gitTop worktree prune 2>&1 | Out-Null
-  & git -C $Job.gitTop branch -D $Job.branch 2>&1 | Out-Null
+  if ($RequireSuccess -and $LASTEXITCODE -ne 0) { throw 'could not prune worktree records' }
+  $branchExists = $true
+  if ($RequireSuccess) {
+    $branchExists = & git -C $Job.gitTop branch --list $Job.branch 2>&1
+    if ($LASTEXITCODE -ne 0) { throw 'could not check branch' }
+  }
+  if ($branchExists) {
+    & git -C $Job.gitTop branch -D $Job.branch 2>&1 | Out-Null
+    if ($RequireSuccess -and $LASTEXITCODE -ne 0) { throw 'could not remove branch' }
+  }
   $f = Join-Path $Job.dir 'job.json'
   $raw = Get-Content -LiteralPath $f -Raw | ConvertFrom-Json -DateKind String
   $raw.cleaned = $true
   $raw | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $f -Encoding utf8
   return "cleaned $($Job.id): removed worktree and branch $($Job.branch) (patch and logs kept in $($Job.dir))"
+}
+
+function Remove-OldCrewJobs([int]$Days, [switch]$Preview) {
+  if ($Days -lt 0) { throw 'Prune retention must not be negative.' }
+  $cutoff = [DateTimeOffset]::Now.AddDays(-$Days)
+  $count = 0; $bytes = 0L
+  $runs = Get-Item -LiteralPath $RunsDir -ErrorAction SilentlyContinue
+  if ($runs -and (-not $runs.PSIsContainer -or ($runs.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+    throw "Not a regular runs directory: $RunsDir"
+  }
+  foreach ($job in (Read-CrewJobs)) {
+    $ended = [DateTimeOffset]::MinValue
+    if ($job.status -notin 'done', 'failed', 'timeout', 'refused' -or
+        -not [DateTimeOffset]::TryParse($job.ended, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$ended) -or
+        $ended -ge $cutoff) { continue }
+    try {
+      $folder = Get-Item -LiteralPath $job.dir -Force
+      if (-not $folder.PSIsContainer -or $folder.Parent.FullName -cne $runs.FullName -or
+          ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'not a regular job folder inside runs' }
+      $size = [long](Get-ChildItem -LiteralPath $folder.FullName -Recurse -Force -File | Measure-Object -Property Length -Sum).Sum
+      if ($job.mode -eq 'write' -and -not $job.cleaned -and ($job.worktree -or $job.branch)) {
+        if ($job.worktree -ne (Join-Path $folder.FullName 'wt') -or $job.branch -cne "codex/$($folder.Name)") {
+          throw 'unexpected worktree path or branch name'
+        }
+        $worktree = Get-Item -LiteralPath $job.worktree -Force -ErrorAction SilentlyContinue
+        $record = Get-Item -LiteralPath (Join-Path $folder.FullName 'job.json') -Force
+        if (($worktree.Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            ($record.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'worktree or job record is a link' }
+        if (-not $Preview) { $null = Remove-CrewWorktree $job -RequireSuccess }
+      }
+      if ($Preview) { "would prune $($job.id): $size bytes" }
+      else {
+        Remove-Item -LiteralPath $folder.FullName -Recurse -Force
+        "pruned $($job.id): $size bytes"
+      }
+      $count++; $bytes += $size
+    }
+    catch { "skip $($job.id): $($_.Exception.Message)" }
+  }
+  if ($Preview) { "Would prune $count job(s); $bytes bytes would be freed." }
+  else { "Pruned $count job(s); $bytes bytes freed." }
 }
 
 switch ($PSCmdlet.ParameterSetName) {
@@ -148,6 +205,14 @@ switch ($PSCmdlet.ParameterSetName) {
     } else { @(Find-CrewJob $Clean) }
     if ($targets.Count -eq 0) { 'Nothing to clean.' }
     foreach ($t in $targets) { Remove-CrewWorktree $t }
+  }
+  'Prune' {
+    if ($Prune) {
+      if (-not $PSBoundParameters.ContainsKey('OlderThanDays')) {
+        $OlderThanDays = if ($null -eq $cfg.pruneAfterDays) { 14 } else { $cfg.pruneAfterDays }
+      }
+      Remove-OldCrewJobs $OlderThanDays -Preview:$DryRun
+    }
   }
   default {
     if (-not $Watch) { Get-Board; return }

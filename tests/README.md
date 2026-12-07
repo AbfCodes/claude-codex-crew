@@ -35,6 +35,7 @@ CI lints all PowerShell scripts on Ubuntu and runs the suite on Ubuntu, macOS an
 | Queue | A queued job waits, the dispatcher keeps running after the caller exits, and queued and requeued jobs run after the simulated reset |
 | Timeouts | A job past its time limit is stopped, with no leftover processes |
 | Display | The jobs board renders; the status line saves Claude's usage and shows the mode |
+| Prune | Removes old finished jobs, keeps recent and active jobs, and previews without deleting anything |
 | Uninstall | Removes the rules and, with `-RemoveFiles`, the crew folder |
 
 ## What it does not cover
