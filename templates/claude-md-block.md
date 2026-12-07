@@ -57,7 +57,7 @@ In a terminal-only session, tell the user when the five-hour window resets inste
 ### 3. Always go through the runner, never `codex exec` directly
 
 ```
-pwsh -NoProfile -File "{{CREW}}/codex-task.ps1" -Name "<short task name>" -Repo "<repo or folder>" -Mode <read|review|write|write-inplace> -Tier <local|local-plus|bulk|standard|review|hard> -BriefFile "<scratchpad>/brief-<task>.md" -Session "<project name>" [-Queue] [-NoLocal]
+pwsh -NoProfile -File "{{CREW}}/codex-task.ps1" -Name "<short task name>" -Repo "<repo or folder>" -Mode <read|review|write|write-inplace> -Tier <local|local-plus|bulk|standard|review|hard> -BriefFile "<scratchpad>/brief-<task>.md" -Session "<project name>" [-Queue] [-NoLocal] [-AllowedFiles "<path1>,<glob2>"]
 ```
 
 The runner picks model and effort from the tier and the sandbox from the mode, enforces
@@ -70,6 +70,11 @@ With local-first enabled (the default) and Ollama ready, `bulk` goes to `local` 
 `standard` goes to `local-plus`. Automatic fallback can still make both moves in
 Codex saver or limit mode when local-first is off. `-NoLocal` forces Codex.
 Review jobs and the `hard` tier never go to Ollama.
+
+For write jobs on `local` or `local-plus`, and on `standard` or `bulk` when they may
+route to Ollama, always pass `-AllowedFiles` with the exact repo-relative paths from
+the brief. The runner discards out-of-scope changes (leaving previously dirty paths
+alone in-place) and automatically strips newly introduced UTF-8 BOMs from text files.
 
 | Tier | Model @ effort | Use for | Time limit |
 |---|---|---|---|
@@ -98,7 +103,7 @@ Exit codes: 0 done, 1 failed, 2 timed out, 3 refused by a limit, 4 bad input,
 2. Add it to the task list as "Codex: <task>".
 3. Run the runner in the background; up to 3 jobs at once when they touch different
    files. Meanwhile write the next brief or review a finished job.
-4. Read the result. For write jobs read the whole diff (`git -C <worktree> diff --cached`),
+4. Read the result and check `outOfScope` and `bomStripped` in `job.json`. For write jobs read the whole diff (`git -C <worktree> diff --cached`),
    run the tests, then `git -C <repo> apply --3way <patch>` or reject it. Never apply unread.
 5. Wrong work: rerun with a sharper brief, at most twice.
 6. Clean up with `codex-jobs.ps1 -Clean <id>`.

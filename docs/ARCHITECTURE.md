@@ -135,6 +135,7 @@ These are defaults. Claude reads the mode before tasks and batches. The last 15%
 | `runnerPid`, `codexPid`, `exitCode`, `tokens`, `attempts` | Process IDs, exit code, reported token count when available, and attempt count. |
 | `worktree`, `branch`, `baseCommit`, `repoWasDirty` | Worktree location and branch, starting commit, and whether the project had uncommitted changes. |
 | `filesChanged`, `patch`, `cleaned` | Changed paths, patch path if produced, and cleanup flag. |
+| `allowedFiles`, `outOfScope`, `bomStripped` | Repo-relative patterns from `-AllowedFiles`, changed paths outside the scope (including pre-existing dirty in-place paths left alone), and text paths whose newly introduced UTF-8 BOM was stripped. Each is an array. |
 
 The board adds `state` when displaying jobs. The shared reader adds `dir` in memory. Neither is a stored job field.
 

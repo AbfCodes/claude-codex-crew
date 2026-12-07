@@ -68,6 +68,8 @@ pwsh -NoProfile -File ./install.ps1
 3. Ollama gets `bulk` and `standard` jobs by default when ready. Use `-NoLocal` to force Codex. In `write` mode either worker uses a private Git worktree; the runner returns a patch if files changed.
 4. Claude reads the whole diff and runs the tests before applying the patch with `git apply --3way` or rejecting it.
 
+For write jobs, `-AllowedFiles "a.py,src/*"` limits changes to comma-separated repo-relative paths or case-insensitive wildcards. The runner discards out-of-scope changes unless the path was already dirty before a `write-inplace` job, and strips newly introduced UTF-8 BOMs from text files automatically.
+
 ### Tiers
 
 | Tier | Model @ effort | Use for | Time limit |

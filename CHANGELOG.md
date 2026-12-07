@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Guard write-job output with optional file scopes and automatic removal of newly added UTF-8 BOMs.
 - Add optional Ollama tiers with fixed-context models, separate local slots, and automatic fallback when Codex usage is high.
 - Compare weekly usage with elapsed time and show when either plan is over pace.
 - Route bulk and standard work to ready local tiers by default; use `-NoLocal` to force Codex.

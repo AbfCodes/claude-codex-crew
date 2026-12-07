@@ -142,6 +142,112 @@ $w = pwsh -NoProfile -File $task -Name 'write test' -Repo $repo -Mode write -Tie
 Check 'write job done' ($w -match 'DONE') $w
 Check 'worktree created' ((git -C $repo worktree list | Measure-Object).Count -ge 2)
 
+Write-Output '=== output guards ==='
+$guardRepo = Join-Path $env:HOME 'guard-repo'
+New-Item -ItemType Directory -Path $guardRepo | Out-Null
+Set-Content -LiteralPath (Join-Path $guardRepo 'a.py') -Value 'print(1)' -Encoding utf8NoBOM
+Set-Content -LiteralPath (Join-Path $guardRepo 'keep.txt') -Value 'original' -Encoding utf8BOM
+$bigBytes = [Text.Encoding]::UTF8.GetBytes("caf`u{E9}`n`u{1F642}`r`n" * 7000)
+[IO.File]::WriteAllBytes((Join-Path $guardRepo 'big.txt'), $bigBytes)
+[IO.File]::WriteAllBytes((Join-Path $guardRepo 'binary.dat'), [byte[]](0x80, 0xFF, 0x41))
+New-Item -ItemType Directory -Path (Join-Path $guardRepo 'app') | Out-Null
+Set-Content -LiteralPath (Join-Path $guardRepo 'app/placeholder.txt') -Value 'placeholder'
+Set-Content -LiteralPath (Join-Path $guardRepo '.gitignore') -Value 'old.log'
+git -C $guardRepo init -q -b main; git -C $guardRepo config core.autocrlf false
+git -C $guardRepo add -A; git -C $guardRepo commit -q -m init
+$guardArgs = @{ Repo = $guardRepo; Tier = 'standard'; BriefFile = (Join-Path $env:HOME 'brief.md'); NoLocal = $true }
+$env:STUB_SLEEP = '0.01'
+try {
+  $env:STUB_WRITE_BOM = 'a.py'; $env:STUB_EXTRA = 'extra.py'
+  $report = & $task @guardArgs -Mode write -Name 'guard worktree' -AllowedFiles 'a.py' 2>&1 | Out-String
+  Check 'guarded worktree job exits 0' ($LASTEXITCODE -eq 0) $report
+  $guardJob = Read-CrewJobs | Where-Object { $_.name -eq 'guard worktree' }
+  $expected = [Convert]::ToHexString([Text.Encoding]::UTF8.GetBytes("print(2)`n"))
+  Check 'worktree BOM stripped without changing other bytes' ([Convert]::ToHexString([IO.File]::ReadAllBytes((Join-Path $guardJob.worktree 'a.py'))) -ceq $expected)
+  $hasGuardPatch = $guardJob.patch -and (Test-Path -LiteralPath $guardJob.patch -PathType Leaf)
+  Check 'guarded worktree patch exists' $hasGuardPatch
+  $guardPatch = if ($hasGuardPatch) { Get-Content -LiteralPath $guardJob.patch -Raw }
+  Check 'guarded worktree patch includes the allowed file' ($guardPatch -match 'a\.py') $guardPatch
+  Check 'extra file discarded from worktree and patch' ($hasGuardPatch -and -not (Test-Path -LiteralPath (Join-Path $guardJob.worktree 'extra.py')) -and $guardPatch -notmatch 'extra\.py' -and $guardPatch -notmatch '\uFEFF') $guardPatch
+  Check 'guarded worktree metadata lists each output' ($guardJob.filesChanged.Count -eq 1 -and $guardJob.filesChanged[0] -ceq 'a.py' -and $guardJob.bomStripped.Count -eq 1 -and $guardJob.bomStripped[0] -ceq 'a.py' -and $guardJob.outOfScope.Count -eq 1 -and $guardJob.outOfScope[0] -ceq 'extra.py')
+  Check 'guarded worktree report lists both actions' ($report -match '(?m)^Out of scope, discarded: extra\.py\r?$' -and $report -match '(?m)^BOM stripped: a\.py\r?$') $report
+
+  $env:STUB_WRITE_BOM = 'keep.txt'
+  Remove-Item -LiteralPath Env:STUB_EXTRA
+  $report = & $task @guardArgs -Mode write -Name 'guard existing BOM' 2>&1 | Out-String
+  $kept = Read-CrewJobs | Where-Object { $_.name -eq 'guard existing BOM' }
+  Check 'committed BOM is kept without an allowlist' ($LASTEXITCODE -eq 0 -and $kept.allowedFiles.Count -eq 0 -and $kept.bomStripped.Count -eq 0 -and [Convert]::ToHexString([IO.File]::ReadAllBytes((Join-Path $kept.worktree 'keep.txt'))) -ceq "EFBBBF$expected") $report
+
+  Remove-Item -LiteralPath Env:STUB_WRITE_BOM
+  $env:STUB_BOM_FROM = 'big.txt'
+  $report = & $task @guardArgs -Mode write -Name 'guard large UTF-8' 2>&1 | Out-String
+  $largeJob = Read-CrewJobs | Where-Object { $_.name -eq 'guard large UTF-8' }
+  Check 'large mixed-ending UTF-8 is preserved byte for byte' ($LASTEXITCODE -eq 0 -and ($largeJob.bomStripped -join ',') -ceq 'big.txt' -and [Convert]::ToHexString([IO.File]::ReadAllBytes((Join-Path $largeJob.worktree 'big.txt'))) -ceq [Convert]::ToHexString($bigBytes)) $report
+
+  $env:STUB_BOM_FROM = 'binary.dat'
+  $report = & $task @guardArgs -Mode write -Name 'guard invalid UTF-8' 2>&1 | Out-String
+  $binaryJob = Read-CrewJobs | Where-Object { $_.name -eq 'guard invalid UTF-8' }
+  Check 'invalid UTF-8 is left untouched' ($LASTEXITCODE -eq 0 -and $binaryJob.bomStripped.Count -eq 0 -and [Convert]::ToHexString([IO.File]::ReadAllBytes((Join-Path $binaryJob.worktree 'binary.dat'))) -ceq 'EFBBBF80FF41') $report
+
+  Remove-Item -LiteralPath Env:STUB_BOM_FROM
+  $env:STUB_WRITE_BOM = 'app/[id].tsx'
+  $report = & $task @guardArgs -Mode write -Name 'guard literal brackets' -AllowedFiles 'app/[id].tsx' 2>&1 | Out-String
+  $bracketJob = Read-CrewJobs | Where-Object { $_.name -eq 'guard literal brackets' }
+  Check 'allowlist matches literal brackets' ($LASTEXITCODE -eq 0 -and $bracketJob.outOfScope.Count -eq 0 -and ($bracketJob.filesChanged -join ',') -ceq 'app/[id].tsx' -and (Test-Path -LiteralPath (Join-Path $bracketJob.worktree 'app/[id].tsx'))) $report
+
+  $env:STUB_WRITE_BOM = 'a.py'; $env:STUB_EXTRA = 'extra.py'
+  $dirtyFile = Join-Path $guardRepo 'before.txt'
+  Set-Content -LiteralPath $dirtyFile -Value 'pre-existing' -NoNewline
+  $report = & $task @guardArgs -Mode write-inplace -Name 'guard in-place' -AllowedFiles 'a.py' 2>&1 | Out-String
+  Check 'in-place BOM stripped without changing other bytes' ($LASTEXITCODE -eq 0 -and [Convert]::ToHexString([IO.File]::ReadAllBytes((Join-Path $guardRepo 'a.py'))) -ceq $expected) $report
+  Check 'in-place guard removes only the new out-of-scope file' (-not (Test-Path -LiteralPath (Join-Path $guardRepo 'extra.py')) -and (Get-Content -LiteralPath $dirtyFile -Raw) -ceq 'pre-existing' -and $report -match '(?m)^Out of scope, left in place \(not created by this job or dirty before it\): before\.txt\r?$') $report
+
+  $env:STUB_WRITE_BOM = 'keep.txt'
+  $env:STUB_EXTRA = 'a.py'
+  $dirtyText = Join-Path $guardRepo 'keep.txt'
+  Set-Content -LiteralPath $dirtyText -Value 'dirty without BOM' -Encoding utf8NoBOM
+  $original = git -C $guardRepo show HEAD:a.py
+  Set-Content -LiteralPath (Join-Path $guardRepo 'a.py') -Value $original -Encoding utf8NoBOM
+  $report = & $task @guardArgs -Mode write-inplace -Name 'guard dirty BOM' -AllowedFiles 'KEEP.*' 2>&1 | Out-String
+  Check 'dirty file BOM compared with its pre-job bytes, not HEAD' ($LASTEXITCODE -eq 0 -and [Convert]::ToHexString([IO.File]::ReadAllBytes($dirtyText)) -ceq $expected) $report
+  Check 'out-of-scope tracked file restored from HEAD' ((Get-Content -LiteralPath (Join-Path $guardRepo 'a.py')) -ceq $original -and $report -match '(?m)^Out of scope, discarded: a\.py\r?$') $report
+
+  Remove-Item -LiteralPath Env:STUB_WRITE_BOM, Env:STUB_EXTRA
+  $oldLog = Join-Path $guardRepo 'old.log'
+  Set-Content -LiteralPath $oldLog -Value 'pre-existing' -NoNewline
+  [IO.File]::SetCreationTimeUtc($oldLog, [DateTime]::UtcNow.AddHours(-1))
+  if ([IO.File]::GetCreationTimeUtc($oldLog) -gt [DateTime]::UtcNow.AddSeconds(-2)) { Start-Sleep -Seconds 3 }
+  $env:STUB_FORCE_ADD = 'old.log'
+  $report = & $task @guardArgs -Mode write-inplace -Name 'guard pre-existing ignored file' -AllowedFiles 'a.py' 2>&1 | Out-String
+  $ignoredJob = Read-CrewJobs | Where-Object { $_.name -eq 'guard pre-existing ignored file' }
+  Check 'pre-existing ignored file survives force-add and is reported' ($LASTEXITCODE -eq 0 -and $ignoredJob.outOfScope -ccontains 'old.log' -and (Test-Path -LiteralPath $oldLog) -and (Get-Content -LiteralPath $oldLog -Raw) -ceq 'pre-existing' -and $report -match '(?m)^Out of scope, left in place .*\bold\.log\b') $report
+  $stagedOldLog = git -C $guardRepo diff --cached --name-only -- old.log
+  Check 'pre-existing ignored file is unstaged' ($LASTEXITCODE -eq 0 -and -not $stagedOldLog)
+  Remove-Item -LiteralPath Env:STUB_FORCE_ADD
+
+  if ($IsWindows) {
+    $lockedFile = Join-Path $guardRepo 'locked.txt'
+    Set-Content -LiteralPath $lockedFile -Value 'pre-existing' -NoNewline -Encoding utf8BOM
+    $lock = [IO.File]::Open($lockedFile, [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::None)
+    try {
+      $report = & $task @guardArgs -Mode write-inplace -Name 'guard locked prefix' -AllowedFiles 'locked.txt' 2>&1 | Out-String
+      $lockedJob = Read-CrewJobs | Where-Object { $_.name -eq 'guard locked prefix' }
+      Check 'unreadable pre-job prefix does not abort the job or strip the BOM' ($LASTEXITCODE -eq 0 -and $lockedJob.status -eq 'done' -and $lockedJob.bomStripped.Count -eq 0) $report
+    } finally { $lock.Dispose() }
+  }
+
+  Set-CodexLimited (Get-Date).AddMinutes(5) 'test output guards'
+  try {
+    $report = & $task @guardArgs -Mode write -Name 'guard queued' -AllowedFiles ' a.py, ,src\* ' -Queue 2>&1 | Out-String
+    $queueExit = $LASTEXITCODE
+    $guardQueue = Read-CrewJobs | Where-Object { $_.name -eq 'guard queued' }
+    Check 'queued job saves the normalised allowlist' ($queueExit -eq 6 -and $guardQueue.status -eq 'queued' -and ($guardQueue.allowedFiles -join ',') -ceq 'a.py,src/*') $report
+    if ($guardQueue) { Remove-Item -LiteralPath (Join-Path $guardQueue.dir 'job.json') }
+  } finally { Remove-Item -LiteralPath (Join-Path $crew 'codex-limited.json') }
+} finally {
+  Remove-Item -LiteralPath Env:STUB_WRITE_BOM, Env:STUB_EXTRA, Env:STUB_BOM_FROM, Env:STUB_FORCE_ADD, Env:STUB_SLEEP -ErrorAction SilentlyContinue
+}
+
 Write-Output '=== two jobs at once (locking) ==='
 $env:STUB_SLEEP = '2'
 $window = @{}
@@ -226,7 +332,7 @@ Check 'limit hit -> requeued (exit 6)' ($code -eq 6) "exit $code $l"
 Check 'limit marker written' (Test-Path (Join-Path $crew 'codex-limited.json'))
 
 Write-Output '=== queue + dispatcher resume after reset ==='
-$q = pwsh -NoProfile -File $task -Name 'queued test' -Repo $work -Mode read -Tier bulk -BriefFile (Join-Path $env:HOME 'brief.md') -Session t -Queue -NoLocal 2>&1 | Out-String
+$q = pwsh -NoProfile -File $task -Name 'queued test' -Repo $work -Mode read -Tier bulk -BriefFile (Join-Path $env:HOME 'brief.md') -Session t -Queue -NoLocal -AllowedFiles 'a.py' 2>&1 | Out-String
 Check 'queued (exit 6)' ($LASTEXITCODE -eq 6) $q
 $startedBy = (Get-Date).AddSeconds(15)
 do {
@@ -254,6 +360,7 @@ do {
 Check 'queued and requeued jobs ran after reset' $doneBoth (Get-Content (Join-Path $crew 'dispatcher.log') -Raw)
 $resumed = $j | Where-Object { $_.name -eq 'queued test' }
 Check 'queued retry preserves NoLocal' ($resumed.status -eq 'done' -and $resumed.noLocal -and $resumed.provider -eq 'codex')
+Check 'queued retry preserves the allowlist' ($resumed.allowedFiles.Count -eq 1 -and $resumed.allowedFiles[0] -ceq 'a.py')
 Stop-TestDispatcher
 
 Write-Output '=== timeout kills the process tree ==='
