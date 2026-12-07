@@ -7,6 +7,7 @@
 - Route bulk and standard work to ready local tiers by default; use `-NoLocal` to force Codex.
 - Add an optional ten-minute dispatcher heartbeat and desktop handoff resume rules.
 - Document the routing, job lifecycle, and scheduler internals.
+- Speed up the test suite with configurable dispatcher polling and job timeouts in seconds.
 
 ## [0.1.0] - 2026-12-07
 

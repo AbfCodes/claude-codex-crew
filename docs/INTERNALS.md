@@ -272,9 +272,12 @@ Only the runner uses this full exit-code table. The dispatcher exits `0` when an
 | `ollamaUrl` | `http://127.0.0.1:11434`: local endpoint unless `OLLAMA_HOST` is set. |
 | `hardPerDay` | `5`: hard starts per local calendar day. |
 | `maxTimeoutMin` | `45`: upper bound for a requested timeout. |
+| `timeoutSeconds` | Unset: a positive value overrides the runner's timeout in minutes. |
 | `maxBriefChars` | `40000`: maximum brief length in characters. |
 | `maxLimitRetries` | `3`: maximum total attempts when Codex repeatedly reports a usage limit. |
 | `dispatcherIdleExitMin` | `20`: minutes with no queued work before the dispatcher exits. |
+| `dispatcherPollSeconds` | `30`: seconds between idle and normal queue checks. |
+| `dispatcherLimitedPollSeconds` | `60`: seconds between queue checks while Codex is limited. |
 | `dispatcherLogMaxKB` | `256`: size threshold for rotating the dispatcher and heartbeat logs. |
 | `pruneAfterDays` | `14`: default age cutoff for finished runs when pruning. |
 | `routing.claudeSaverAt` | `60`: Claude saver threshold for either window. |

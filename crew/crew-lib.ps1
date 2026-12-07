@@ -9,6 +9,8 @@ $script:CodexLimitFile = Join-Path $PSScriptRoot 'codex-limited.json'
 function Read-CrewConfig {
   $cfg = Get-Content -LiteralPath (Join-Path $script:CrewDir 'crew.json') -Raw | ConvertFrom-Json
   if ($null -eq $cfg.maxLocalConcurrent) { $cfg | Add-Member -NotePropertyName maxLocalConcurrent -NotePropertyValue 1 -Force }
+  if ($null -eq $cfg.dispatcherPollSeconds) { $cfg | Add-Member -NotePropertyName dispatcherPollSeconds -NotePropertyValue 30 -Force }
+  if ($null -eq $cfg.dispatcherLimitedPollSeconds) { $cfg | Add-Member -NotePropertyName dispatcherLimitedPollSeconds -NotePropertyValue 60 -Force }
   return $cfg
 }
 
