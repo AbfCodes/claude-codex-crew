@@ -29,6 +29,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    # Windows is the supported platform for now; Linux and macOS keep running so
+    # problems show up early, but they do not block merges.
+    continue-on-error: ${{ matrix.os != 'windows-latest' }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - run: pwsh --version

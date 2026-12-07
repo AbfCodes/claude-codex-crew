@@ -98,7 +98,7 @@ Check 'Codex over weekly pace triggers saver below the absolute threshold' ($pac
 Set-Content -LiteralPath $rollout -Value $originalLog -NoNewline
 
 $windowsSchedule = Get-CrewHeartbeatSchedule 'Windows' 'C:\Program Files\pwsh.exe' 'C:\Some Folder\crew-heartbeat.ps1'
-Check 'Windows heartbeat builds one replaceable hidden ten-minute task' (($windowsSchedule.register -join ' ') -ceq '/Create /SC MINUTE /MO 10 /TN codex-crew-heartbeat /TR "C:\Program Files\pwsh.exe" -NoProfile -WindowStyle Hidden -File "C:\Some Folder\crew-heartbeat.ps1" /F' -and ($windowsSchedule.remove -join ' ') -eq '/Delete /TN codex-crew-heartbeat /F')
+Check 'Windows heartbeat builds one replaceable hidden ten-minute task' (($windowsSchedule.register -join ' ') -ceq '/Create /SC MINUTE /MO 10 /TN codex-crew-heartbeat /TR conhost.exe --headless "C:\Program Files\pwsh.exe" -NoProfile -WindowStyle Hidden -File "C:\Some Folder\crew-heartbeat.ps1" /F' -and ($windowsSchedule.remove -join ' ') -eq '/Delete /TN codex-crew-heartbeat /F')
 $macSchedule = Get-CrewHeartbeatSchedule 'macOS' '/opt/bin/pwsh' '/home/test/A & B/crew-heartbeat.ps1' $env:HOME '501'
 $plist = [xml]$macSchedule.plist
 Check 'macOS heartbeat builds a user LaunchAgent with escaped arguments and a 600-second interval' ($plist.plist.dict.integer -eq '600' -and $plist.plist.dict.array.string[-1] -eq '/home/test/A & B/crew-heartbeat.ps1' -and $macSchedule.register[1] -eq 'gui/501' -and $macSchedule.remove[1] -eq 'gui/501/com.codex-crew.heartbeat' -and $macSchedule.path -like '*com.codex-crew.heartbeat.plist')

@@ -132,7 +132,11 @@ Write-Host ''
 if ($Heartbeat) {
   . (Join-Path $crew 'crew-heartbeat-schedule.ps1')
   Save-CrewDispatcherEnvironment
-  Set-CrewHeartbeatSchedule (Get-PwshPath) (Join-Path $crew 'crew-heartbeat.ps1')
+  # Prefer a path that survives PowerShell updates: the Store's app alias on Windows
+  # (the versioned WindowsApps folder changes with every update).
+  $alias = if ($IsWindows -and $env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Microsoft' 'WindowsApps' 'pwsh.exe' }
+  $heartbeatPwsh = if ($alias -and (Test-Path -LiteralPath $alias)) { $alias } else { Get-PwshPath }
+  Set-CrewHeartbeatSchedule -Pwsh $heartbeatPwsh -ScriptPath (Join-Path $crew 'crew-heartbeat.ps1')
   Set-Content -LiteralPath (Join-Path $crew 'heartbeat.installed') -Value 'codex-crew-heartbeat' -Encoding utf8
   Write-Step 'scheduled the crew heartbeat every ten minutes'
 }
