@@ -1,8 +1,8 @@
 # Claude Code and Codex Crew
+
 [![CI](https://github.com/AbfCodes/claude-codex-crew/actions/workflows/ci.yml/badge.svg)](https://github.com/AbfCodes/claude-codex-crew/actions/workflows/ci.yml)
-[Contributing](CONTRIBUTING.md) · [MIT License](LICENSE)
 
-
+[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)
 
 Claude Code plans the work, writes briefs, reviews and tests changes, and applies approved patches. Codex CLI does the hands-on work on your ChatGPT plan through a runner with hard limits. Routing follows both plans' actual usage: work shifts to whichever plan has room, and Codex jobs can wait in a queue and restart after a reset. A live jobs board shows work across local sessions.
 
@@ -176,9 +176,10 @@ crew into a throwaway folder, replaces Codex with a stand-in and checks the inst
 locking, limits, queue, dispatcher, timeouts, board, status line and uninstall. See
 [tests/README.md](tests/README.md). Run it before committing changes to the scripts.
 
-## Before making this repo public
+## License
 
-- [ ] Add a `LICENSE`.
-- [ ] Check the model names in `crew/crew.json`.
-- [ ] Search for personal paths or names.
-- [ ] Decide whether to keep `docs/flow.html` as is.
+This project is licensed under the [MIT License](LICENSE).
+
+## Disclaimer
+
+This is an independent project. It is not affiliated with or endorsed by Anthropic or OpenAI. Claude, Claude Code, Codex, and ChatGPT are trademarks of their respective owners. You need your own subscriptions and must follow their terms of use.
