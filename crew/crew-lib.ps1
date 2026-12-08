@@ -5,6 +5,7 @@ $script:CrewDir = $PSScriptRoot
 $script:RunsDir = Join-Path $PSScriptRoot 'runs'
 $script:ClaudeUsageFile = Join-Path $PSScriptRoot 'claude-usage.json'
 $script:CodexLimitFile = Join-Path $PSScriptRoot 'codex-limited.json'
+. (Join-Path $PSScriptRoot 'crew-telemetry.ps1')
 
 function Get-CrewSecretMatch([string]$Text, [switch]$CheckEntropy) {
   $patterns = [ordered]@{
