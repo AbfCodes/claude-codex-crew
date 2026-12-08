@@ -891,7 +891,7 @@ function Add-TestAnalyticsEvent([string]$Stream, $Entry, [long]$Timestamp) {
   [IO.File]::AppendAllText((Join-Path $telemetryDir "$Stream-$day.jsonl"), $line)
 }
 function New-TestAnalyticsJob([string]$Id, [string]$Model, [string]$Tier, [long]$Total, [long]$Start,
-  [hashtable]$Fields = @{}, [hashtable]$Phases = @{}, [hashtable]$Event = @{}) {
+  [hashtable]$Fields = @{}, [hashtable]$Phases = @{}, [hashtable]$EventFields = @{}) {
   $provider = if ($Tier -in 'local', 'local-plus') { 'ollama' } else { 'codex' }
   $record = @{
     id = $Id; name = $privateName; repo = $privateName; session = $privateName; reason = $privateReason
@@ -904,15 +904,15 @@ function New-TestAnalyticsJob([string]$Id, [string]$Model, [string]$Tier, [long]
   $folder = Join-Path $script:RunsDir $Id
   $null = [IO.Directory]::CreateDirectory($folder)
   [IO.File]::WriteAllText((Join-Path $folder 'job.json'), ($record | ConvertTo-Json -Depth 8))
-  Add-TestAnalyticsEvent 'events' @{ type = 'job.started'; jobId = $Id; model = $Model; provider = $provider; tier = $Tier } $Start
+  Add-TestAnalyticsEvent -Stream 'events' -Entry @{ type = 'job.started'; jobId = $Id; model = $Model; provider = $provider; tier = $Tier } -Timestamp $Start
   if ($Phases.worker_run) {
-    Add-TestAnalyticsEvent 'events' @{ type = 'phase.end'; jobId = $Id; name = 'worker_run'; durationMs = $Phases.worker_run } ($Start + $Phases.worker_run)
+    Add-TestAnalyticsEvent -Stream 'events' -Entry @{ type = 'phase.end'; jobId = $Id; name = 'worker_run'; durationMs = $Phases.worker_run } -Timestamp ($Start + $Phases.worker_run)
   }
-  Add-TestAnalyticsEvent 'events' (@{ type = 'job.ended'; jobId = $Id; totalMs = $Total; name = $privateName; reason = $privateReason } + $Event) ($Start + $Total)
+  Add-TestAnalyticsEvent -Stream 'events' -Entry (@{ type = 'job.ended'; jobId = $Id; totalMs = $Total; name = $privateName; reason = $privateReason } + $EventFields) -Timestamp ($Start + $Total)
 }
 
 for ($sample = 0; $sample -lt 24; $sample++) {
-  New-TestAnalyticsJob "fixture-fast-$sample" 'fixture-speed' 'review' 1000 ($fixtureTime.ToUnixTimeMilliseconds()) @{} @{} @{ tokensPerSec = 100 }
+  New-TestAnalyticsJob -Id "fixture-fast-$sample" -Model 'fixture-speed' -Tier 'review' -Total 1000 -Start ($fixtureTime.ToUnixTimeMilliseconds()) -Fields @{} -Phases @{} -EventFields @{ tokensPerSec = 100 }
 }
 $expectedCauses = @{
   'fixture-queue' = @('queue'); 'fixture-gpu' = @('gpu-spill'); 'fixture-model' = @('slow-model', 'throttling', 'battery')
@@ -922,31 +922,31 @@ $offset = 0
 foreach ($id in $expectedCauses.Keys | Sort-Object) {
   $offset += 40
   $start = $fixtureTime.AddMinutes($offset).ToUnixTimeMilliseconds()
-  $phases = @{ worker_run = 80000 }; $event = @{ tokensPerSec = 100 }
+  $phases = @{ worker_run = 80000 }; $eventFields = @{ tokensPerSec = 100 }
   switch ($id) {
     'fixture-queue' {
-      $event.queueWaitMs = 130000
-      Add-TestAnalyticsEvent 'events' @{ type = 'job.queued'; jobId = $id; reason = 'codex_limit' } ($start - 70000)
+      $eventFields.queueWaitMs = 130000
+      Add-TestAnalyticsEvent -Stream 'events' -Entry @{ type = 'job.queued'; jobId = $id; reason = 'codex_limit' } -Timestamp ($start - 70000)
     }
-    'fixture-gpu' { $event.ollamaPsAfter = @(@{ name = 'fixture-speed'; sizeMB = 20; vramMB = 10 }) }
+    'fixture-gpu' { $eventFields.ollamaPsAfter = @(@{ name = 'fixture-speed'; sizeMB = 20; vramMB = 10 }) }
     'fixture-other-gpu' {
-      $event.ollamaPsAfter = @(@{ name = 'fixture-speed'; sizeMB = 10; vramMB = 10 }, @{ name = 'other-model'; sizeMB = 20; vramMB = 10 })
-      $event.queueWaitMs = 120000
+      $eventFields.ollamaPsAfter = @(@{ name = 'fixture-speed'; sizeMB = 10; vramMB = 10 }, @{ name = 'other-model'; sizeMB = 20; vramMB = 10 })
+      $eventFields.queueWaitMs = 120000
     }
     'fixture-model' {
-      $event.tokensPerSec = 10
-      Add-TestAnalyticsEvent 'system' @{ gpu = @{ tempC = 83 }; power = @{ onAC = $false; plan = $privateName } } ($start + 10000)
+      $eventFields.tokensPerSec = 10
+      Add-TestAnalyticsEvent -Stream 'system' -Entry @{ gpu = @{ tempC = 83 }; power = @{ onAC = $false; plan = $privateName } } -Timestamp ($start + 10000)
     }
     'fixture-network' {
-      Add-TestAnalyticsEvent 'network' @{ endpoints = @(@{ host = 'api.openai.com'; ok = $false; error = 'http_status'; status = 503 }) } ($start - 10000)
+      Add-TestAnalyticsEvent -Stream 'network' -Entry @{ endpoints = @(@{ host = 'api.openai.com'; ok = $false; error = 'http_status'; status = 503 }) } -Timestamp ($start - 10000)
     }
     'fixture-http-401' {
-      Add-TestAnalyticsEvent 'network' @{ endpoints = @(@{ host = 'api.openai.com'; ok = $false; error = 'http_status'; status = 401 }) } ($start - 10000)
+      Add-TestAnalyticsEvent -Stream 'network' -Entry @{ endpoints = @(@{ host = 'api.openai.com'; ok = $false; error = 'http_status'; status = 401 }) } -Timestamp ($start - 10000)
     }
     'fixture-lock' { $phases.lock_wait = 25000 }
   }
-  New-TestAnalyticsJob $id 'fixture-speed' 'review' 120000 $start @{} $phases $event
-  if ($id -eq 'fixture-lock') { Add-TestAnalyticsEvent 'events' @{ type = 'job.queued'; jobId = $id; reason = 'slots' } ($start + 100) }
+  New-TestAnalyticsJob -Id $id -Model 'fixture-speed' -Tier 'review' -Total 120000 -Start $start -Fields @{} -Phases $phases -EventFields $eventFields
+  if ($id -eq 'fixture-lock') { Add-TestAnalyticsEvent -Stream 'events' -Entry @{ type = 'job.queued'; jobId = $id; reason = 'slots' } -Timestamp ($start + 100) }
 }
 $summary = pwsh -NoProfile -File $analyze -Since 36h -Json | ConvertFrom-Json -AsHashtable -ErrorAction Stop
 foreach ($id in $expectedCauses.Keys) {
@@ -978,7 +978,7 @@ try {
   Check 'verdict rejects an unknown job with exit 4' ($LASTEXITCODE -eq 4) $out
   foreach ($status in 'starting', 'running', 'queued') {
     $activeId = "fixture-verdict-$status"
-    New-TestAnalyticsJob $activeId 'fixture-speed' 'review' 1000 ($fixtureTime.ToUnixTimeMilliseconds()) @{ status = $status }
+    New-TestAnalyticsJob -Id $activeId -Model 'fixture-speed' -Tier 'review' -Total 1000 -Start ($fixtureTime.ToUnixTimeMilliseconds()) -Fields @{ status = $status }
     $out = pwsh -NoProfile -File $jobsScript -Verdict $activeId -Result accepted 2>&1 | Out-String
     Check "verdict refuses $status jobs" ($LASTEXITCODE -eq 4 -and $out -match 'wait until it finishes' -and
       -not (Read-CrewJobs | Where-Object id -eq $activeId).verdict) $out
@@ -1001,15 +1001,15 @@ foreach ($fixture in $scoreFixtures) {
     if ($fixture.expected -eq 'avoid' -and $sample -eq ($fixture.jobs - 1)) {
       $prunedId = 'fixture-pruned-local'
       $prunedStart = $fixtureTime.ToUnixTimeMilliseconds()
-      Add-TestAnalyticsEvent 'events' @{ type = 'job.started'; jobId = $prunedId; model = $fixture.model; provider = 'ollama'; tier = 'local' } $prunedStart
-      Add-TestAnalyticsEvent 'events' @{ type = 'job.ended'; jobId = $prunedId; status = 'done'; totalMs = 2000; category = 'summary' } ($prunedStart + 2000)
-      Add-TestAnalyticsEvent 'events' @{ type = 'job.reviewed'; jobId = $prunedId; result = $result } ($prunedStart + 3000)
+      Add-TestAnalyticsEvent -Stream 'events' -Entry @{ type = 'job.started'; jobId = $prunedId; model = $fixture.model; provider = 'ollama'; tier = 'local' } -Timestamp $prunedStart
+      Add-TestAnalyticsEvent -Stream 'events' -Entry @{ type = 'job.ended'; jobId = $prunedId; status = 'done'; totalMs = 2000; category = 'summary' } -Timestamp ($prunedStart + 2000)
+      Add-TestAnalyticsEvent -Stream 'events' -Entry @{ type = 'job.reviewed'; jobId = $prunedId; result = $result } -Timestamp ($prunedStart + 3000)
       continue
     }
-    New-TestAnalyticsJob "fixture-score-$($fixture.model -replace '[^a-z0-9-]', '-')-$sample" $fixture.model 'local' 2000 ($fixtureTime.ToUnixTimeMilliseconds()) $fields @{ worker_run = 1000 }
+    New-TestAnalyticsJob -Id "fixture-score-$($fixture.model -replace '[^a-z0-9-]', '-')-$sample" -Model $fixture.model -Tier 'local' -Total 2000 -Start ($fixtureTime.ToUnixTimeMilliseconds()) -Fields $fields -Phases @{ worker_run = 1000 }
   }
 }
-New-TestAnalyticsJob 'fixture-unreviewed' 'fixture-reliable' 'local' 2000 ($fixtureTime.ToUnixTimeMilliseconds())
+New-TestAnalyticsJob -Id 'fixture-unreviewed' -Model 'fixture-reliable' -Tier 'local' -Total 2000 -Start ($fixtureTime.ToUnixTimeMilliseconds())
 $scorecard = pwsh -NoProfile -File $analyze -Scorecard -Json | ConvertFrom-Json -AsHashtable -ErrorAction Stop
 Check 'scorecard includes exactly 29 of 50 clean jobs at the 58 percent threshold' (
   (Get-CrewScorecardVerdict @{ clean = 29; verdicted = 50; cleanRate = 29 / 50 } 0 @{ scorecard = @{ reviewPct = 58 } }) -eq 'use-with-review')
@@ -1038,7 +1038,7 @@ $offloadRows = @(
   ConvertTo-CrewAnalyticsJob @{ tier = 'local'; provider = 'ollama'; status = 'refused'; started = 1000 } @()
   ConvertTo-CrewAnalyticsJob @{ tier = 'local'; provider = 'ollama'; status = 'failed' } @()
 )
-$offload = Get-CrewWeeklyAnalytics $offloadRows $cfg
+$offload = Get-CrewWeeklyAnalysis $offloadRows $cfg
 Check 'weekly offload counts actual started Ollama work separately from queued or refused requests' (
   $offload.localJobs -eq 1 -and $offload.localQueuedOrRefused -eq 2 -and $offload.estimatedCodexTimeSavedMs -eq 2000)
 
@@ -1046,9 +1046,9 @@ $exportPathLabel = '/private/fixture-model.gguf'
 $exportUrlLabel = 'https://fixture.invalid/model?label=private'
 $exportModels = @(@{ name = $exportPathLabel }, @{ name = $exportUrlLabel }, @{ name = $cfg.tiers.local.baseModel })
 $exportTs = $fixtureTime.ToUnixTimeMilliseconds()
-New-TestAnalyticsJob 'fixture-export-path' $exportPathLabel 'local' 1000 $exportTs @{} @{} @{ ollamaPsBefore = $exportModels; ollamaPsAfter = $exportModels }
-New-TestAnalyticsJob 'fixture-export-url' $exportUrlLabel 'local' 1000 $exportTs
-Add-TestAnalyticsEvent 'system' @{ jobId = 'fixture-export-path'; ollama = @{ loaded = $exportModels } } $exportTs
+New-TestAnalyticsJob -Id 'fixture-export-path' -Model $exportPathLabel -Tier 'local' -Total 1000 -Start $exportTs -Fields @{} -Phases @{} -EventFields @{ ollamaPsBefore = $exportModels; ollamaPsAfter = $exportModels }
+New-TestAnalyticsJob -Id 'fixture-export-url' -Model $exportUrlLabel -Tier 'local' -Total 1000 -Start $exportTs
+Add-TestAnalyticsEvent -Stream 'system' -Entry @{ jobId = 'fixture-export-path'; ollama = @{ loaded = $exportModels } } -Timestamp $exportTs
 
 foreach ($extension in 'json', 'zip') {
   $bundle = Join-Path $env:HOME "crew-export.$extension"
