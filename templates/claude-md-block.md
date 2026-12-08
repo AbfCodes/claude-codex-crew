@@ -117,6 +117,9 @@ Exit codes: 0 done, 1 failed, 2 timed out, 3 refused by a limit, 4 bad input,
 - Non-trivial changes get a Codex `review` job before they're called done (Claude
   reviews instead in `codex-out` mode). Fix real findings; ignore style nits.
 - Docs and comments updated when behaviour changes.
+- When you hit a gap, rough edge or improvement idea while using the crew, file it as a GitHub
+  issue with the `gap` label in AbfCodes/claude-codex-crew (one short paragraph: what happened,
+  why it matters, a suggested fix) and say which release it belongs in.
 
 ### 6. Leash rules
 - Default to `write` (worktree). Commit or stash first when you can; Codex starts
