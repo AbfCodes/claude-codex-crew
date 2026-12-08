@@ -30,6 +30,8 @@
     "weeklyPaceMargin": 10,
     "localFirst": true
   },
+  "guards": { "maxDeletePct": 30 },
+  "local": { "maxEditFileKB": 20 },
   "tiers": {
     "local":    { "provider": "ollama", "baseModel": "qwen3.5:4b", "model": "crew-qwen3.5-4b:latest", "contextTokens": 32768, "effort": "medium", "timeoutMin": 15 },
     "local-plus": { "provider": "ollama", "baseModel": "qwen3.5:9b", "model": "crew-qwen3.5-9b:latest", "contextTokens": 32768, "effort": "medium", "timeoutMin": 25 },

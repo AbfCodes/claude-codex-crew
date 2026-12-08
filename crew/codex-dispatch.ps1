@@ -47,8 +47,8 @@ try {
     $codexSaver = Test-CodexSaver $codex $cfg
     $ollamaReady = $null
     foreach ($q in $queued) {
-      $requested = if ($q.fallbackFrom) { $q.fallbackFrom } else { $q.tier }
-      $routing = Get-CrewWorkerTier $cfg $requested $q.mode ([bool]$q.noLocal) $codexSaver $codexOut
+      $requested = if ($q.requestedTier) { $q.requestedTier } elseif ($q.fallbackFrom) { $q.fallbackFrom } else { $q.tier }
+      $routing = Get-CrewWorkerTier $cfg $requested $q.mode ([bool]$q.noLocal) $codexSaver $codexOut -GitTop $q.gitTop -AllowedPatterns $q.allowedFiles
       $provider = Get-CrewTierProvider $cfg $routing.tier
       $fallback = $routing.localTier
       if (($provider -eq 'ollama' -or $fallback) -and $null -eq $ollamaReady) {

@@ -16,6 +16,7 @@
 - Weekly pacing: usage is compared with elapsed time and a plan that is over pace switches to saver mode.
 - Ten-minute heartbeat scheduled task and desktop handoff auto-resume rules.
 - Output guards: `-AllowedFiles` discards changes outside the allowed paths, and BOMs a job introduces are stripped.
+- Restore newly broken UTF-8, warn about large deletions and removed Markdown headings, and keep writes to large allowed files on Codex. (#51, #52, #53)
 - Crew Control Room: a local, read-only dashboard (`crew-dashboard.ps1`) on 127.0.0.1.
 - Roadmap, master overview page, interactive roadmap page and a docs index in reading order.
 
