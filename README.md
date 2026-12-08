@@ -71,6 +71,8 @@ pwsh -NoProfile -File ./install.ps1
 
 For write jobs, `-AllowedFiles "a.py,src/*"` limits changes to comma-separated repo-relative paths or case-insensitive wildcards. The runner discards out-of-scope changes unless the path was already dirty before a `write-inplace` job, and strips newly introduced UTF-8 BOMs from text files automatically.
 
+Run `crew init` once per repository to create a starter `.crew.json` with detected verification commands and default forbidden paths. Review it before running jobs. The profile can provide an `allowedPaths` default and a `forbiddenPaths` list that takes precedence even over explicit `-AllowedFiles`. See [Project profiles](docs/GUIDE.md#project-profiles).
+
 ### Tiers
 
 | Tier | Model @ effort | Use for | Time limit |

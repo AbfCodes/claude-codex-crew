@@ -54,6 +54,25 @@ function Read-CrewConfig {
   return $cfg
 }
 
+function Get-CrewGitTop([string]$Dir) {
+  $top = & git -C $Dir rev-parse --show-toplevel 2>$null
+  if ($LASTEXITCODE -ne 0 -or -not $top) { return $null }
+  return [IO.Path]::GetFullPath($top.Trim())
+}
+
+function Read-CrewProjectProfile([string]$GitTop) {
+  if (-not $GitTop) { return }
+  $file = Join-Path $GitTop '.crew.json'
+  if (-not (Test-Path -LiteralPath $file)) { return }
+  try {
+    $json = Get-Content -LiteralPath $file -Raw
+    if (-not ($json | Test-Json)) { throw 'Expected valid JSON.' }
+    $projectProfile = $json | ConvertFrom-Json -DateKind String -NoEnumerate
+    if ($projectProfile -isnot [pscustomobject]) { throw 'Expected a JSON object.' }
+    return $projectProfile
+  } catch { throw "Invalid .crew.json at $file. Expected a valid JSON object." }
+}
+
 function Get-CrewTierProvider($Cfg, [string]$Tier) {
   if ($Tier -in 'local', 'local-plus' -and $Cfg.tiers.$Tier.provider -eq 'ollama') { return 'ollama' }
   return 'codex'
