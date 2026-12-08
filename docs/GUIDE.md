@@ -112,6 +112,17 @@ crew status
 
 Look for `Claude`, `Codex`, `Mode`, and `Queue`. A question mark means the number is not known yet. If Claude's numbers are missing or old in the desktop app, ask Claude to read and save its usage card.
 
+## See why work is slow and what local models are good at
+
+The crew keeps a private record of how each job went, on your computer only. It never stores your prompts, briefs, code, changes or results. See [TELEMETRY.md](TELEMETRY.md) for exactly what is kept and for how long.
+
+- **Why was that slow?** Run `crew analyze -Since 7d`. It shows typical and slow times for each worker, where the time went (waiting in line, loading the model, the work itself), and the ten slowest jobs with a likely cause: waiting for a slot or limit, the local model not fitting in GPU memory, a slow or overheating model, running on battery, a slow network, or the crew waiting on itself.
+- **One job in detail:** add `-Job <id>` to see its timeline next to the computer's CPU, GPU and network state at the time.
+- **Weekly report:** add `-Weekly` for jobs per worker, usage against pace, and how much work local models took on.
+- **What can local models be trusted with?** After Claude reviews a job it records a verdict (accepted, accepted with fixes, or rejected). `-Scorecard` turns those verdicts into a grid of model and kind of work (docs, tests, bugfix and so on) marked reliable, use with review, avoid, or not enough data yet. Set `"useScorecard": true` under `routing` in `crew.json` to send work a local model should avoid straight to Codex.
+- **Charts:** the Control Room has an Analytics section with the same information as charts.
+- **Turn it off:** set `"telemetry": { "enabled": false }` in `crew.json`.
+
 ## Open the Control Room
 
 Run `crew dashboard -Open`. Without `-Open`, paste the printed URL into your browser. If port 4777 is already in use, add `-Port 4780`.

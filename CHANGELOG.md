@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Add `crew analyze` (summary with slow-job causes, `-Job`, `-Scorecard`, `-Weekly`, `-Export`), `crew verdict` for review verdicts, a model scorecard with opt-in `routing.useScorecard`, and an Analytics section in the Control Room.
 - Record local telemetry: job events with per-step timings, system snapshots and network checks under `<crew>/telemetry/`, with `-Category` on the runner and an opt-out in `crew.json`.
 - Add a single `crew` command (reports version `0.3.0-dev` until v0.3 ships) and a read-only installer health check with optional repairs via `crew doctor -Fix`.
 - Scan added lines for secrets after output guards and withhold apply instructions when a secret is found.
