@@ -31,13 +31,14 @@ function Write-CrewTelemetry([string]$Stream, [hashtable]$Fields) {
     $null = [IO.Directory]::CreateDirectory($dir)
     $path = Join-Path $dir "$Stream-$($now.ToString('yyyyMMdd', [Globalization.CultureInfo]::InvariantCulture)).jsonl"
     $bytes = [Text.Encoding]::UTF8.GetBytes(($Fields | ConvertTo-Json -Depth 8 -Compress -ErrorAction Stop) + "`n")
-    for ($attempt = 0; $attempt -lt 2; $attempt++) {
+    # Writers lock the file (readers may share it) so concurrent processes never interleave lines; a writer holds it for microseconds.
+    for ($attempt = 0; $attempt -lt 5; $attempt++) {
       try {
-        $file = [IO.File]::Open($path, 'Append', 'Write', 'ReadWrite')
+        $file = [IO.File]::Open($path, 'Append', 'Write', 'Read')
         try { $file.Write($bytes, 0, $bytes.Length) } finally { $file.Dispose() }
         break
       } catch [IO.IOException] {
-        if ($attempt -eq 0) { Start-Sleep -Milliseconds 10 }
+        if ($attempt -lt 4) { Start-Sleep -Milliseconds (5 * ($attempt + 1)) }
       }
     }
   } catch { }

@@ -312,7 +312,7 @@ function Read-TestTelemetry([string]$Stream, [string]$Directory = $telemetryDir)
       try { $lines = Get-Content -LiteralPath $path -ErrorAction Stop; break }
       catch [IO.IOException] { if ($attempt -eq 2) { throw }; Start-Sleep -Milliseconds 25 }
     }
-    $lines | ForEach-Object { $_ | ConvertFrom-Json }
+    $lines | ForEach-Object { try { $_ | ConvertFrom-Json -ErrorAction Stop } catch { } }
   }
 }
 
