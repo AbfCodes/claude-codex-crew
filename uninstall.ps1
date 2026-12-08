@@ -18,7 +18,7 @@ if ($IsWindows -and $env:LOCALAPPDATA) {
   $shim = Join-Path $env:LOCALAPPDATA 'Microsoft' 'WindowsApps' 'crew.cmd'
   if ((Test-Path -LiteralPath $shim -PathType Leaf) -and [IO.File]::ReadAllText($shim) -ceq (Get-CrewShimText -CrewPath $crew)) {
     Remove-Item -LiteralPath $shim
-    Write-Host 'Removed the crew command'
+    Write-Host -Object 'Removed the crew command'
   }
 }
 

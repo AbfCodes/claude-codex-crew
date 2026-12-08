@@ -400,7 +400,7 @@ function Invoke-CrewProbe([string]$Name, [string[]]$Arguments, [int]$TimeoutSeco
     $stdout = $process.StandardOutput.ReadToEndAsync()
     $stderr = $process.StandardError.ReadToEndAsync()
     if (-not $process.WaitForExit($TimeoutSeconds * 1000) -or -not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout, $stderr), 1000)) {
-      Stop-CrewProcessTree $process
+      Stop-CrewProcessTree -Process $process
       return @{ Ok = $false; Detail = 'timed out'; Output = '' }
     }
     return @{ Ok = $process.ExitCode -eq 0; Detail = "exit $($process.ExitCode)"; Output = "$($stdout.Result)`n$($stderr.Result)" }

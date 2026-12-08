@@ -46,8 +46,8 @@ if ($missing) {
 }
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) { Write-Step 'Node.js is only needed for the npm version of Codex.' }
 $login = Invoke-CrewProbe -Name 'codex' -Arguments @('login', 'status')
-if (-not $login.Ok -or $login.Output -notmatch '(?im)^logged in\b') { Write-Host '  Run "codex login" and sign in with your ChatGPT account, then run this again.' -ForegroundColor Yellow; exit 1 }
-Write-Step 'Codex: signed in'
+if (-not $login.Ok -or $login.Output -notmatch '(?im)^logged in\b') { Write-Host -Object '  Run "codex login" and sign in with your ChatGPT account, then run this again.' -ForegroundColor Yellow; exit 1 }
+Write-Step -Text 'Codex: signed in'
 if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { Write-Step 'Claude Code CLI not on PATH (fine if you only use the desktop app).' }
 
 Write-Host "Installing crew scripts to $crew"
@@ -61,7 +61,7 @@ foreach ($f in Get-ChildItem -LiteralPath (Join-Path $src 'crew') -File) {
       $existingConfig['version'] = $version
       Write-CrewFileAtomic -Path $dest -Text ($existingConfig | ConvertTo-Json -Depth 100)
     }
-    Write-Step 'kept your existing crew settings (use -ResetConfig to replace them)'
+    Write-Step -Text 'kept your existing crew settings (use -ResetConfig to replace them)'
     continue
   }
   Copy-Item -LiteralPath $f.FullName $dest -Force
@@ -78,11 +78,11 @@ if (Get-Command ollama -CommandType Application -ErrorAction SilentlyContinue) {
       try {
         if ($tier.baseModel -notin $models -and $PullLocalModels) {
           Write-Step "Pulling $($tier.baseModel)"
-          Invoke-CrewOllama $cfg @('pull', $tier.baseModel) -TimeoutSeconds 600
+          Invoke-CrewOllama -Cfg $cfg -Arguments @('pull', $tier.baseModel) -TimeoutSeconds 600
           $models = Test-OllamaReady $cfg
         }
         if ($tier.baseModel -notin $models) { Write-Step "Run: ollama pull $($tier.baseModel)"; continue }
-        Initialize-CrewLocalModel $cfg $tier $models -TimeoutSeconds 60
+        Initialize-CrewLocalModel -Cfg $cfg -Tier $tier -Models $models -TimeoutSeconds 60
         Write-Step "$($tier.model) ready"
       } catch { Write-Warning $_.Exception.Message }
     }
@@ -145,7 +145,7 @@ if ($IsWindows) {
   $shim = Join-Path $shimDir 'crew.cmd'
   $shimText = Get-CrewShimText -CrewPath $crew
   if ((Test-Path -LiteralPath $shim) -and [IO.File]::ReadAllText($shim) -cne $shimText) {
-    Write-Warning "Kept an existing command at $shim. Move it aside and reinstall to enable this crew command."
+    Write-Warning -Message "Kept an existing command at $shim. Move it aside and reinstall to enable this crew command."
   } else {
     $null = [IO.Directory]::CreateDirectory($shimDir)
     [IO.File]::WriteAllText($shim, $shimText)
@@ -156,12 +156,12 @@ if ($IsWindows) {
     $quote = "'`"'`"'"
     ("'" + (Join-Path $crew 'crew.ps1').Replace("'", $quote) + "'").Replace("'", $quote)
   }
-  Write-Host "Add to your shell profile: alias crew='pwsh -NoProfile -File $entry'"
+  Write-Host -Object "Add to your shell profile: alias crew='pwsh -NoProfile -File $entry'"
 }
 Write-Host 'Done. Check it with:' -ForegroundColor Green
-Write-Host '  crew status'
-Write-Host '  crew jobs -Watch'
-Write-Host '  crew dashboard -Open'
+Write-Host -Object '  crew status'
+Write-Host -Object '  crew jobs -Watch'
+Write-Host -Object '  crew dashboard -Open'
 Write-Host 'New Claude Code sessions pick up the rules automatically.'
 & (Join-Path $crew 'crew-doctor.ps1')
 exit 0

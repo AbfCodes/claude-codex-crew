@@ -24,8 +24,8 @@ if ($Command -and $commands.ContainsKey($Command)) {
   exit $LASTEXITCODE
 }
 
-if ($Command -and $Command -ne 'help') { Write-Output "Unknown subcommand: $Command" }
-Write-Output @'
+if ($Command -and $Command -ne 'help') { Write-Output -InputObject "Unknown subcommand: $Command" }
+Write-Output -InputObject @'
 Usage: crew <subcommand> [args]
   status                  Show usage, routing and queue status
   jobs [-Watch]           List jobs or watch the live board

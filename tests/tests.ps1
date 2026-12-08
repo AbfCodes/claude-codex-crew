@@ -16,7 +16,8 @@ $claudeDir = $env:CLAUDE_CONFIG_DIR
 $crew = Join-Path $claudeDir 'codex-crew'
 $cli = Join-Path $crew 'crew.ps1'
 $doctor = Join-Path $crew 'crew-doctor.ps1'
-$testBin = ($env:PATH -split [IO.Path]::PathSeparator)[0]
+# pwsh puts $PSHOME first on PATH at startup, so find the stub folder by its codex command.
+$testBin = Split-Path -Parent (Get-Command -Name codex -CommandType Application | Select-Object -First 1).Source
 if ($IsWindows) {
   $env:LOCALAPPDATA = Join-Path $env:HOME 'AppData' 'Local'
   $shimDir = Join-Path $env:LOCALAPPDATA 'Microsoft' 'WindowsApps'
@@ -102,7 +103,7 @@ $cfg.PSObject.Properties.Remove('dispatcherLimitedPollSeconds')
 $cfg | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configFile
 . (Join-Path $crew 'crew-lib.ps1')
 $cfg = Read-CrewConfig
-Write-Output '=== crew commands and doctor ==='
+Write-Output -InputObject '=== crew commands and doctor ==='
 $version = pwsh -NoProfile -File $cli version
 Check 'crew version prints the config version' ($LASTEXITCODE -eq 0 -and $version -eq '0.3.0-dev')
 $helpText = pwsh -NoProfile -File $cli help | Out-String
@@ -115,7 +116,7 @@ $null = [IO.Directory]::CreateDirectory($lockDir)
 $staleLock = Join-Path $lockDir 'doctor-test.lock'
 [IO.File]::WriteAllText($staleLock, '2147483647')
 $snapshotPaths = @($claudeDir, $env:CODEX_HOME)
-$beforeDoctor = Get-ChildItem -LiteralPath $snapshotPaths -File -Recurse -Force | Get-FileHash | Sort-Object Path | ConvertTo-Json
+$beforeDoctor = Get-ChildItem -LiteralPath $snapshotPaths -File -Recurse -Force | Get-FileHash | Sort-Object -Property Path | ConvertTo-Json
 $present = pwsh -NoProfile -File $cli doctor | Out-String
 Check 'crew doctor recognizes signed-in stubs and reports an action' ($LASTEXITCODE -eq 1 -and $present -match 'Codex\s+OK\s+Signed in' -and
   $present -match 'Claude CLI\s+OK\s+Signed in' -and $present -match 'Locks\s+action needed') $present
@@ -126,8 +127,8 @@ try {
   Check 'doctor skips missing tools and prints its table' ($LASTEXITCODE -eq 1 -and $missingTools -match 'Check\s+Status\s+Detail\s+Fix command' -and
     $missingTools -match 'Git\s+action needed\s+not on PATH' -and $missingTools -match 'Codex\s+action needed\s+Not on PATH') $missingTools
 } finally { $env:PATH = $savedPath }
-$afterDoctor = Get-ChildItem -LiteralPath $snapshotPaths -File -Recurse -Force | Get-FileHash | Sort-Object Path | ConvertTo-Json
-Check 'doctor without -Fix leaves test home state unchanged' ($beforeDoctor -ceq $afterDoctor -and -not (Test-Path "$staleLock.gate"))
+$afterDoctor = Get-ChildItem -LiteralPath $snapshotPaths -File -Recurse -Force | Get-FileHash | Sort-Object -Property Path | ConvertTo-Json
+Check 'doctor without -Fix leaves test home state unchanged' ($beforeDoctor -ceq $afterDoctor -and -not (Test-Path -LiteralPath "$staleLock.gate"))
 Remove-Item -LiteralPath $staleLock
 Check 'older crew config gets default dispatcher polls' ($cfg.dispatcherPollSeconds -eq 30 -and $cfg.dispatcherLimitedPollSeconds -eq 60)
 $cfg.dispatcherPollSeconds = 1
