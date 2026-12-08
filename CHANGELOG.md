@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Add per-project `.crew.json` profiles for verification commands, worker notes and path guards, with `crew init` to generate a starter profile.
 - Record local telemetry: job events with per-step timings, system snapshots and network checks under `<crew>/telemetry/`, with `-Category` on the runner and an opt-out in `crew.json`.
 - Add a single `crew` command (reports version `0.3.0-dev` until v0.3 ships) and a read-only installer health check with optional repairs via `crew doctor -Fix`.
 - Scan added lines for secrets after output guards and withhold apply instructions when a secret is found.

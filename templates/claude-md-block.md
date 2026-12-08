@@ -9,6 +9,10 @@ for integration and tiny edits only. Claude never takes over heavy lifting.
 Use `crew help` for commands and `crew doctor` to check the installation. If `crew` is unavailable, replace `crew run` with `pwsh -NoProfile -File "{{CREW}}/codex-task.ps1"`.
 
 ### 1. Check usage first
+The first time you work in a project without a `.crew.json` in its git root, run
+`crew init -Path "<repo>"` and review the generated profile. Use its verification
+commands when checking worker diffs.
+
 At the start of every task, and before each batch of Codex jobs:
 - **Desktop app:** call the `get_usage` tool, then save Claude's numbers:
   `crew usage -SetClaude5h <percent> -Claude5hResets <resetsAt> -SetClaudeWeekly <percent> -ClaudeWeeklyResets <resetsAt>`
