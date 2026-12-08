@@ -188,6 +188,8 @@ stateDiagram-v2
 
 Fallback is a routing choice, not a separate stored state. When Codex hits a plan limit mid-run, the runner records the reset, keeps the job ID and brief, and removes the interrupted worktree. A later attempt may choose Ollama or Codex. A timed-out or lost job is not automatically requeued. Done means the worker finished, not that Claude applied the patch.
 
+After output guards, the runner checks added lines in the saved patch or the diffs for files changed by an in-place job. Briefs and patches share the same secret patterns; entropy checks only apply to added assignments in `.env`, `*.env`, or `.env.*` files. A finding keeps the worker status and patch unchanged, but the report lists the rule and location with a masked preview instead of offering an apply command. In-place edits are already on disk and are not reverted by this scan.
+
 ## Data model
 
 ```mermaid

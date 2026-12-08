@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+- Scan added lines for secrets after output guards and withhold apply instructions when a secret is found.
+
 ## [0.2.0] - 2026-12-08
 
 ### Added
