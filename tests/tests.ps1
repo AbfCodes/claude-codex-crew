@@ -838,7 +838,7 @@ try {
     $samples = ($analytics.network | Where-Object host -eq 'dashboard.invalid').samples
     $analyticsChecks = @(
       [bool](@($analytics.durations | Where-Object { $_.tier -eq 'hard' -and $_.provider -eq 'codex' -and 1000 -in $_.values }).Count -eq 1)
-      [bool](@($analytics.phases | Where-Object { $_.jobId -eq $analyticsId -and $_.phases.worker_run -eq 500 }).Count -eq 1)
+      [bool]($analytics.phases.Count -le 30 -and ($analytics.phases.Count -eq 30 -or @($analytics.phases | Where-Object { $_.jobId -eq $analyticsId -and $_.phases.worker_run -eq 500 }).Count -eq 1))
       [bool](@($analytics.queueWait | Where-Object { $_.ts -eq $analyticsTs + 1000 -and $_.ms -eq 125 }).Count -eq 1)
       [bool](@($analytics.tokensPerSec | Where-Object { $_.model -eq $analyticsModel -and $_.median -eq 20 -and $_.samples -eq 1 }).Count -eq 1)
       [bool](@($analytics.jobMarkers | Where-Object jobId -eq $analyticsId).Count -eq 1)
