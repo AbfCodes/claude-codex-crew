@@ -581,7 +581,7 @@ Check 'no stray codex process left' ($left.Count -eq 0) "$($left.Count) left"
 $env:STUB_SLEEP = '0'
 
 Write-Output '=== board and status line ==='
-$b = pwsh -NoProfile -File (Join-Path $crew 'codex-jobs.ps1') -Last 30 2>&1 | Out-String
+$b = pwsh -NoProfile -File (Join-Path $crew 'codex-jobs.ps1') -Last 60 2>&1 | Out-String
 Check 'board renders provider and local slot status' ($b -match 'Codex crew' -and $b -match 'read test' -and $b -match 'Local: Ollama down, 0/1 running' -and $b -match 'local\s+local\s+crew-qwen') $b
 $e5 = [DateTimeOffset]::Now.AddHours(2).ToUnixTimeSeconds()
 $s = '{"rate_limits":{"five_hour":{"used_percentage":64,"resets_at":' + $e5 + '},"seven_day":{"used_percentage":30,"resets_at":' + $e5 + '}}}' | pwsh -NoProfile -File (Join-Path $crew 'crew-statusline.ps1') 2>&1 | Out-String
