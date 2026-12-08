@@ -99,7 +99,7 @@ $reset = [DateTimeOffset]::Now.AddHours(1).ToUnixTimeSeconds(); $wreset = [DateT
 $out = pwsh -NoProfile -File (Join-Path $Pkg 'install.ps1') -SetCodexModel 2>&1 | Out-String
 Check 'installer finishes' ($out -match 'Done') $out
 Check 'installer prints the doctor table' ($out -match 'Fix command' -and $out -match 'Disk space') $out
-if ($IsWindows) { Check 'installer adds the crew command' ((Test-Path -LiteralPath $shim) -and (crew version) -eq '0.3.0-dev') }
+if ($IsWindows) { Check 'installer adds the crew command' ((Test-Path -LiteralPath $shim) -and (crew version) -eq '0.3.0') }
 else { Check 'installer prints the crew alias' ($out -match "alias crew='pwsh -NoProfile -File .*crew.ps1'") $out }
 Check 'scripts copied' (Test-Path (Join-Path $crew 'crew-lib.ps1'))
 $md = Get-Content (Join-Path $claudeDir 'CLAUDE.md') -Raw
@@ -118,7 +118,7 @@ Check 'reinstall finishes' ($LASTEXITCODE -eq 0 -and $out2 -match 'Done') $out2
 $md2 = Get-Content (Join-Path $claudeDir 'CLAUDE.md') -Raw
 Check 'reinstall keeps one rules block' (([regex]::Matches($md2, 'codex-crew:start')).Count -eq 1)
 $cfg = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
-Check 'reinstall updates version without resetting settings' ($cfg.version -eq '0.3.0-dev' -and $cfg.maxConcurrent -eq 2)
+Check 'reinstall updates version without resetting settings' ($cfg.version -eq '0.3.0' -and $cfg.maxConcurrent -eq 2)
 $cfg.maxConcurrent = 3
 $cfg.ollamaUrl = $ollamaUrl
 $cfg.PSObject.Properties.Remove('dispatcherPollSeconds')
@@ -130,7 +130,7 @@ $cfg = Read-CrewConfig
 
 . Invoke-TestSection -SectionName 'crew commands and doctor' -SectionBody {
 $version = pwsh -NoProfile -File $cli version
-Check 'crew version prints the config version' ($LASTEXITCODE -eq 0 -and $version -eq '0.3.0-dev')
+Check 'crew version prints the config version' ($LASTEXITCODE -eq 0 -and $version -eq '0.3.0')
 $helpText = pwsh -NoProfile -File $cli help | Out-String
 Check 'crew help lists commands' ($LASTEXITCODE -eq 0 -and $helpText -match 'Usage: crew' -and $helpText -match 'doctor' -and $helpText -match 'verdict' -and $helpText -match 'analyze') $helpText
 $unknown = pwsh -NoProfile -File $cli invalid | Out-String
