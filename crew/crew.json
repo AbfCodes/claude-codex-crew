@@ -1,5 +1,5 @@
 {
-  "version": "0.3.0-dev",
+  "version": "0.3.0",
   "maxConcurrent": 3,
   "maxLocalConcurrent": 1,
   "ollamaUrl": "http://127.0.0.1:11434",

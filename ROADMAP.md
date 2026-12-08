@@ -51,20 +51,19 @@ Free local models take the heavy lifting; paid plans are paced.
 - **Done** · Control Room: local read-only dashboard
 - **Done** · Master overview, roadmap and consolidated docs
 
-## v0.3 · Daily driver (now)
+## v0.3 · Daily driver (shipped Dec 2026)
 
 Ready for daily use on real projects.
 
-- **Not started** · crew doctor: one health check with safe fixes
-- **Not started** · Single crew command
-- **Not started** · Per-project profile (.crew.json) and crew init
-- **Not started** · Patch secret scan
+- **Done** · crew doctor: one health check with safe fixes
+- **Done** · Single crew command
+- **Done** · Per-project profile (.crew.json) and crew init
+- **Done** · Patch secret scan
 - **Done** · Telemetry: job events, system and network snapshots
 - **Done** · Analytics and the Control Room Analytics tab
 - **Done** · Model scorecard: which work each local model can be trusted with
-- **Not started** · crew bench: run a fixed task set on each local model to seed the scorecard
 
-## v0.4 · Control plane (next)
+## v0.4 · Control plane (now)
 
 A durable core that any agent can plug into.
 
@@ -75,6 +74,7 @@ A durable core that any agent can plug into.
 - **Not started** · File claims for safe parallel work
 - **Not started** · Per-task policy: paths, commands, network, approval
 - **Not started** · Provider health checks
+- **Not started** · crew bench: run a fixed task set on each local model to seed the scorecard
 
 ## v0.5 · Control Room (planned)
 
@@ -117,12 +117,7 @@ Where a community could take it.
 Rough edges found while using the crew are tracked as [issues labelled `gap`](https://github.com/AbfCodes/claude-codex-crew/issues?q=is%3Aopen+label%3Agap):
 
 - [#35](https://github.com/AbfCodes/claude-codex-crew/issues/35) Claude usage is not captured automatically in desktop sessions
-- [#36](https://github.com/AbfCodes/claude-codex-crew/issues/36) Scheduled auto-resume runs may stop for permission prompts
-- [#37](https://github.com/AbfCodes/claude-codex-crew/issues/37) Heartbeat registration needs the user when Claude runs in auto mode
 - [#38](https://github.com/AbfCodes/claude-codex-crew/issues/38) Recognise more Codex usage-limit message formats
 - [#39](https://github.com/AbfCodes/claude-codex-crew/issues/39) Scriptable JSON output for status and jobs
 - [#40](https://github.com/AbfCodes/claude-codex-crew/issues/40) Installer dry run (-WhatIf)
 - [#42](https://github.com/AbfCodes/claude-codex-crew/issues/42) macOS and Linux hardening after Windows is stable
-- [#51](https://github.com/AbfCodes/claude-codex-crew/issues/51) Local 9B model corrupts non-ASCII text when editing Markdown
-- [#52](https://github.com/AbfCodes/claude-codex-crew/issues/52) Large-deletion guard for write jobs
-- [#53](https://github.com/AbfCodes/claude-codex-crew/issues/53) Route large file edits away from local tiers

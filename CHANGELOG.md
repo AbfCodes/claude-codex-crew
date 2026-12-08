@@ -2,14 +2,22 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
+### Added
+
 - Add `crew analyze` (summary with slow-job causes, `-Job`, `-Scorecard`, `-Weekly`, `-Export`), `crew verdict` for review verdicts, a model scorecard with opt-in `routing.useScorecard`, and an Analytics section in the Control Room.
 - Add per-project `.crew.json` profiles for verification commands, worker notes and path guards, with `crew init` to generate a starter profile.
 - Record local telemetry: job events with per-step timings, system snapshots and network checks under `<crew>/telemetry/`, with `-Category` on the runner and an opt-out in `crew.json`.
-- Add a single `crew` command (reports version `0.3.0-dev` until v0.3 ships) and a read-only installer health check with optional repairs via `crew doctor -Fix`.
+- Add a single `crew` command and a read-only installer health check with optional repairs via `crew doctor -Fix`.
 - Scan added lines for secrets after output guards and withhold apply instructions when a secret is found.
+- Restore newly broken UTF-8, warn about large deletions and removed Markdown headings, and keep writes to large allowed files on Codex. (#51, #52, #53)
+- Guard dispatcher startup and stale-lock cleanup, and let doctor stop duplicate dispatchers when it can identify the lock holder.
+
+### Changed
+
 - Fail the test suite when a section stops on an error or the check count differs from the expected count.
 - Treat recently passed Codex reset times as reached, show the day and time remaining for resets, and report limit markers even when session logs are missing.
-- Guard dispatcher startup and stale-lock cleanup, and let doctor stop duplicate dispatchers when it can identify the lock holder.
 - Document desktop resume permission modes and manual heartbeat registration; doctor flags missing or outdated heartbeat tasks.
 
 ## [0.2.0] - 2026-12-08
@@ -21,7 +29,6 @@
 - Weekly pacing: usage is compared with elapsed time and a plan that is over pace switches to saver mode.
 - Ten-minute heartbeat scheduled task and desktop handoff auto-resume rules.
 - Output guards: `-AllowedFiles` discards changes outside the allowed paths, and BOMs a job introduces are stripped.
-- Restore newly broken UTF-8, warn about large deletions and removed Markdown headings, and keep writes to large allowed files on Codex. (#51, #52, #53)
 - Crew Control Room: a local, read-only dashboard (`crew-dashboard.ps1`) on 127.0.0.1.
 - Roadmap, master overview page, interactive roadmap page and a docs index in reading order.
 
