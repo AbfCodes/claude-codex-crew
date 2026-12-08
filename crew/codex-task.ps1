@@ -31,6 +31,7 @@ param(
   [Parameter(ParameterSetName = 'New', Mandatory)][string]$Repo,
   [Parameter(ParameterSetName = 'New', Mandatory)][ValidateSet('read', 'review', 'write', 'write-inplace')][string]$Mode,
   [Parameter(ParameterSetName = 'New')][ValidateSet('local', 'local-plus', 'bulk', 'standard', 'review', 'hard')][string]$Tier = 'standard',
+  [Parameter(ParameterSetName = 'New')][ValidateSet('docs', 'tests', 'feature', 'bugfix', 'refactor', 'review', 'summary', 'research')][string]$Category,
   [Parameter(ParameterSetName = 'New')][string]$BriefFile,
   [Parameter(ParameterSetName = 'New')][string]$Base,
   [Parameter(ParameterSetName = 'New')][int]$TimeoutMin = 0,
@@ -45,6 +46,10 @@ param(
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'crew-lib.ps1')
 $cfg = Read-CrewConfig
+$telemetryEnabled = Test-CrewTelemetry $cfg
+$jobTimer = if ($telemetryEnabled) { [Diagnostics.Stopwatch]::StartNew() }
+$lockTimer = $routingTimer = $modelTimer = $promptTimer = $worktreeTimer = $workerTimer = $guardTimer = $patchTimer = $collectTimer = $null
+$savedTelemetry = $null
 New-Item -ItemType Directory -Force -Path $RunsDir | Out-Null
 
 function Exit-Crew([int]$Code, [string]$Message) {
@@ -239,6 +244,9 @@ if ($RunQueued) {
   if (-not (Test-Path -LiteralPath $jobFile)) { Exit-Crew 4 "no queued job $RunQueued" }
   $saved = Get-Content -LiteralPath $jobFile -Raw | ConvertFrom-Json -DateKind String
   if ($saved.status -ne 'queued') { Exit-Crew 4 "job $RunQueued is $($saved.status), not queued." }
+  $script:CrewTelemetryOptOut = ($saved.PSObject.Properties['telemetryOptOut'])?.Value -eq $true
+  if ($script:CrewTelemetryOptOut) { $telemetryEnabled = $false; $jobTimer = $null }
+  $savedTelemetry = ($saved.PSObject.Properties['telemetry'])?.Value
   $id = $RunQueued
   $Name = $saved.name; $Repo = $saved.repo; $Mode = $saved.mode; $Tier = $saved.tier
   $Base = $saved.base; $TimeoutMin = [int]$saved.timeoutRequested; $Escalate = [bool]$saved.escalate; $Session = $saved.session
@@ -247,6 +255,7 @@ if ($RunQueued) {
   $gitTop = $saved.gitTop
   $attempts = [int]$saved.attempts
   $queuedAt = $saved.queuedAt
+  $Category = $saved.category
   if ($saved.fallbackFrom) { $Tier = $saved.fallbackFrom }
   $NoLocal = [bool]$saved.noLocal
   $allowedPatterns = @($saved.allowedFiles | Where-Object { $_ })
@@ -292,12 +301,84 @@ if (-not $RunQueued) {
 $forbiddenPatterns = @($projectProfile.forbiddenPaths | Where-Object { $_ } | ForEach-Object { $_.Trim().Replace('\', '/') } | Where-Object { $_ })
 
 if (-not $cfg.tiers.$Tier) { Exit-Crew 4 "tier '$Tier' is not configured in crew.json." }
+$categoryInferred = if (-not $Category) { $true } elseif ($RunQueued) { [bool]$saved.categoryInferred } else { $false }
+if (-not $Category) { $Category = Get-CrewCategory $briefText $Mode }
+if (-not $RunQueued) {
+  Write-CrewEvent -JobId $id -Type 'job.requested' -Cfg $cfg -Fields @{
+    tier = $Tier; mode = $Mode; category = $Category; categoryInferred = $categoryInferred; provider = (Get-CrewTierProvider $cfg $Tier)
+  }
+}
 function Save-CrewJob { Write-CrewFileAtomic -Path $jobFile -Text ($job | ConvertTo-Json -Depth 5) }
+
+function Set-CrewJobTelemetryTotal {
+  if (-not $telemetryEnabled) { return }
+  try {
+    $jobTimer.Stop()
+    $job.telemetry.totalMs = [long]$job.telemetry.activeMs + $jobTimer.ElapsedMilliseconds
+  } catch { }
+}
+
+function Get-CrewDiffStat {
+  $stats = @{ filesChanged = $null; linesAdded = $null; linesRemoved = $null; patchBytes = $null }
+  try {
+    if ($job.patch) { $stats.patchBytes = (Get-Item -LiteralPath $job.patch -ErrorAction Stop).Length }
+    if ($Mode -eq 'write' -and $job.worktree) {
+      $numstat = Invoke-CrewProbeCommand 'git' @('-C', $job.worktree, '-c', 'core.fsmonitor=false', 'diff', '--no-ext-diff', '--no-textconv', '--numstat', '--cached') 5000
+    } elseif ($Mode -eq 'write-inplace' -and $job.repoWasDirty -eq $false -and $job.baseCommit) {
+      $numstat = Invoke-CrewProbeCommand 'git' @('-C', $gitTop, '-c', 'core.fsmonitor=false', 'diff', '--no-ext-diff', '--no-textconv', '--numstat', $job.baseCommit, '--') 5000
+      if ($null -eq $numstat) { return $stats }
+      $untracked = Invoke-CrewProbeCommand 'git' @('-C', $gitTop, '-c', 'core.fsmonitor=false', 'ls-files', '--others', '--exclude-standard') 5000
+      if ($null -eq $untracked) { return $stats }
+    } elseif ($Mode -in 'read', 'review') {
+      $stats.filesChanged = 0; $stats.linesAdded = 0; $stats.linesRemoved = 0
+      return $stats
+    } else { return $stats }
+    if ($null -eq $numstat) { return $stats }
+    $rows = @($numstat -split '\r?\n' | Where-Object { $_ })
+    $stats.filesChanged = $rows.Count
+    if ($Mode -eq 'write-inplace' -and $untracked) {
+      $stats.filesChanged += @($untracked -split '\r?\n' | Where-Object { $_ }).Count
+      return $stats
+    }
+    $stats.linesAdded = 0; $stats.linesRemoved = 0
+    foreach ($row in $rows) {
+      if ($row -match '^(\d+)\t(\d+)\t') {
+        $stats.linesAdded += [long]$Matches[1]; $stats.linesRemoved += [long]$Matches[2]
+      }
+    }
+  } catch { }
+  return $stats
+}
+
+function Complete-CrewJobTelemetry([switch]$Started) {
+  if (-not $telemetryEnabled) { return }
+  try {
+    if ($null -eq $job.telemetry.totalMs) { Set-CrewJobTelemetryTotal }
+    $ended = Get-CrewDiffStat
+    $ended.status = if ($job.status -in 'starting', 'running') { 'failed' } else { $job.status }
+    foreach ($key in 'provider', 'model', 'tier', 'mode', 'category', 'routingReason', 'fallbackFrom', 'attempts', 'exitCode', 'tokens') { $ended[$key] = $job[$key] }
+    $ended.totalMs = $job.telemetry.totalMs; $ended.queueWaitMs = $job.telemetry.queueWaitMs
+    $ended.tokensPerSec = if ($null -ne $job.tokens -and $workerTimer -and $workerTimer.ElapsedMilliseconds -gt 0) {
+      [math]::Round($job.tokens / $workerTimer.Elapsed.TotalSeconds, 2)
+    }
+    $ended.outOfScope = @($job.outOfScope).Count; $ended.bomStripped = @($job.bomStripped).Count
+    if ($Started -and $provider -eq 'ollama') {
+      $ended.ollamaPsBefore = ConvertTo-CrewOllamaSample $ollamaPsBefore $cfg
+      $ended.ollamaPsAfter = ConvertTo-CrewOllamaSample (Get-CrewOllamaPs $cfg -TimeoutMs 1000) $cfg
+    }
+    Write-CrewEvent -JobId $id -Type 'job.ended' -Fields $ended -Cfg $cfg
+  } catch { }
+  if ($Started) { Start-CrewSnapshot -Snapshot system -Reason 'job_end' -JobId $id -RepoPath $Repo -Cfg $cfg }
+}
 
 # ---------- decide: run now, queue, or refuse (one runner decides at a time) ----------
 $decision = 'run'; $why = $null
+$queueReason = $null
+$lockTimer = Start-CrewPhase 'lock_wait' $cfg
 $lock = Enter-CrewLock 'registry' 30000
 try {
+  if ($lockTimer) { $lockTimer.Stop() }
+  $routingTimer = Start-CrewPhase 'routing' $cfg
   $jobs = @(Read-CrewJobs)
   if ($RunQueued -and -not ($jobs | Where-Object { $_.id -eq $id -and $_.status -eq 'queued' })) {
     Exit-Crew 4 "job $id is no longer queued."
@@ -325,6 +406,7 @@ try {
   $job = [ordered]@{
     id = $id; name = $Name; session = $Session; repo = $Repo; gitTop = $gitTop
     mode = $Mode; tier = $Tier; provider = $provider; fallbackFrom = $fallbackFrom; model = $model; effort = $effort; timeoutMin = $timeout; timeoutSec = $timeoutSec
+    category = $Category; categoryInferred = $categoryInferred
     timeoutRequested = $TimeoutMin; escalate = [bool]$Escalate; base = $Base; noLocal = [bool]$NoLocal; routingReason = $routingReason
     status = 'starting'; reason = $null; queuedAt = $queuedAt; started = (Get-Date).ToString('s'); ended = $null; durationSec = $null
     runnerPid = $PID; codexPid = $null; exitCode = $null; tokens = $null; attempts = $attempts
@@ -337,15 +419,15 @@ try {
   if ($provider -eq 'ollama') {
     $localLimit = [int]$cfg.maxLocalConcurrent
     $runningLocal = @($running | Where-Object { $_.provider -eq 'ollama' }).Count
-    if ($null -eq $models) { $decision = 'wait'; $why = 'Ollama is not ready.' }
-    elseif ($runningLocal -ge $localLimit) { $decision = 'wait'; $why = "$runningLocal local jobs are already running (limit $localLimit)." }
+    if ($null -eq $models) { $decision = 'wait'; $queueReason = 'ollama_unavailable'; $why = 'Ollama is not ready.' }
+    elseif ($runningLocal -ge $localLimit) { $decision = 'wait'; $queueReason = 'local_slots'; $why = "$runningLocal local jobs are already running (limit $localLimit)." }
   }
   elseif ($codexOut) {
     $resetAt = Get-CodexResetTime $codex $cfg
-    $decision = 'wait'; $why = "Codex is at its usage limit until $(Format-At $resetAt)."
+    $decision = 'wait'; $queueReason = 'codex_limit'; $why = "Codex is at its usage limit until $(Format-At $resetAt)."
   }
   elseif ($runningCodex -ge [int]$cfg.maxConcurrent) {
-    $decision = 'wait'; $why = "$runningCodex Codex jobs are already running (limit $($cfg.maxConcurrent))."
+    $decision = 'wait'; $queueReason = 'codex_slots'; $why = "$runningCodex Codex jobs are already running (limit $($cfg.maxConcurrent))."
   }
   elseif ($Tier -eq 'hard') {
     $hardToday = @($jobs | Where-Object { $_.tier -eq 'hard' -and $_.status -notin 'refused', 'queued' -and "$($_.started)".StartsWith($today) -and $_.id -ne $id })
@@ -358,18 +440,51 @@ try {
   }
   if ($decision -eq 'run' -and $Mode -eq 'write-inplace') {
     $busy = @($running | Where-Object { $_.mode -eq 'write-inplace' -and $_.gitTop -eq $gitTop })
-    if ($busy.Count -gt 0) { $decision = 'wait'; $why = "job $($busy[0].id) is already editing $gitTop in place." }
+    if ($busy.Count -gt 0) { $decision = 'wait'; $queueReason = 'repo_busy'; $why = "job $($busy[0].id) is already editing $gitTop in place." }
+  }
+  if ($routingTimer) { $routingTimer.Stop() }
+
+  if ($script:CrewTelemetryOptOut -or (-not $RunQueued -and -not $telemetryEnabled)) { $job.telemetryOptOut = $true }
+  if ($telemetryEnabled) {
+    $previous = ($savedTelemetry ?? [pscustomobject]@{}).PSObject.Properties
+    $queueWaitMs = [long]($previous['queueWaitMs']?.Value ?? 0)
+    $queuedTs = $previous['queuedTs']?.Value
+    $requeuedTs = $previous['requeuedTs']?.Value
+    $requeuedAt = $previous['requeuedAt']?.Value
+    if ($RunQueued -and $decision -eq 'run') {
+      $queueStart = [datetime]::MinValue
+      $queueStartTs = if ($requeuedTs) { $requeuedTs } elseif (-not $requeuedAt) { $queuedTs }
+      if ($null -ne $queueStartTs) {
+        $queueWaitMs += [math]::Max(0L, [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() - [long]$queueStartTs)
+      } elseif ([datetime]::TryParse(($requeuedAt ?? $queuedAt), [ref]$queueStart)) {
+        $queueWaitMs += [long][math]::Max(0, ((Get-Date) - $queueStart).TotalMilliseconds)
+      }
+    }
+    $activeMs = [long]($previous['activeMs']?.Value ?? 0)
+    $job.telemetry = @{ totalMs = $null; activeMs = $activeMs; queueWaitMs = $queueWaitMs; phases = $script:CrewTelemetryPhases }
+    $job.telemetry.phases.lock_wait = $lockTimer.ElapsedMilliseconds
+    $job.telemetry.phases.routing = $routingTimer.ElapsedMilliseconds
+    if ($queuedTs) { $job.telemetry.queuedTs = $queuedTs }
+    if ($requeuedTs) { $job.telemetry.requeuedTs = $requeuedTs }
+    if ($requeuedAt) { $job.telemetry.requeuedAt = $requeuedAt }
+  } elseif ($null -ne $savedTelemetry) {
+    $job.telemetry = $savedTelemetry
   }
 
   New-Item -ItemType Directory -Force -Path $runDir | Out-Null
   if ($decision -eq 'wait' -and ($Queue -or $RunQueued)) {
     $job.status = 'queued'; $job.reason = $why; $job.runnerPid = $null; $job.started = $null
-    if (-not $job.queuedAt) { $job.queuedAt = (Get-Date).ToString('s') }
+    if (-not $job.queuedAt) {
+      $now = [DateTimeOffset]::Now
+      $job.queuedAt = $now.ToString('s')
+      if ($telemetryEnabled) { $job.telemetry.queuedTs = $now.ToUnixTimeMilliseconds() }
+    }
     if ($briefText -and -not $RunQueued) { Set-Content -LiteralPath (Join-Path $runDir 'brief.md') -Value $briefText -Encoding utf8 }
     Save-CrewJob
   }
   elseif ($decision -ne 'run') {
     $job.status = 'refused'; $job.reason = $why; $job.ended = (Get-Date).ToString('s'); $job.runnerPid = $null
+    Set-CrewJobTelemetryTotal
     Save-CrewJob
   }
   else {
@@ -377,28 +492,43 @@ try {
   }
 }
 finally { Exit-CrewLock $lock }
+Stop-CrewPhase -Name 'lock_wait' -Timer $lockTimer -JobId $id -Cfg $cfg
+Stop-CrewPhase -Name 'routing' -Timer $routingTimer -JobId $id -Cfg $cfg
 
 if ($job.status -eq 'queued') {
+  if (-not $RunQueued) { Write-CrewEvent -JobId $id -Type 'job.queued' -Fields @{ reason = $queueReason } -Cfg $cfg }
   $d = Start-CrewDispatcher
   if ($RunQueued) { Exit-Crew 6 "job $id stays queued: $why" }
   Exit-Crew 6 "QUEUED job $id '$Name': $why It starts automatically when a worker is available (dispatcher $d). Watch it with codex-jobs.ps1."
 }
+if ($job.status -eq 'refused') { Complete-CrewJobTelemetry }
 if ($decision -eq 'wait') {
   $code = if ($provider -eq 'codex' -and $codexOut) { 5 } else { 3 }
   Exit-Crew $code "refused job '$Name': $why Rerun with -Queue to start it automatically later."
 }
 if ($decision -eq 'refuse') { Exit-Crew 3 "refused job '$Name': $why" }
+if ($RunQueued) { Write-CrewEvent -JobId $id -Type 'job.dispatched' -Cfg $cfg }
+Write-CrewEvent -JobId $id -Type 'job.started' -Fields @{ provider = $provider; model = $model; tier = $Tier } -Cfg $cfg
+Start-CrewSnapshot -Snapshot system -Reason 'job_start' -JobId $id -RepoPath $Repo -Cfg $cfg
+if ($provider -eq 'codex') { Start-CrewSnapshot -Snapshot network -Reason 'codex_start' -JobId $id -Cfg $cfg }
+$ollamaPsBefore = if ($provider -eq 'ollama') { Get-CrewOllamaPs $cfg -TimeoutMs 1000 }
+try {
 if ($fallbackFrom) { Write-Output "Fallback: $fallbackFrom -> $Tier (Ollama, $routingReason)." }
 if ($provider -eq 'ollama') {
+  $modelTimer = Start-CrewPhase 'model_ensure' $cfg
   try { Initialize-CrewLocalModel $cfg $tierCfg $models }
   catch {
     $job.status = 'refused'; $job.reason = $_.Exception.Message; $job.ended = (Get-Date).ToString('s'); $job.runnerPid = $null
+    Stop-CrewPhase -Name 'model_ensure' -Timer $modelTimer -JobId $id -Cfg $cfg
+    Set-CrewJobTelemetryTotal
     Save-CrewJob
     Exit-Crew 3 "refused job '$Name': $($job.reason)"
   }
+  finally { if ($modelTimer -and $modelTimer.IsRunning) { Stop-CrewPhase -Name 'model_ensure' -Timer $modelTimer -JobId $id -Cfg $cfg } }
 }
 
 # ---------- build the prompt Codex receives on stdin ----------
+$promptTimer = Start-CrewPhase 'prompt_build' $cfg
 $reins = @'
 You are a contractor working under a lead engineer (Claude) who reviews every change you make before it is kept.
 
@@ -447,6 +577,7 @@ if ($null -ne $projectProfile) {
 $promptFile = Join-Path $runDir 'prompt.md'
 Set-Content -LiteralPath $promptFile -Value $prompt -Encoding utf8
 if ($briefText -and -not $RunQueued) { Set-Content -LiteralPath (Join-Path $runDir 'brief.md') -Value $briefText -Encoding utf8 }
+Stop-CrewPhase -Name 'prompt_build' -Timer $promptTimer -JobId $id -Cfg $cfg
 
 # ---------- prepare the working folder ----------
 $workDir = $Repo
@@ -461,13 +592,18 @@ if ($gitTop) {
   $job.baseCommit = (& git -C $gitTop rev-parse HEAD 2>$null)
 }
 if ($Mode -eq 'write') {
+  $worktreeTimer = Start-CrewPhase 'worktree_create' $cfg
   $wt = Join-Path $runDir 'wt'
   $branch = "codex/$id"
   if (Test-Path -LiteralPath $wt) { & git -C $gitTop worktree remove --force $wt 2>&1 | Out-Null }
   & git -C $gitTop branch -D $branch 2>&1 | Out-Null
   $out = & git -C $gitTop worktree add -q -b $branch $wt HEAD 2>&1
-  if ($LASTEXITCODE -ne 0) {
-    $job.status = 'failed'; $job.reason = "git worktree add failed: $out"; $job.ended = (Get-Date).ToString('s'); Save-CrewJob
+  $worktreeExit = $LASTEXITCODE
+  Stop-CrewPhase -Name 'worktree_create' -Timer $worktreeTimer -JobId $id -Cfg $cfg
+  if ($worktreeExit -ne 0) {
+    $job.status = 'failed'; $job.reason = "git worktree add failed: $out"; $job.ended = (Get-Date).ToString('s')
+    Set-CrewJobTelemetryTotal
+    Save-CrewJob
     Exit-Crew 1 $job.reason
   }
   $job.worktree = $wt; $job.branch = $branch
@@ -523,6 +659,7 @@ if ($provider -eq 'ollama') {
 $argLine = ($cargs | ForEach-Object { ConvertTo-ProcessArg $_ }) -join ' '
 
 $job.status = 'running'; $job.attempts = $attempts + 1; Save-CrewJob
+$workerTimer = Start-CrewPhase 'worker_run' $cfg
 $t0 = Get-Date
 $window = @{}
 if ($provider -eq 'ollama') { $window.Environment = @{ CODEX_OSS_BASE_URL = "$(Get-CrewOllamaUrl $cfg)/v1" } }
@@ -546,8 +683,10 @@ else {
 }
 $job.ended = (Get-Date).ToString('s')
 $job.durationSec = [int]((Get-Date) - $t0).TotalSeconds
+Stop-CrewPhase -Name 'worker_run' -Timer $workerTimer -JobId $id -Cfg $cfg
 
 # ---------- collect what happened ----------
+$collectTimer = Start-CrewPhase 'collect' $cfg
 $allLog = ((Get-Content -LiteralPath $logFile -Raw -ErrorAction SilentlyContinue) + "`n" + (Get-Content -LiteralPath $errFile -Raw -ErrorAction SilentlyContinue))
 $m = [regex]::Matches($allLog, 'tokens used\s*\r?\n\s*([\d,]+)')
 if ($m.Count -gt 0) { $job.tokens = [int]($m[$m.Count - 1].Groups[1].Value -replace ',', '') }
@@ -575,6 +714,13 @@ if ($hitLimit) {
     }
     $job.status = 'queued'; $job.reason = "Codex hit its usage limit (reset at $(Format-At $until)); requeued"
     $job.runnerPid = $null; $job.started = $null; $job.ended = $null
+    Stop-CrewPhase -Name 'collect' -Timer $collectTimer -JobId $id -Cfg $cfg
+    if ($telemetryEnabled) {
+      Set-CrewJobTelemetryTotal
+      $job.telemetry.activeMs = $job.telemetry.totalMs
+      $job.telemetry.requeuedTs = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+    }
+    Write-CrewEvent -JobId $id -Type 'job.queued' -Fields @{ reason = 'codex_limit' } -Cfg $cfg
     Save-CrewJob
     $d = Start-CrewDispatcher
     Exit-Crew 6 "job $id hit Codex's usage limit and was requeued. It restarts when an eligible worker is available (dispatcher $d)."
@@ -588,6 +734,8 @@ $forbiddenDiscarded = @()
 $forbiddenLeftInPlace = @()
 $guardsFailed = $false
 if ($Mode -in 'write', 'write-inplace') {
+  if ($collectTimer) { $collectTimer.Stop() }
+  $guardTimer = Start-CrewPhase 'guard_check' $cfg
   try {
     $guardDir = if ($Mode -eq 'write') { $job.worktree } else { $gitTop }
     $changedPaths = @(Get-GitStatus -Dir $guardDir | ForEach-Object { $_.Substring(3) } | Select-Object -Unique)
@@ -614,6 +762,8 @@ if ($Mode -in 'write', 'write-inplace') {
     $guardsFailed = $true
     $job.status = 'failed'; $job.reason = "Output guard failed: $($_.Exception.Message)"
   }
+  Stop-CrewPhase -Name 'guard_check' -Timer $guardTimer -JobId $id -Cfg $cfg
+  if ($collectTimer) { $collectTimer.Start() }
 }
 
 $secretScanFailed = $false
@@ -623,6 +773,8 @@ if ($Mode -eq 'write' -and -not $guardsFailed) {
   & git -C $job.worktree add -A -- @excludedPaths 2>$null | Out-Null
   $job.filesChanged = @(Get-GitPathList -Dir $job.worktree -Arguments @('diff', '--cached', '--name-only', '-z', '--no-renames'))
   if ($job.filesChanged.Count -gt 0) {
+    if ($collectTimer) { $collectTimer.Stop() }
+    $patchTimer = Start-CrewPhase 'patch_write' $cfg
     $patch = Join-Path $runDir 'changes.patch'
     & git -C $job.worktree diff --cached --binary --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "--output=$patch" 2>$null
     if ($LASTEXITCODE -eq 0) {
@@ -630,6 +782,8 @@ if ($Mode -eq 'write' -and -not $guardsFailed) {
       try { $job.blockedSecrets = @(Get-PatchSecret -Lines ([IO.File]::ReadLines($patch))) }
       catch { $secretScanFailed = $true }
     } else { $secretScanFailed = $true }
+    Stop-CrewPhase -Name 'patch_write' -Timer $patchTimer -JobId $id -Cfg $cfg
+    if ($collectTimer) { $collectTimer.Start() }
   }
 }
 elseif ($Mode -eq 'write-inplace') {
@@ -654,7 +808,20 @@ if ($job.status -eq 'failed' -and -not $job.reason) {
                 else { ($allLog -split "`r?`n") | Where-Object { $_ -match '(?i)error' } | Select-Object -Last 1 }
 }
 if ($job.status -eq 'done') { $job.reason = $routingReason }
+Stop-CrewPhase -Name 'collect' -Timer $collectTimer -JobId $id -Cfg $cfg
+Set-CrewJobTelemetryTotal
 Save-CrewJob
+} finally {
+  try {
+    if ($promptTimer -and $promptTimer.IsRunning) { Stop-CrewPhase -Name 'prompt_build' -Timer $promptTimer -JobId $id -Cfg $cfg }
+    if ($worktreeTimer -and $worktreeTimer.IsRunning) { Stop-CrewPhase -Name 'worktree_create' -Timer $worktreeTimer -JobId $id -Cfg $cfg }
+    if ($workerTimer -and $workerTimer.IsRunning) { Stop-CrewPhase -Name 'worker_run' -Timer $workerTimer -JobId $id -Cfg $cfg }
+    if ($guardTimer -and $guardTimer.IsRunning) { Stop-CrewPhase -Name 'guard_check' -Timer $guardTimer -JobId $id -Cfg $cfg }
+    if ($patchTimer -and $patchTimer.IsRunning) { Stop-CrewPhase -Name 'patch_write' -Timer $patchTimer -JobId $id -Cfg $cfg }
+    if ($collectTimer -and $collectTimer.IsRunning) { Stop-CrewPhase -Name 'collect' -Timer $collectTimer -JobId $id -Cfg $cfg }
+    Complete-CrewJobTelemetry -Started
+  } catch { }
+}
 
 # ---------- report back to the caller ----------
 $dur = '{0}m{1:00}s' -f [int][Math]::Floor($job.durationSec / 60), ($job.durationSec % 60)

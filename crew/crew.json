@@ -12,6 +12,14 @@
   "dispatcherLimitedPollSeconds": 60,
   "dispatcherLogMaxKB": 256,
   "pruneAfterDays": 14,
+  "telemetry": {
+    "enabled": true,
+    "retentionDays": 30,
+    "bandwidthProbeMinutes": 60,
+    "bandwidthUrl": "https://speed.cloudflare.com/__down?bytes=5000000",
+    "probeTimeoutSec": 5,
+    "endpoints": ["https://api.openai.com", "https://chatgpt.com", "https://api.anthropic.com", "https://github.com"]
+  },
   "routing": {
     "claudeSaverAt": 60,
     "claudeCriticalAt": 85,
