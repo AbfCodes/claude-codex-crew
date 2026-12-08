@@ -1,10 +1,11 @@
 #!/bin/sh
 # Stand-in for the Codex CLI, for testing the crew scripts on Linux without using Codex.
-printf '%s\n' "$@" >> "$HOME/stub-args.log"
-case "$1" in
-  login) echo "Logged in using ChatGPT (stub)"; exit 0 ;;
-  --version) echo "codex-cli stub"; exit 0 ;;
+case "$1 $2" in
+  'login status') echo 'Logged in using ChatGPT (stub)'; exit 0 ;;
+  'auth status') echo '{"loggedIn":true}'; exit 0 ;;
+  '--version ') echo 'codex-cli stub'; exit 0 ;;
 esac
+printf '%s\n' "$@" >> "$HOME/stub-args.log"
 out=""; prev=""; local_model=""
 for a in "$@"; do
   if [ "$prev" = "-o" ]; then out="$a"; fi

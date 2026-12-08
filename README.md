@@ -46,7 +46,8 @@ The installer makes these changes for the current user. Set `CLAUDE_CONFIG_DIR` 
 
 | What changes | Default and switches |
 |---|---|
-| `~/.claude/codex-crew/` | Creates the folder and copies the files from `crew/`. Keeps an existing `crew.json` unless you pass `-ResetConfig`. |
+| `~/.claude/codex-crew/` | Copies the crew scripts and rules template. Updates the version in `crew.json` while preserving other settings unless you pass `-ResetConfig`. |
+| `crew` command | Installs `crew.cmd` in `%LOCALAPPDATA%\Microsoft\WindowsApps` on Windows. On macOS and Linux, add the alias printed by the installer to your shell profile. |
 | `~/.claude/CLAUDE.md` | Creates the file if needed and adds or replaces the rules between the crew markers. |
 | `~/.claude/settings.json` | Sets the terminal status line to run `crew-statusline.ps1`. Keeps a different status line unless you pass `-ForceStatusLine`. |
 | `~/.codex/config.toml` | Changes only with `-SetCodexModel`, which sets the default model to the standard tier's model. |
@@ -115,34 +116,39 @@ Pass `-Queue` to let a job wait for its provider or a free slot. Exit code `6` m
 
 A job that hits the Codex limit mid-run is automatically requeued, up to the configured attempt limit. It can restart on a local tier if eligible, or on Codex after the reset.
 
-Use `crew-usage.ps1 -Handoff "What is done, what is queued, what to review next" -Project my-project` to leave a note. `crew-usage.ps1` lists open notes. Read them first when you resume, then run `crew-usage.ps1 -CloseHandoffs`.
+Use `crew usage -Handoff "What is done, what is queued, what to review next" -Project my-project` to leave a note. `crew status` lists open notes. Read them first when you resume, then run `crew usage -CloseHandoffs`.
 
 ## Where usage numbers come from
 
 - **Codex:** Usage percentages and reset times come from Codex's session logs in `~/.codex/sessions`.
-- **Claude:** In the terminal, the crew status line saves the numbers automatically. In the desktop app, Claude reads the usage card with `get_usage` and saves the percentages and reset times using `crew-usage.ps1` with `-SetClaude5h`, `-Claude5hResets`, `-SetClaudeWeekly`, and `-ClaudeWeeklyResets`.
+- **Claude:** In the terminal, the crew status line saves the numbers automatically. In the desktop app, Claude reads the usage card with `get_usage` and saves the percentages and reset times using `crew usage` with `-SetClaude5h`, `-Claude5hResets`, `-SetClaudeWeekly`, and `-ClaudeWeeklyResets`.
 
 ## Everyday commands
 
 ```powershell
-$crew = Join-Path $HOME '.claude' 'codex-crew'
-pwsh -NoProfile -File "$crew/crew-usage.ps1"
-pwsh -NoProfile -File "$crew/codex-jobs.ps1"
-pwsh -NoProfile -File "$crew/codex-jobs.ps1" -Watch
-pwsh -NoProfile -File "$crew/codex-jobs.ps1" -Show JOB_ID
-pwsh -NoProfile -File "$crew/codex-jobs.ps1" -Clean JOB_ID
+crew status
+crew jobs
+crew jobs -Watch
+crew show JOB_ID
+crew clean JOB_ID
+crew doctor
+crew version
 ```
 
-`-Watch` refreshes the board until you press Ctrl+C. Replace JOB_ID with a job ID or a unique prefix. `-Show` displays the brief, result, and available diff summary. `-Clean` removes a finished write job's worktree and branch but keeps its patch and logs. Use `-Clean finished` to clean all finished write jobs.
+`-Watch` refreshes the board until you press Ctrl+C. Replace JOB_ID with a job ID or a unique prefix. `crew show` displays the brief, result, and available diff summary. `crew clean` removes a finished write job's worktree and branch but keeps its patch and logs. Use `crew clean finished` to clean all finished write jobs.
 
-Run `codex-jobs.ps1 -Prune` to delete old finished jobs, including patches and logs. Use `-OlderThanDays 7` to override the retention period and `-DryRun` to preview without deleting anything.
+Run `crew prune` to delete old finished jobs, including patches and logs. Use `-OlderThanDays 7` to override the retention period and `-DryRun` to preview without deleting anything.
+
+The installer runs `crew doctor` in read-only mode. It reports missing optional tools as well as required ones and exits `1` if any check needs action. Run `crew doctor -Fix` to prepare missing local models, repair the heartbeat or rules block, and remove stale locks. See `crew help` for all commands; the individual scripts still work.
 
 From the target repo, with the brief saved as `brief.md`, run a standard worktree job:
 
 ```powershell
-pwsh -NoProfile -File "$crew/codex-task.ps1" -Name 'Fix parser test' -Repo . `
+crew run -Name 'Fix parser test' -Repo . `
   -Mode write -Tier standard -BriefFile ./brief.md -Session my-project -Queue
 ```
+
+If `crew` is not on PATH, replace `crew run` with `pwsh -NoProfile -File "$HOME/.claude/codex-crew/codex-task.ps1"` (adjust the directory for `CLAUDE_CONFIG_DIR`).
 
 | Runner exit code | Meaning |
 |---|---|
@@ -159,10 +165,10 @@ pwsh -NoProfile -File "$crew/codex-task.ps1" -Name 'Fix parser test' -Repo . `
 Open a local, read-only dashboard for running and queued jobs, patches awaiting review, usage, workers, and open handoffs. Click a job to read its brief and result or copy its patch command; the dashboard never runs it.
 
 ```powershell
-pwsh -NoProfile -File "<crew>/crew-dashboard.ps1" -Open
+crew dashboard -Open
 ```
 
-Replace `<crew>` with the crew directory printed by the installer. The default URL is `http://127.0.0.1:4777/`; press Ctrl+C in the terminal to stop the dashboard.
+The default URL is `http://127.0.0.1:4777/`; press Ctrl+C in the terminal to stop the dashboard.
 
 ## Telemetry
 

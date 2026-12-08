@@ -14,6 +14,19 @@ function Stop-TestDispatcher {
 }
 $claudeDir = $env:CLAUDE_CONFIG_DIR
 $crew = Join-Path $claudeDir 'codex-crew'
+$cli = Join-Path $crew 'crew.ps1'
+$doctor = Join-Path $crew 'crew-doctor.ps1'
+# pwsh puts $PSHOME first on PATH at startup, so find the stub folder by its codex command.
+$testBin = Split-Path -Parent (Get-Command -Name codex -CommandType Application | Select-Object -First 1).Source
+if ($IsWindows) {
+  $env:LOCALAPPDATA = Join-Path $env:HOME 'AppData' 'Local'
+  $shimDir = Join-Path $env:LOCALAPPDATA 'Microsoft' 'WindowsApps'
+  $shim = Join-Path $shimDir 'crew.cmd'
+  Copy-Item -LiteralPath (Join-Path $testBin 'codex.cmd') -Destination (Join-Path $testBin 'claude.cmd')
+  $env:PATH = "$shimDir;$env:PATH"
+} else {
+  New-Item -ItemType SymbolicLink -Path (Join-Path $testBin 'claude') -Target (Join-Path $testBin 'codex') | Out-Null
+}
 $task = Join-Path $crew 'codex-task.ps1'
 $dispatchLog = Join-Path $crew 'dispatcher.log'
 $env:STUB_SLEEP = '0'
@@ -75,6 +88,9 @@ $reset = [DateTimeOffset]::Now.AddHours(1).ToUnixTimeSeconds(); $wreset = [DateT
 Write-Output '=== install ==='
 $out = pwsh -NoProfile -File (Join-Path $Pkg 'install.ps1') -SetCodexModel 2>&1 | Out-String
 Check 'installer finishes' ($out -match 'Done') $out
+Check 'installer prints the doctor table' ($out -match 'Fix command' -and $out -match 'Disk space') $out
+if ($IsWindows) { Check 'installer adds the crew command' ((Test-Path -LiteralPath $shim) -and (crew version) -eq '0.3.0-dev') }
+else { Check 'installer prints the crew alias' ($out -match "alias crew='pwsh -NoProfile -File .*crew.ps1'") $out }
 Check 'scripts copied' (Test-Path (Join-Path $crew 'crew-lib.ps1'))
 $md = Get-Content (Join-Path $claudeDir 'CLAUDE.md') -Raw
 Check 'rules added once' (([regex]::Matches($md, 'codex-crew:start')).Count -eq 1)
@@ -82,18 +98,51 @@ Check 'rules use forward-slash paths' ($md.Contains($crew.Replace('\', '/') + '/
 $st = (Get-Content (Join-Path $claudeDir 'settings.json') -Raw | ConvertFrom-Json).statusLine.command
 Check 'status line set' ($st -match 'crew-statusline.ps1') $st
 Check 'codex model set' ((Get-Content (Join-Path $env:CODEX_HOME 'config.toml') -Raw) -match 'model = ')
+$configFile = Join-Path $crew 'crew.json'
+$priorConfig = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json -AsHashtable
+$priorConfig.Remove('version')
+$priorConfig['maxConcurrent'] = 2
+$priorConfig | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $configFile -Encoding utf8NoBOM
 $out2 = pwsh -NoProfile -File (Join-Path $Pkg 'install.ps1') 2>&1 | Out-String
 Check 'reinstall finishes' ($LASTEXITCODE -eq 0 -and $out2 -match 'Done') $out2
 $md2 = Get-Content (Join-Path $claudeDir 'CLAUDE.md') -Raw
 Check 'reinstall keeps one rules block' (([regex]::Matches($md2, 'codex-crew:start')).Count -eq 1)
-$configFile = Join-Path $crew 'crew.json'
 $cfg = Get-Content -LiteralPath $configFile -Raw | ConvertFrom-Json
+Check 'reinstall updates version without resetting settings' ($cfg.version -eq '0.3.0-dev' -and $cfg.maxConcurrent -eq 2)
+$cfg.maxConcurrent = 3
 $cfg.ollamaUrl = $ollamaUrl
 $cfg.PSObject.Properties.Remove('dispatcherPollSeconds')
 $cfg.PSObject.Properties.Remove('dispatcherLimitedPollSeconds')
 $cfg | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configFile
 . (Join-Path $crew 'crew-lib.ps1')
 $cfg = Read-CrewConfig
+Write-Output -InputObject '=== crew commands and doctor ==='
+$version = pwsh -NoProfile -File $cli version
+Check 'crew version prints the config version' ($LASTEXITCODE -eq 0 -and $version -eq '0.3.0-dev')
+$helpText = pwsh -NoProfile -File $cli help | Out-String
+Check 'crew help lists commands' ($LASTEXITCODE -eq 0 -and $helpText -match 'Usage: crew' -and $helpText -match 'doctor') $helpText
+$unknown = pwsh -NoProfile -File $cli invalid | Out-String
+Check 'unknown crew command prints help and exits 4' ($LASTEXITCODE -eq 4 -and $unknown -match 'Unknown subcommand' -and $unknown -match 'Usage: crew') $unknown
+
+$lockDir = Join-Path $crew 'locks'
+$null = [IO.Directory]::CreateDirectory($lockDir)
+$staleLock = Join-Path $lockDir 'doctor-test.lock'
+[IO.File]::WriteAllText($staleLock, '2147483647')
+$snapshotPaths = @($claudeDir, $env:CODEX_HOME)
+$beforeDoctor = Get-ChildItem -LiteralPath $snapshotPaths -File -Recurse -Force | Get-FileHash | Sort-Object -Property Path | ConvertTo-Json
+$present = pwsh -NoProfile -File $cli doctor | Out-String
+Check 'crew doctor recognizes signed-in stubs and reports an action' ($LASTEXITCODE -eq 1 -and $present -match 'Codex\s+OK\s+Signed in' -and
+  $present -match 'Claude CLI\s+OK\s+Signed in' -and $present -match 'Locks\s+action needed') $present
+$savedPath = $env:PATH
+try {
+  $env:PATH = $env:HOME
+  $missingTools = & (Get-PwshPath) -NoProfile -File $doctor | Out-String
+  Check 'doctor skips missing tools and prints its table' ($LASTEXITCODE -eq 1 -and $missingTools -match 'Check\s+Status\s+Detail\s+Fix command' -and
+    $missingTools -match 'Git\s+action needed\s+not on PATH' -and $missingTools -match 'Codex\s+action needed\s+Not on PATH') $missingTools
+} finally { $env:PATH = $savedPath }
+$afterDoctor = Get-ChildItem -LiteralPath $snapshotPaths -File -Recurse -Force | Get-FileHash | Sort-Object -Property Path | ConvertTo-Json
+Check 'doctor without -Fix leaves test home state unchanged' ($beforeDoctor -ceq $afterDoctor -and -not (Test-Path -LiteralPath "$staleLock.gate"))
+Remove-Item -LiteralPath $staleLock
 Check 'older crew config gets default dispatcher polls' ($cfg.dispatcherPollSeconds -eq 30 -and $cfg.dispatcherLimitedPollSeconds -eq 60)
 $cfg.dispatcherPollSeconds = 1
 $cfg.dispatcherLimitedPollSeconds = 1
@@ -142,8 +191,8 @@ if ($IsWindows) {
 }
 $work = Join-Path $env:HOME 'work'; New-Item -ItemType Directory -Force $work | Out-Null
 'Summarise the folder.' | Set-Content (Join-Path $env:HOME 'brief.md')
-$r = pwsh -NoProfile -File $task -Name 'read test' -Repo $work -Mode read -Tier bulk -BriefFile (Join-Path $env:HOME 'brief.md') -Session t 2>&1 | Out-String
-Check 'read job done' ($r -match 'DONE' -and $LASTEXITCODE -eq 0) $r
+$r = pwsh -NoProfile -File $cli run -Name 'read test' -Repo $work -Mode read -Tier bulk -BriefFile (Join-Path $env:HOME 'brief.md') -Session t 2>&1 | Out-String
+Check 'crew run forwards arguments and completes the stub read job' ($r -match 'DONE' -and $LASTEXITCODE -eq 0) $r
 Check 'tokens parsed' ($r -match 'tokens: 1234') $r
 $readJob = Read-CrewJobs | Where-Object { $_.name -eq 'read test' }
 Check 'default job records the tier timeout in minutes and seconds' ($readJob.timeoutMin -eq 10 -and $readJob.timeoutSec -eq 600)
@@ -447,6 +496,9 @@ $env:STUB_SLEEP = '0'
 Write-Output '=== local jobs ==='
 $server = Start-TestOllama
 try {
+  $localDoctor = pwsh -NoProfile -File $doctor | Out-String
+  Check 'doctor reports reachable Ollama and checks local tiers separately' ($LASTEXITCODE -eq 1 -and $localDoctor -match 'Ollama\s+OK\s+API reachable' -and
+    $localDoctor -match 'Model \(local\)\s+OK' -and $localDoctor -match 'Model \(local-plus\)\s+action needed') $localDoctor
   $firstLocal = pwsh -NoProfile -File $task -Name 'local-first bulk' -Repo $work -Mode read -Tier bulk -BriefFile $brief 2>&1 | Out-String
   $localJob = Read-CrewJobs | Where-Object { $_.name -eq 'local-first bulk' }
   Check 'ready Ollama gets bulk by default and records local-first' ($LASTEXITCODE -eq 0 -and $localJob.tier -eq 'local' -and $localJob.fallbackFrom -eq 'bulk' -and $localJob.reason -eq 'local-first') $firstLocal
@@ -711,6 +763,7 @@ try {
 Write-Output '=== uninstall ==='
 $un = pwsh -NoProfile -File (Join-Path $Pkg 'uninstall.ps1') -RemoveFiles 2>&1 | Out-String
 Check 'uninstall removes rules and files' (((Get-Content (Join-Path $claudeDir 'CLAUDE.md') -Raw) -notmatch 'codex-crew:start') -and -not (Test-Path $crew)) $un
+if ($IsWindows) { Check 'uninstall removes the installed crew command' (-not (Test-Path -LiteralPath $shim)) $un }
 
 Write-Output "RESULT: $pass passed, $fail failed"
 exit ([int]($fail -gt 0))

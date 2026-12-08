@@ -84,7 +84,7 @@ Ollama is optional. It runs suitable jobs on your own machine without using your
    ```
 
 3. Run `pwsh -NoProfile -File ./install.ps1` from the toolkit folder. It creates the crew variants for the downloaded models. Alternatively, run the installer with `-PullLocalModels` to download missing base models as well. When updating an older install, copy the local tier definitions and settings from the new `crew/crew.json` into your installed `crew.json`, or back up your existing file and reinstall with `-ResetConfig` to use all defaults.
-4. Run `crew-usage.ps1` to check whether Ollama is up and the crew models are present. Ask Claude to use `local` for routine work or `local-plus` for a small feature, test, or docs change.
+4. Run `crew doctor` to check whether Ollama is up and the crew models are present. Ask Claude to use `local` for routine work or `local-plus` for a small feature, test, or docs change.
 
 Use the tagged crew variants, not the base model names. Each variant sets the context to 32,768 tokens so Codex does not request the model's full context, which can spill to the CPU. Local jobs have their own slot and Claude reviews their changes the same way it reviews Codex changes.
 
@@ -94,10 +94,12 @@ By default, a ready Ollama gets `bulk` jobs as `local` and `standard` jobs as `l
 
 Just ask Claude for work in the Code session. For example: “Find why this test fails and fix it.” Claude decides what to hand to Codex and checks its work before applying changes. You can ask “What is Codex doing?” at any time.
 
+On Windows, the installer adds `crew.cmd` to the user WindowsApps folder. On macOS or Linux, add the printed alias to your shell profile. Run `crew help` for commands and `crew doctor` for an installation check. Use `crew doctor -Fix` only when you want it to apply repairs; it may download missing Ollama models.
+
 To open the live jobs board, run this in a separate PowerShell 7 window:
 
 ```powershell
-pwsh -NoProfile -File "$HOME/.claude/codex-crew/codex-jobs.ps1" -Watch
+crew jobs -Watch
 ```
 
 The board shows running, waiting, and recent jobs. A fresh install says `No Codex jobs yet.` Press Ctrl+C to stop watching. This does not stop the jobs.
@@ -105,14 +107,14 @@ The board shows running, waiting, and recent jobs. A fresh install says `No Code
 To see how much of each plan you have used and when the allowance renews, run:
 
 ```powershell
-pwsh -NoProfile -File "$HOME/.claude/codex-crew/crew-usage.ps1"
+crew status
 ```
 
 Look for `Claude`, `Codex`, `Mode`, and `Queue`. A question mark means the number is not known yet. If Claude's numbers are missing or old in the desktop app, ask Claude to read and save its usage card.
 
 ## Open the Control Room
 
-Run the dashboard command printed at the end of installation, or run `pwsh -NoProfile -File "<crew>/crew-dashboard.ps1" -Open` with `<crew>` replaced by your installed crew directory. Without `-Open`, paste the printed URL into your browser. If port 4777 is already in use, add `-Port 4780`.
+Run `crew dashboard -Open`. Without `-Open`, paste the printed URL into your browser. If port 4777 is already in use, add `-Port 4780`.
 
 If Windows reports `Access is denied` when starting the listener, ask an administrator to reserve the exact loopback URL for your account. The dashboard does not change HTTP permissions.
 
@@ -140,7 +142,7 @@ The mode tells Claude who should do the work. The percentages below are defaults
 - Claude can put jobs in a queue, a waiting line, by using `-Queue`. A background script starts them when their provider is ready and a slot opens. Local jobs do not wait for Codex to reset. Keep the computer running; closing Claude does not stop the background script.
 - If Codex hits its limit during a job, the runner puts it back in line when it still has attempts left. The job starts over rather than continuing from where it stopped.
 - Run `pwsh -NoProfile -File ./install.ps1 -Heartbeat` to check the queue every ten minutes. It restarts a stopped dispatcher, clears stale locks, and logs its actions to `heartbeat.log` without making model requests itself. Uninstall removes the schedule.
-- At its steering reserve or before stopping with work left, Claude saves a handoff with `crew-usage.ps1 -Handoff`. In the desktop app it schedules a single resume for five minutes after the five-hour reset. The resumed session reads and continues the open notes, then closes them; with no open notes it does nothing. In the terminal, Claude tells you when to return instead.
+- At its steering reserve or before stopping with work left, Claude saves a handoff with `crew usage -Handoff`. In the desktop app it schedules a single resume for five minutes after the five-hour reset. The resumed session reads and continues the open notes, then closes them; with no open notes it does nothing. In the terminal, Claude tells you when to return instead.
 
 ## What keeps your files safe
 

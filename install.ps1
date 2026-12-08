@@ -32,6 +32,7 @@ $crew = Join-Path $claudeDir 'codex-crew'
 $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
 function Write-Step([string]$Text) { Write-Host "  - $Text" }
 function Backup-File([string]$Path) { if (Test-Path -LiteralPath $Path) { Copy-Item -LiteralPath $Path "$Path.bak-$stamp" } }
+. (Join-Path $src 'crew' 'crew-lib.ps1')
 
 Write-Host 'Checking requirements'
 $missing = @()
@@ -44,16 +45,25 @@ if ($missing) {
   exit 1
 }
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) { Write-Step 'Node.js is only needed for the npm version of Codex.' }
-$login = (& codex login status 2>&1 | Out-String).Trim()
-Write-Step "Codex: $login"
-if ($login -notmatch '(?i)logged in') { Write-Host '  Run "codex login" and sign in with your ChatGPT account, then run this again.' -ForegroundColor Yellow; exit 1 }
+$login = Invoke-CrewProbe -Name 'codex' -Arguments @('login', 'status')
+if (-not $login.Ok -or $login.Output -notmatch '(?im)^logged in\b') { Write-Host -Object '  Run "codex login" and sign in with your ChatGPT account, then run this again.' -ForegroundColor Yellow; exit 1 }
+Write-Step -Text 'Codex: signed in'
 if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { Write-Step 'Claude Code CLI not on PATH (fine if you only use the desktop app).' }
 
 Write-Host "Installing crew scripts to $crew"
 New-Item -ItemType Directory -Force -Path $crew | Out-Null
 foreach ($f in Get-ChildItem -LiteralPath (Join-Path $src 'crew') -File) {
   $dest = Join-Path $crew $f.Name
-  if ($f.Name -eq 'crew.json' -and (Test-Path -LiteralPath $dest) -and -not $ResetConfig) { Write-Step 'kept your existing crew.json (use -ResetConfig to replace it)'; continue }
+  if ($f.Name -eq 'crew.json' -and (Test-Path -LiteralPath $dest) -and -not $ResetConfig) {
+    $existingConfig = Get-Content -LiteralPath $dest -Raw | ConvertFrom-Json -AsHashtable
+    $version = (Get-Content -LiteralPath $f.FullName -Raw | ConvertFrom-Json).version
+    if ($existingConfig.version -ne $version) {
+      $existingConfig['version'] = $version
+      Write-CrewFileAtomic -Path $dest -Text ($existingConfig | ConvertTo-Json -Depth 100)
+    }
+    Write-Step -Text 'kept your existing crew settings (use -ResetConfig to replace them)'
+    continue
+  }
   Copy-Item -LiteralPath $f.FullName $dest -Force
   Write-Step $f.Name
 }
@@ -68,11 +78,11 @@ if (Get-Command ollama -CommandType Application -ErrorAction SilentlyContinue) {
       try {
         if ($tier.baseModel -notin $models -and $PullLocalModels) {
           Write-Step "Pulling $($tier.baseModel)"
-          Invoke-CrewOllama $cfg @('pull', $tier.baseModel)
+          Invoke-CrewOllama -Cfg $cfg -Arguments @('pull', $tier.baseModel) -TimeoutSeconds 600
           $models = Test-OllamaReady $cfg
         }
         if ($tier.baseModel -notin $models) { Write-Step "Run: ollama pull $($tier.baseModel)"; continue }
-        Initialize-CrewLocalModel $cfg $tier $models
+        Initialize-CrewLocalModel -Cfg $cfg -Tier $tier -Models $models -TimeoutSeconds 60
         Write-Step "$($tier.model) ready"
       } catch { Write-Warning $_.Exception.Message }
     }
@@ -82,14 +92,11 @@ if (Get-Command ollama -CommandType Application -ErrorAction SilentlyContinue) {
 Write-Host 'Updating CLAUDE.md'
 $claudeMd = Join-Path $claudeDir 'CLAUDE.md'
 $crewPath = $crew.Replace([IO.Path]::DirectorySeparatorChar, '/')
-$block = (Get-Content -LiteralPath (Join-Path $src 'templates' 'claude-md-block.md') -Raw).Replace('{{CREW}}', $crewPath).TrimEnd()
-$start = '<!-- codex-crew:start -->'; $end = '<!-- codex-crew:end -->'
-$current = if (Test-Path -LiteralPath $claudeMd) { Get-Content -LiteralPath $claudeMd -Raw } else { "# Personal instructions (all projects)`n" }
+$template = Join-Path $crew 'claude-md-block.md'
+Copy-Item -LiteralPath (Join-Path $src 'templates' 'claude-md-block.md') -Destination $template -Force
+$block = (Get-Content -LiteralPath $template -Raw).Replace('{{CREW}}', $crewPath).TrimEnd()
 Backup-File $claudeMd
-$pattern = [regex]::Escape($start) + '[\s\S]*?' + [regex]::Escape($end)
-if ($current -match $pattern) { $new = [regex]::Replace($current, $pattern, { param($m) $block }); Write-Step 'replaced the existing crew section' }
-else { $new = $current.TrimEnd() + "`n`n" + $block + "`n"; Write-Step 'added the crew section' }
-Set-Content -LiteralPath $claudeMd -Value $new -Encoding utf8 -NoNewline
+Set-CrewRulesBlock -Path $claudeMd -Block $block
 
 Write-Host 'Status line'
 $settingsFile = Join-Path $claudeDir 'settings.json'
@@ -112,7 +119,7 @@ if ($existing -and $existing.command -notin $wanted, $previousCommand -and -not 
 else {
   Backup-File $settingsFile
   $settings['statusLine'] = [ordered]@{ type = 'command'; command = $wanted }
-  $settings | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $settingsFile -Encoding utf8
+  $settings | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $settingsFile -Encoding utf8NoBOM
   Write-Step 'set the crew status line (terminal sessions)'
 }
 
@@ -124,24 +131,37 @@ if ($SetCodexModel) {
   $text = if (Test-Path -LiteralPath $toml) { Get-Content -LiteralPath $toml -Raw } else { '' }
   if ($text -match '(?m)^model\s*=') { $text = [regex]::Replace($text, '(?m)^model\s*=.*$', "model = `"$model`"") }
   else { $text = "model = `"$model`"`n" + $text }
-  Set-Content -LiteralPath $toml -Value $text -Encoding utf8 -NoNewline
+  Set-Content -LiteralPath $toml -Value $text -Encoding utf8NoBOM -NoNewline
   Write-Step "Codex default model set to $model"
 }
 
 Write-Host ''
 if ($Heartbeat) {
-  . (Join-Path $crew 'crew-heartbeat-schedule.ps1')
-  Save-CrewDispatcherEnvironment
-  # Prefer a path that survives PowerShell updates: the Store's app alias on Windows
-  # (the versioned WindowsApps folder changes with every update).
-  $alias = if ($IsWindows -and $env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Microsoft' 'WindowsApps' 'pwsh.exe' }
-  $heartbeatPwsh = if ($alias -and (Test-Path -LiteralPath $alias)) { $alias } else { Get-PwshPath }
-  Set-CrewHeartbeatSchedule -Pwsh $heartbeatPwsh -ScriptPath (Join-Path $crew 'crew-heartbeat.ps1')
-  Set-Content -LiteralPath (Join-Path $crew 'heartbeat.installed') -Value 'codex-crew-heartbeat' -Encoding utf8
+  Register-CrewHeartbeat
   Write-Step 'scheduled the crew heartbeat every ten minutes'
 }
+if ($IsWindows) {
+  $shimDir = Join-Path $env:LOCALAPPDATA 'Microsoft' 'WindowsApps'
+  $shim = Join-Path $shimDir 'crew.cmd'
+  $shimText = Get-CrewShimText -CrewPath $crew
+  if ((Test-Path -LiteralPath $shim) -and [IO.File]::ReadAllText($shim) -cne $shimText) {
+    Write-Warning -Message "Kept an existing command at $shim. Move it aside and reinstall to enable this crew command."
+  } else {
+    $null = [IO.Directory]::CreateDirectory($shimDir)
+    [IO.File]::WriteAllText($shim, $shimText)
+  }
+} else {
+  $entry = if (-not $env:CLAUDE_CONFIG_DIR) { '~/.claude/codex-crew/crew.ps1' }
+  else {
+    $quote = "'`"'`"'"
+    ("'" + (Join-Path $crew 'crew.ps1').Replace("'", $quote) + "'").Replace("'", $quote)
+  }
+  Write-Host -Object "Add to your shell profile: alias crew='pwsh -NoProfile -File $entry'"
+}
 Write-Host 'Done. Check it with:' -ForegroundColor Green
-Write-Host "  pwsh -NoProfile -File `"$(Join-Path $crew 'crew-usage.ps1')`""
-Write-Host "  pwsh -NoProfile -File `"$(Join-Path $crew 'codex-jobs.ps1')`" -Watch"
-Write-Host "  pwsh -NoProfile -File `"$(Join-Path $crew 'crew-dashboard.ps1')`" -Open"
+Write-Host -Object '  crew status'
+Write-Host -Object '  crew jobs -Watch'
+Write-Host -Object '  crew dashboard -Open'
 Write-Host 'New Claude Code sessions pick up the rules automatically.'
+& (Join-Path $crew 'crew-doctor.ps1')
+exit 0
