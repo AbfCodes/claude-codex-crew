@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 - Add a single `crew` command (reports version `0.3.0-dev` until v0.3 ships) and a read-only installer health check with optional repairs via `crew doctor -Fix`.
+- Scan added lines for secrets after output guards and withhold apply instructions when a secret is found.
 
 ## [0.2.0] - 2026-12-08
 

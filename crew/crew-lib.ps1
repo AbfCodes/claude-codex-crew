@@ -6,6 +6,45 @@ $script:RunsDir = Join-Path $PSScriptRoot 'runs'
 $script:ClaudeUsageFile = Join-Path $PSScriptRoot 'claude-usage.json'
 $script:CodexLimitFile = Join-Path $PSScriptRoot 'codex-limited.json'
 
+function Get-CrewSecretMatch([string]$Text, [switch]$CheckEntropy) {
+  $patterns = [ordered]@{
+    'aws-access-key' = 'AKIA[0-9A-Z]{16}'
+    'aws-secret-key' = '(?i)\b(?:aws_secret_access_key|aws_secret_key)[''"]?\s*[:=]\s*[''"]?(?<value>[A-Za-z0-9/+=]{40})'
+    'github-token' = '(?:gh[pos]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})'
+    'slack-token' = 'xox[a-z]-[A-Za-z0-9-]{10,}'
+    'anthropic-key' = 'sk-ant-[A-Za-z0-9_-]{20,}'
+    'openai-key' = 'sk-(?:proj-)?[A-Za-z0-9_-]{20,}'
+    'private-key' = '-----BEGIN [A-Z0-9 -]*PRIVATE KEY-----'
+    # Only quoted literals: `token = get_token()` in ordinary code must not block a patch.
+    'generic-secret' = '(?i)(?:password|passwd|secret|api_key|apikey|token)[''"]?\s*[:=]\s*(?<quote>[''"])(?<value>[^\s''"]{8,})\k<quote>'
+  }
+  # In .env-like files values are usually unquoted.
+  if ($CheckEntropy) { $patterns['generic-env-secret'] = '(?i)^\s*(?:export\s+)?\w*(?:password|passwd|secret|api_key|apikey|token)\w*\s*=\s*(?<value>[^\s#''"]{8,})' }
+  $matched = [Collections.Generic.List[object]]::new()
+  foreach ($rule in $patterns.Keys) {
+    foreach ($match in [regex]::Matches($Text, $patterns[$rule])) {
+      $value = if ($match.Groups['value'].Success) { $match.Groups['value'] } else { $match }
+      $end = $value.Index + $value.Length
+      if ($matched.Where({ $_.Index -lt $end -and $value.Index -lt ($_.Index + $_.Length) }, 'First').Count) { continue }
+      $matched.Add($value)
+      @{ rule = $rule; preview = $value.Value.Substring(0, 4) + '****' }
+    }
+  }
+  if ($CheckEntropy -and $matched.Count -eq 0 -and $Text -cmatch '^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_]*\s*=\s*(?:"(?<value>[^"\r\n]+)"|''(?<value>[^''\r\n]+)''|(?<value>[^\s#''"]+))') {
+    $value = $Matches.value
+    if ($value.Length -ge 20) {
+      $counts = [Collections.Generic.Dictionary[char, int]]::new()
+      foreach ($character in $value.ToCharArray()) { $counts[$character]++ }
+      $entropy = 0.0
+      foreach ($count in $counts.Values) {
+        $probability = $count / $value.Length
+        $entropy -= $probability * [Math]::Log($probability, 2)
+      }
+      if ($entropy -gt 4.0) { @{ rule = 'high-entropy'; preview = $value.Substring(0, 4) + '****' } }
+    }
+  }
+}
+
 function Read-CrewConfig {
   $cfg = Get-Content -LiteralPath (Join-Path $script:CrewDir 'crew.json') -Raw | ConvertFrom-Json
   if ($null -eq $cfg.maxLocalConcurrent) { $cfg | Add-Member -NotePropertyName maxLocalConcurrent -NotePropertyValue 1 -Force }

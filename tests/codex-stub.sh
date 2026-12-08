@@ -20,6 +20,7 @@ if [ -z "$local_model" ] && [ -f "$HOME/stub-limit" ]; then
 fi
 if [ -n "$STUB_WRITE_BOM" ]; then printf '\357\273\277print(2)\n' > "$STUB_WRITE_BOM" || exit 1; fi
 if [ -n "$STUB_EXTRA" ]; then printf 'extra\n' > "$STUB_EXTRA" || exit 1; fi
+if [ -n "$STUB_SECRET" ]; then printf 'OPENAI_API_KEY=sk-proj-Q9k2X7c4E6f8A3n5B0m1Z7d5R8t2L6s4U9w3H1j0\nENTROPY_SAMPLE=G7uQk6N9p2L4s1yV8b3Rz0Tf\n' > "$STUB_SECRET" || exit 1; fi
 if [ -n "$STUB_BOM_FROM" ]; then
   tmp=$(mktemp) || exit 1
   trap 'rm -f -- "$tmp"' EXIT
