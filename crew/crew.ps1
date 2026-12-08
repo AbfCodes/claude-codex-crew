@@ -11,6 +11,8 @@ $commands = @{
   usage = 'crew-usage.ps1'
   doctor = 'crew-doctor.ps1'
   dashboard = 'crew-dashboard.ps1'
+  verdict = 'codex-jobs.ps1'
+  analyze = 'crew-analyze.ps1'
 }
 
 if ($Command -eq 'version') {
@@ -18,7 +20,7 @@ if ($Command -eq 'version') {
   exit 0
 }
 if ($Command -and $commands.ContainsKey($Command)) {
-  $forward = if ($Command -in 'show', 'clean', 'prune') { @("-$Command") + $args } else { $args }
+  $forward = if ($Command -in 'show', 'clean', 'prune', 'verdict') { @("-$Command") + $args } else { $args }
   $pwsh = Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })
   & $pwsh -NoProfile -File (Join-Path $PSScriptRoot $commands[$Command]) @forward
   exit $LASTEXITCODE
@@ -36,6 +38,8 @@ Usage: crew <subcommand> [args]
   usage [args]            Show usage or update readings and handoffs
   doctor [-Fix]           Diagnose the installation or apply safe fixes
   dashboard [-Open]       Start the local dashboard
+  verdict <id> -Result r  Record a review verdict (accepted, accepted-with-fixes, rejected)
+  analyze [args]          Timings, slow-job causes, -Job, -Scorecard, -Weekly, -Export
   version                 Print the installed version
   help                    Show this help
 '@

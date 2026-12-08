@@ -712,6 +712,27 @@ $dashboardProcess = @{
 }
 if ($IsWindows) { $dashboardProcess.WindowStyle = 'Hidden' }
 $dashboardWeb = @{ NoProxy = $true; ConnectionTimeoutSeconds = 5; OperationTimeoutSeconds = 20; ErrorAction = 'Stop' }
+$analyticsStart = [DateTimeOffset]::UtcNow.AddDays(-2)
+$analyticsTs = $analyticsStart.ToUnixTimeMilliseconds()
+$analyticsDay = $analyticsStart.ToString('yyyyMMdd')
+$analyticsId = 'fixture-dashboard-analytics'
+$analyticsModel = 'fixture-dashboard-model'
+$analyticsEvents = @(
+  @{ ts = $analyticsTs; jobId = $analyticsId; type = 'job.started'; tier = 'hard'; provider = 'codex'; model = $analyticsModel },
+  @{ ts = $analyticsTs + 500; jobId = $analyticsId; type = 'phase.end'; name = 'worker_run'; durationMs = 500 },
+  @{ ts = $analyticsTs + 1000; jobId = $analyticsId; type = 'job.ended'; category = 'research'; totalMs = 1000;
+    queueWaitMs = 125; tokensPerSec = 20; brief = $marker; resultText = $marker; name = $marker },
+  @{ ts = $analyticsTs; jobId = "$analyticsId-slow"; type = 'job.started'; tier = 'hard'; provider = 'codex'; model = $analyticsModel },
+  @{ ts = $analyticsTs + 60000; jobId = "$analyticsId-slow"; type = 'job.ended'; totalMs = 60000; queueWaitMs = 40000 }
+)
+$analyticsSystem = @(0..300 | ForEach-Object { @{ ts = $analyticsTs + $_; cpuPct = 24; ramUsedMB = 128; ramTotalMB = 512;
+  gpu = @{ utilPct = 12; vramUsedMB = 64; vramTotalMB = 256 }; name = $marker } })
+$analyticsNetwork = @(0..300 | ForEach-Object { @{ ts = $analyticsTs + $_;
+  endpoints = @(@{ host = 'dashboard.invalid'; ok = ($_ -ne 299); ttfbMs = 120; error = $marker }); bandwidth = @{ mbps = 50 } } })
+foreach ($stream in @{ events = $analyticsEvents; system = $analyticsSystem; network = $analyticsNetwork }.GetEnumerator()) {
+  $lines = $stream.Value | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 5 }
+  [IO.File]::AppendAllLines((Join-Path $telemetryDir "$($stream.Key)-$analyticsDay.jsonl"), [string[]]$lines)
+}
 $server = Start-Process @dashboardProcess
 try {
   $httpState = $null
@@ -729,7 +750,7 @@ try {
     $missing = Invoke-WebRequest -Uri "$dashboardUrl/missing" -SkipHttpErrorCheck @dashboardWeb
     Check 'dashboard returns 404 for unknown paths' ($missing.StatusCode -eq 404)
     $detail = Invoke-RestMethod -Uri "$dashboardUrl/api/state?job=$($dashboardJob.id)" -ResponseHeadersVariable detailHeaders @dashboardWeb
-    Check 'dashboard loads brief and result for a known job' ($detail.detail.id -eq $dashboardJob.id -and
+    Check 'dashboard loads brief and result for a known job' ($detail.detail.id -eq $dashboardJob.id -and $detail.detail.job.id -eq $dashboardJob.id -and
       [bool]$detail.detail.brief -and [bool]$detail.detail.result)
     Check 'dashboard state is not cached' ($detailHeaders['Cache-Control'] -contains 'no-store')
     $invalid = Invoke-RestMethod -Uri "$dashboardUrl/api/state?job=../x" @dashboardWeb
@@ -738,6 +759,36 @@ try {
     Check 'dashboard returns 403 for a rejected Host header' ($badHost.StatusCode -eq 403) "$($badHost.StatusCode)"
     $foreignHost = Invoke-WebRequest -Uri "$dashboardUrl/api/state" -Headers @{ Host = "other.invalid:$dashboardPort" } -SkipHttpErrorCheck @dashboardWeb
     Check 'a foreign Host cannot read dashboard state' ($foreignHost.StatusCode -in 400, 403, 404) "$($foreignHost.StatusCode)"
+    Check 'dashboard page contains the Analytics section' ($html.Content -match 'id="analytics"')
+    $analyticsResponse = Invoke-WebRequest -Uri "$dashboardUrl/api/analytics?since=7d" @dashboardWeb
+    $analytics = ConvertFrom-Json -InputObject $analyticsResponse.Content -AsHashtable
+    $keys = 'since', 'generatedTs', 'durations', 'phases', 'queueWait', 'tokensPerSec', 'system', 'jobMarkers', 'network', 'bandwidth', 'slowJobs', 'scorecard'
+    Check 'dashboard analytics serves the complete JSON shape without caching or private text' (
+      $analyticsResponse.StatusCode -eq 200 -and $analyticsResponse.Headers['Content-Type'] -match '^application/json' -and
+      $analyticsResponse.Headers['Cache-Control'] -contains 'no-store' -and $analytics.Keys.Count -eq $keys.Count -and
+      @($keys | Where-Object { -not $analytics.Contains($_) }).Count -eq 0 -and $analytics.since -eq '7d' -and
+      $analytics.generatedTs -gt $analyticsTs -and $analyticsResponse.Content -notmatch [regex]::Escape($marker))
+    $samples = ($analytics.network | Where-Object host -eq 'dashboard.invalid').samples
+    Check 'dashboard analytics counts synthetic jobs and downsamples telemetry' (
+      @($analytics.durations | Where-Object { $_.tier -eq 'hard' -and $_.provider -eq 'codex' -and 1000 -in $_.values -and 60000 -in $_.values }).Count -eq 1 -and
+      @($analytics.phases | Where-Object { $_.jobId -eq $analyticsId -and $_.phases.worker_run -eq 500 }).Count -eq 1 -and
+      @($analytics.queueWait | Where-Object { $_.ts -eq $analyticsTs + 1000 -and $_.ms -eq 125 }).Count -eq 1 -and
+      @($analytics.tokensPerSec | Where-Object { $_.model -eq $analyticsModel -and $_.median -eq 20 -and $_.samples -eq 1 }).Count -eq 1 -and
+      @($analytics.jobMarkers | Where-Object jobId -eq $analyticsId).Count -eq 1 -and
+      @($analytics.scorecard | Where-Object { $_.model -eq $analyticsModel -and $_.category -eq 'research' -and $_.jobs -eq 1 }).Count -eq 1 -and
+      @($analytics.slowJobs | Where-Object { $_.jobId -eq "$analyticsId-slow" -and 'queue' -in $_.causes.rule }).Count -eq 1 -and
+      $analytics.system.Count -eq 300 -and @($analytics.system | Where-Object gpuUtilPct -eq 12).Count -gt 0 -and
+      $samples.Count -eq 300 -and $samples[0].ttfbMs -eq 120 -and -not $samples[-1].ok -and $analytics.bandwidth.Count -eq 300)
+    $short = Invoke-RestMethod -Uri "$dashboardUrl/api/analytics?since=24h" @dashboardWeb
+    Check 'dashboard analytics time window excludes older samples' ($analyticsId -notin $short.jobMarkers.jobId -and 'dashboard.invalid' -notin $short.network.host)
+    foreach ($badSince in 'bogus', '0h', '91d', '2161h') {
+      $badAnalytics = Invoke-WebRequest -Uri "$dashboardUrl/api/analytics?since=$badSince" -SkipHttpErrorCheck @dashboardWeb
+      Check "dashboard analytics rejects since=$badSince" ($badAnalytics.StatusCode -eq 400 -and $badAnalytics.Content -eq 'Bad since')
+    }
+    $badAnalyticsHost = Invoke-WebRequest -Uri "$dashboardUrl/api/analytics?since=7d" -Headers @{ Host = "127.0.0.1:0$dashboardPort" } -SkipHeaderValidation -SkipHttpErrorCheck @dashboardWeb
+    Check 'dashboard analytics returns 403 for a rejected Host header' ($badAnalyticsHost.StatusCode -eq 403) "$($badAnalyticsHost.StatusCode)"
+    $foreignAnalytics = Invoke-WebRequest -Uri "$dashboardUrl/api/analytics?since=7d" -Headers @{ Host = "other.invalid:$dashboardPort" } -SkipHttpErrorCheck @dashboardWeb
+    Check 'a foreign Host cannot read dashboard analytics' ($foreignAnalytics.StatusCode -in 400, 403, 404) "$($foreignAnalytics.StatusCode)"
   }
 } catch {
   Check 'dashboard HTTP checks complete' $false $_.Exception.Message
@@ -759,6 +810,143 @@ try {
   if (-not $server.HasExited) { $server.Kill(); $server.WaitForExit() }
   $server.Dispose()
 }
+
+Write-Output '=== verdicts and analytics ==='
+$analyze = Join-Path $crew 'crew-analyze.ps1'
+$fixtureTime = [DateTimeOffset]::UtcNow.AddHours(-14)
+$privateName = 'fixture-private-name-724'; $privateReason = 'fixture-private-verdict-724'
+function Add-TestAnalyticsEvent([string]$Stream, $Entry, [long]$Timestamp) {
+  $Entry.ts = $Timestamp
+  $day = [DateTimeOffset]::FromUnixTimeMilliseconds($Timestamp).ToString('yyyyMMdd')
+  $line = ($Entry | ConvertTo-Json -Depth 8 -Compress) + [char]10
+  [IO.File]::AppendAllText((Join-Path $telemetryDir "$Stream-$day.jsonl"), $line)
+}
+function New-TestAnalyticsJob([string]$Id, [string]$Model, [string]$Tier, [long]$Total, [long]$Start,
+  [hashtable]$Fields = @{}, [hashtable]$Phases = @{}, [hashtable]$Event = @{}) {
+  $provider = if ($Tier -in 'local', 'local-plus') { 'ollama' } else { 'codex' }
+  $record = @{
+    id = $Id; name = $privateName; repo = $privateName; session = $privateName; reason = $privateReason
+    model = $Model; tier = $Tier; category = 'summary'; status = 'done'; provider = $provider
+    started = [DateTimeOffset]::FromUnixTimeMilliseconds($Start).ToString('o')
+    ended = [DateTimeOffset]::FromUnixTimeMilliseconds($Start + $Total).ToString('o')
+    telemetry = @{ totalMs = $Total; phases = $Phases }
+  } + $Fields
+  $folder = Join-Path $script:RunsDir $Id
+  $null = [IO.Directory]::CreateDirectory($folder)
+  [IO.File]::WriteAllText((Join-Path $folder 'job.json'), ($record | ConvertTo-Json -Depth 8))
+  Add-TestAnalyticsEvent 'events' @{ type = 'job.started'; jobId = $Id; model = $Model; provider = $provider; tier = $Tier } $Start
+  if ($Phases.worker_run) {
+    Add-TestAnalyticsEvent 'events' @{ type = 'phase.end'; jobId = $Id; name = 'worker_run'; durationMs = $Phases.worker_run } ($Start + $Phases.worker_run)
+  }
+  Add-TestAnalyticsEvent 'events' (@{ type = 'job.ended'; jobId = $Id; totalMs = $Total; name = $privateName; reason = $privateReason } + $Event) ($Start + $Total)
+}
+
+for ($sample = 0; $sample -lt 24; $sample++) {
+  New-TestAnalyticsJob "fixture-fast-$sample" 'fixture-speed' 'review' 1000 ($fixtureTime.ToUnixTimeMilliseconds()) @{} @{} @{ tokensPerSec = 100 }
+}
+$expectedCauses = @{
+  'fixture-queue' = @('queue'); 'fixture-gpu' = @('gpu-spill'); 'fixture-model' = @('slow-model', 'throttling', 'battery')
+  'fixture-network' = @('network'); 'fixture-lock' = @('contention')
+}
+$offset = 0
+foreach ($id in $expectedCauses.Keys | Sort-Object) {
+  $offset += 40
+  $start = $fixtureTime.AddMinutes($offset).ToUnixTimeMilliseconds()
+  $phases = @{ worker_run = 80000 }; $event = @{ tokensPerSec = 100 }
+  switch ($id) {
+    'fixture-queue' {
+      $event.queueWaitMs = 70000
+      Add-TestAnalyticsEvent 'events' @{ type = 'job.queued'; jobId = $id; reason = 'codex_limit' } ($start - 70000)
+    }
+    'fixture-gpu' { $event.ollamaPsAfter = @(@{ name = 'fixture-speed'; sizeMB = 20; vramMB = 10 }) }
+    'fixture-model' {
+      $event.tokensPerSec = 10
+      Add-TestAnalyticsEvent 'system' @{ gpu = @{ tempC = 83 }; power = @{ onAC = $false; plan = $privateName } } ($start + 10000)
+    }
+    'fixture-network' {
+      Add-TestAnalyticsEvent 'network' @{ endpoints = @(@{ host = 'api.openai.com'; ok = $false; error = $privateReason }) } ($start - 10000)
+    }
+    'fixture-lock' { $phases.lock_wait = 25000 }
+  }
+  New-TestAnalyticsJob $id 'fixture-speed' 'review' 120000 $start @{} $phases $event
+}
+$summary = pwsh -NoProfile -File $analyze -Since 36h -Json | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+foreach ($id in $expectedCauses.Keys) {
+  $found = $summary.slowest | Where-Object id -eq $id
+  Check "analyzer identifies causes for $id" (($found.causes.rule -join ',') -eq ($expectedCauses[$id] -join ','))
+}
+Check 'summary reports timing and requeue rate' ($summary.tiers.review.median -eq 1000 -and $summary.tiers.review.p90 -gt 1000 -and $summary.requeueRate -gt 0)
+$detail = pwsh -NoProfile -File $analyze -Job fixture-model -Json | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+Check 'job JSON includes event offsets, phase bars and snapshots' ($detail.timeline[0].offsetMs -eq 0 -and $detail.timeline[-1].offsetMs -eq 120000 -and
+  $detail.phaseBars[0].durationMs -eq 80000 -and $detail.system[0].gpu.tempC -eq 83)
+
+$env:CREW_TELEMETRY = '1'
+try {
+  $out = pwsh -NoProfile -File $jobsScript -Verdict fixture-model -Result rejected -Reason $privateReason 2>&1 | Out-String
+  Check 'verdict accepts a known job and result' ($LASTEXITCODE -eq 0) $out
+  $out = pwsh -NoProfile -File $jobsScript -Verdict fixture-model -Result accepted-with-fixes -Reason $privateReason -TestsPassed 2>&1 | Out-String
+  $record = Read-CrewJobs | Where-Object id -eq 'fixture-model'
+  $reviews = @(Read-TestTelemetry 'events' | Where-Object { $_.jobId -eq 'fixture-model' -and $_.type -eq 'job.reviewed' })
+  Check 're-verdict overwrites job.json and appends a redacted event' ($LASTEXITCODE -eq 0 -and $record.verdict.result -eq 'accepted-with-fixes' -and
+    $record.verdict.reason -eq $privateReason -and $record.verdict.testsPassed -and $record.verdict.ts -gt 0 -and $reviews.Count -eq 2 -and
+    $reviews[-1].result -eq 'accepted-with-fixes' -and $reviews[-1].testsPassed -and $reviews[-1].reasonCode -and -not $reviews[-1].reason) $out
+  $out = pwsh -NoProfile -File $jobsScript -Verdict fixture-model -Result invalid 2>&1 | Out-String
+  Check 'verdict rejects an invalid result with exit 4' ($LASTEXITCODE -eq 4) $out
+  $out = pwsh -NoProfile -File $jobsScript -Verdict fixture-missing -Result rejected 2>&1 | Out-String
+  Check 'verdict rejects an unknown job with exit 4' ($LASTEXITCODE -eq 4) $out
+} finally { $env:CREW_TELEMETRY = '0' }
+
+$cfg = Read-CrewConfig
+$scoreFixtures = @(
+  @{ model = 'fixture-reliable'; clean = 5; jobs = 5; expected = 'reliable' },
+  @{ model = 'fixture-review'; clean = 3; jobs = 5; expected = 'use-with-review' },
+  @{ model = $cfg.tiers.local.model; clean = 1; jobs = 5; expected = 'avoid' },
+  @{ model = 'fixture-insufficient'; clean = 2; jobs = 2; expected = 'not-enough-data' },
+  @{ model = 'fixture-guard'; clean = 5; jobs = 5; expected = 'use-with-review'; guard = $true }
+)
+foreach ($fixture in $scoreFixtures) {
+  for ($sample = 0; $sample -lt $fixture.jobs; $sample++) {
+    $result = if ($sample -lt $fixture.clean) { 'accepted' } elseif ($sample -eq $fixture.clean) { 'accepted-with-fixes' } else { 'rejected' }
+    $fields = @{ verdict = @{ result = $result; reason = $privateReason }; tokens = 100 }
+    if ($fixture.guard -and $sample -eq 0) { $fields.outOfScope = @($privateName); $fields.bomStripped = @($privateName) }
+    New-TestAnalyticsJob "fixture-score-$($fixture.model -replace '[^a-z0-9-]', '-')-$sample" $fixture.model 'local' 2000 ($fixtureTime.ToUnixTimeMilliseconds()) $fields @{ worker_run = 1000 }
+  }
+}
+New-TestAnalyticsJob 'fixture-unreviewed' 'fixture-reliable' 'local' 2000 ($fixtureTime.ToUnixTimeMilliseconds())
+$scorecard = pwsh -NoProfile -File $analyze -Scorecard -Json | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+foreach ($fixture in $scoreFixtures) {
+  $score = $scorecard.entries | Where-Object { $_.model -eq $fixture.model -and $_.category -eq 'summary' }
+  Check "scorecard rates $($fixture.model) as $($fixture.expected)" ($score.verdict -eq $fixture.expected -and
+    $score.verdicted -eq $fixture.jobs -and $score.cleanRate -eq ($fixture.clean / $fixture.jobs) -and
+    $score.acceptanceRate -eq ([math]::Min($fixture.clean + 1, $fixture.jobs) / $fixture.jobs))
+}
+Check 'unverdicted jobs count for time but not acceptance; guard paths count as violations' (
+  ($scorecard.entries | Where-Object model -eq 'fixture-reliable').jobs -eq 6 -and
+  ($scorecard.entries | Where-Object model -eq 'fixture-guard').guardViolationsPerJob -eq 0.4 -and $scorecard.trend.Count -gt 0)
+$weekly = pwsh -NoProfile -File $analyze -Weekly -Json | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+Check 'weekly JSON reports local work and usage' ($weekly.localJobs -gt 0 -and $weekly.estimatedCodexTimeSavedMs -gt 0 -and $weekly.usage.Contains('codex'))
+
+foreach ($extension in 'json', 'zip') {
+  $bundle = Join-Path $env:HOME "crew-export.$extension"
+  $receipt = pwsh -NoProfile -File $analyze -Export $bundle -Json | ConvertFrom-Json -AsHashtable -ErrorAction Stop
+  $exportText = if ($extension -eq 'zip') {
+    $zip = [IO.Compression.ZipFile]::OpenRead($bundle)
+    try {
+      $reader = [IO.StreamReader]::new($zip.GetEntry('telemetry.json').Open())
+      try { $reader.ReadToEnd() } finally { $reader.Dispose() }
+    } finally { $zip.Dispose() }
+  } else { Get-Content -LiteralPath $bundle -Raw }
+  $exportData = ConvertFrom-Json -InputObject $exportText -AsHashtable -ErrorAction Stop
+  Check "$extension export keeps job IDs but drops private text" ($receipt.jobs -gt 0 -and 'fixture-model' -in $exportData.jobs.id -and
+    $exportText -notmatch "$privateName|$privateReason|codex_limit|api.openai.com")
+}
+
+$cfg.routing.useScorecard = $true
+[IO.File]::WriteAllText($configFile, ($cfg | ConvertTo-Json -Depth 8))
+$out = pwsh -NoProfile -File $task -Name 'scorecard routing fixture' -Repo $work -Mode read -Tier local -Category summary -BriefFile (Join-Path $env:HOME 'brief.md') 2>&1 | Out-String
+$routed = Read-CrewJobs | Where-Object name -eq 'scorecard routing fixture'
+Check 'scorecard avoidance routes a local job to Codex bulk' ($LASTEXITCODE -eq 0 -and $routed.provider -eq 'codex' -and
+  $routed.tier -eq 'bulk' -and $routed.routingReason -eq 'scorecard-avoid') $out
 
 Write-Output '=== uninstall ==='
 $un = pwsh -NoProfile -File (Join-Path $Pkg 'uninstall.ps1') -RemoveFiles 2>&1 | Out-String

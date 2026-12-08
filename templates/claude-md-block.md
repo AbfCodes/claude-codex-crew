@@ -57,7 +57,7 @@ In a terminal-only session, tell the user when the five-hour window resets inste
 ### 3. Always go through the runner, never `codex exec` directly
 
 ```
-crew run -Name "<short task name>" -Repo "<repo or folder>" -Mode <read|review|write|write-inplace> -Tier <local|local-plus|bulk|standard|review|hard> -BriefFile "<scratchpad>/brief-<task>.md" -Session "<project name>" [-Queue] [-NoLocal] [-AllowedFiles "<path1>,<glob2>"]
+crew run -Name "<short task name>" -Repo "<repo or folder>" -Mode <read|review|write|write-inplace> -Tier <local|local-plus|bulk|standard|review|hard> -BriefFile "<scratchpad>/brief-<task>.md" -Session "<project name>" [-Category docs|tests|feature|bugfix|refactor|review|summary|research] [-Queue] [-NoLocal] [-AllowedFiles "<path1>,<glob2>"]
 ```
 
 The runner picks model and effort from the tier and the sandbox from the mode, enforces
@@ -105,9 +105,12 @@ Exit codes: 0 done, 1 failed, 2 timed out, 3 refused by a limit, 4 bad input,
    files. Meanwhile write the next brief or review a finished job.
 4. Read the result and check `outOfScope` and `bomStripped` in `job.json`. For write jobs read the whole diff (`git -C <worktree> diff --cached`),
    run the tests, then `git -C <repo> apply --3way <patch>` or reject it. Never apply unread.
-5. Wrong work: rerun with a sharper brief, at most twice.
-6. Clean up with `crew clean <id>`.
-7. Report a short table: job ID, task, model, outcome (applied, rejected, info), what Claude checked.
+5. Record a verdict for every reviewed job, including read and review jobs:
+   `crew verdict <id> -Result accepted|accepted-with-fixes|rejected [-Reason "<why>"] [-TestsPassed]`.
+   The model scorecard (`crew analyze -Scorecard`) learns from these.
+6. Wrong work: rerun with a sharper brief, at most twice.
+7. Clean up with `crew clean <id>`.
+8. Report a short table: job ID, task, model, outcome (applied, rejected, info), verdict, what Claude checked.
 
 ### 5. Definition of done (every change, whoever wrote it)
 - Small, focused diffs that follow the project's existing style, structure and names.

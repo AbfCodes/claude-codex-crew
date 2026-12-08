@@ -20,6 +20,7 @@
     "probeTimeoutSec": 5,
     "endpoints": ["https://api.openai.com", "https://chatgpt.com", "https://api.anthropic.com", "https://github.com"]
   },
+  "scorecard": { "minJobs": 5, "reliableCleanPct": 80, "reviewPct": 50 },
   "routing": {
     "claudeSaverAt": 60,
     "claudeCriticalAt": 85,
@@ -28,7 +29,8 @@
     "codexStopAt": 98,
     "localFallback": true,
     "weeklyPaceMargin": 10,
-    "localFirst": true
+    "localFirst": true,
+    "useScorecard": false
   },
   "tiers": {
     "local":    { "provider": "ollama", "baseModel": "qwen3.5:4b", "model": "crew-qwen3.5-4b:latest", "contextTokens": 32768, "effort": "medium", "timeoutMin": 15 },
