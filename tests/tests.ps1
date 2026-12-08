@@ -638,6 +638,11 @@ $q = pwsh -NoProfile -File $task -Name 'queued test' -Repo $work -Mode read -Tie
 Check 'queued (exit 6)' ($LASTEXITCODE -eq 6) $q
 $optedOut = Read-CrewJobs | Where-Object name -eq 'queued test'
 Check 'queue persists telemetry opt-out' ($optedOut.telemetryOptOut -eq $true)
+# Simulate a record queued before telemetry existed: no category fields.
+$legacyRecord = Join-Path $optedOut.dir 'job.json'
+$legacyJob = Get-Content -LiteralPath $legacyRecord -Raw | ConvertFrom-Json -AsHashtable
+$legacyJob.Remove('category'); $legacyJob.Remove('categoryInferred')
+Write-CrewFileAtomic -Path $legacyRecord -Text ($legacyJob | ConvertTo-Json -Depth 5)
 $startedBy = (Get-Date).AddSeconds(15)
 do {
   $running = (Test-Path -LiteralPath $dispatchLog) -and (Test-CrewDispatcherRunning)
@@ -664,7 +669,7 @@ do {
 } while (-not $doneBoth -and (Get-Date) -lt $deadline)
 Check 'queued and requeued jobs ran after reset' $doneBoth (Get-Content (Join-Path $crew 'dispatcher.log') -Raw)
 $resumed = $j | Where-Object { $_.name -eq 'queued test' }
-Check 'queued retry preserves NoLocal' ($resumed.status -eq 'done' -and $resumed.noLocal -and $resumed.provider -eq 'codex')
+Check 'queued retry preserves NoLocal and resumes a record without a category' ($resumed.status -eq 'done' -and $resumed.noLocal -and $resumed.provider -eq 'codex' -and $resumed.category)
 Check 'queued retry preserves the allowlist' ($resumed.allowedFiles.Count -eq 1 -and $resumed.allowedFiles[0] -ceq 'a.py')
 $limitRetry = $j | Where-Object name -eq 'limit test'
 Check 'limit retry adds active time and measures queue wait' ($limitRetry.telemetry.totalMs -ge ($firstAttempt.telemetry.activeMs + $limitRetry.telemetry.phases.worker_run) -and $limitRetry.telemetry.queueWaitMs -gt 0)

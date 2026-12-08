@@ -255,7 +255,7 @@ if ($RunQueued) {
   $gitTop = $saved.gitTop
   $attempts = [int]$saved.attempts
   $queuedAt = $saved.queuedAt
-  $Category = $saved.category
+  if ($saved.category) { $Category = $saved.category }
   if ($saved.fallbackFrom) { $Tier = $saved.fallbackFrom }
   $NoLocal = [bool]$saved.noLocal
   $allowedPatterns = @($saved.allowedFiles | Where-Object { $_ })
