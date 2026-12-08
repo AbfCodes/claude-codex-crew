@@ -382,13 +382,13 @@ function Write-CrewNetworkSnapshot([ValidateSet('codex_start', 'heartbeat')][str
               'tcp' {
                 $probe.tcp.Dispose(); $probe.tcp = $null
                 $result.tcpMs = $probe.timer.ElapsedMilliseconds; $result.error = 'http'
-                Start-CrewHttpProbe $client $probe $cancel.Token ([Net.Http.HttpMethod]::Head)
+                Start-CrewHttpProbe -Client $client -Probe $probe -Token $cancel.Token -Method ([Net.Http.HttpMethod]::Head)
               }
               'http' {
                 try {
                   if ($probe.request.Method -eq [Net.Http.HttpMethod]::Head -and [int]$value.StatusCode -in 405, 501) {
                     $probe.request.Dispose()
-                    Start-CrewHttpProbe $client $probe $cancel.Token ([Net.Http.HttpMethod]::Get)
+                    Start-CrewHttpProbe -Client $client -Probe $probe -Token $cancel.Token -Method ([Net.Http.HttpMethod]::Get)
                   } else {
                     $result.ttfbMs = $probe.timer.ElapsedMilliseconds; $result.ok = $value.IsSuccessStatusCode
                     $result.error = if (-not $result.ok) { 'http_status' }
@@ -411,7 +411,7 @@ function Write-CrewNetworkSnapshot([ValidateSet('codex_start', 'heartbeat')][str
         }
       }
       $sample.endpoints = @($probes | ForEach-Object { $_.result })
-      if ($Reason -eq 'heartbeat' -and -not $sample.offline) { $sample.bandwidth = Get-CrewBandwidthSample $Cfg $client $timeout }
+      if ($Reason -eq 'heartbeat' -and -not $sample.offline) { $sample.bandwidth = Get-CrewBandwidthSample -Cfg $Cfg -Client $client -Timeout $timeout }
       Write-CrewTelemetry 'network' $sample
     } finally { $cancel.Dispose(); $client.Dispose() }
   } catch { }
