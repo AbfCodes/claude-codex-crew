@@ -19,6 +19,7 @@ if (args[0] === 'login') {
     }
     if (process.env.STUB_WRITE_BOM) fs.writeFileSync(process.env.STUB_WRITE_BOM, '\uFEFFprint(2)\n');
     if (process.env.STUB_EXTRA) fs.writeFileSync(process.env.STUB_EXTRA, 'extra\n');
+    if (process.env.STUB_SECRET) fs.writeFileSync(process.env.STUB_SECRET, 'OPENAI_API_KEY=sk-proj-Q9k2X7c4E6f8A3n5B0m1Z7d5R8t2L6s4U9w3H1j0\nENTROPY_SAMPLE=G7uQk6N9p2L4s1yV8b3Rz0Tf\n');
     if (process.env.STUB_BOM_FROM) {
       const file = process.env.STUB_BOM_FROM;
       fs.writeFileSync(file, Buffer.concat([Buffer.from('\uFEFF'), fs.readFileSync(file)]));

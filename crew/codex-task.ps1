@@ -87,6 +87,55 @@ function Get-GitStatus([string]$Dir) {
   Get-GitPathList -Dir $Dir -Arguments @('status', '--porcelain', '-z', '-uall', '--no-renames')
 }
 
+function Get-InplaceDiff([string]$Dir, [string]$Entry) {
+  $path = $Entry.Substring(3)
+  $options = @('--no-color', '--no-ext-diff', '--no-textconv', '--submodule=short')
+  if ($Entry.StartsWith('?? ')) {
+    $empty = if ($IsWindows) { 'NUL' } else { '/dev/null' }
+    $diff = & git -C $Dir diff @options --no-index -- $empty "./$path" 2>$null
+    if ($LASTEXITCODE -notin 0, 1) { return }
+  } else {
+    $diff = & git --literal-pathspecs -C $Dir diff @options --no-renames HEAD -- $path 2>$null
+    if ($LASTEXITCODE -ne 0) { return }
+  }
+  return ($diff -join "`n")
+}
+
+function Get-DiffFingerprint([string]$Text) {
+  [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Text)))
+}
+
+function Get-PatchSecret([Collections.IEnumerable]$Lines, [string]$Path) {
+  $file = $null
+  $lineNumber = 0
+  foreach ($line in $Lines) {
+    if ($line.StartsWith('diff --git ')) {
+      $file = $Path; $lineNumber = 0
+    } elseif ($lineNumber -eq 0 -and -not $Path -and $line -cmatch '^\+\+\+ (?<path>.+)$') {
+      $headerPath = $Matches.path.TrimEnd("`t")
+      if ($headerPath.StartsWith('"')) {
+        $headerPath = [regex]::Replace($headerPath.Substring(1, $headerPath.Length - 2), '(?:\\[0-7]{3})+|\\[abfnrtv"\\]', {
+          param($escape)
+          if ($escape.Value.Length -eq 2) { return [regex]::Unescape($escape.Value) }
+          $bytes = foreach ($octal in [regex]::Matches($escape.Value, '[0-7]{3}')) { [Convert]::ToByte($octal.Value, 8) }
+          return [Text.Encoding]::UTF8.GetString([byte[]]$bytes)
+        })
+      }
+      if ($headerPath.StartsWith('b/')) { $file = $headerPath.Substring(2) }
+    } elseif ($line -cmatch '^@@ -\d+(?:,\d+)? \+(?<line>\d+)(?:,\d+)? @@') {
+      $lineNumber = [int]$Matches.line
+    } elseif ($file -and $lineNumber -gt 0) {
+      if ($line.StartsWith('+')) {
+        $checkEntropy = ($file -match '(?:^|/)(?:\.env(?:\.[^/]*)?|[^/]+\.env)$')
+        foreach ($finding in Get-CrewSecretMatch -Text $line.Substring(1) -CheckEntropy:$checkEntropy) {
+          @{ file = $file; line = $lineNumber; rule = $finding.rule; preview = $finding.preview }
+        }
+      }
+      if ($line.StartsWith('+') -or $line.StartsWith(' ')) { $lineNumber++ }
+    }
+  }
+}
+
 function Get-FilePrefix([IO.Stream]$Stream, [int]$Length) {
   $reader = [IO.BinaryReader]::new($Stream, [Text.Encoding]::UTF8, $true)
   try { return ,$reader.ReadBytes($Length) } finally { $reader.Dispose() }
@@ -224,12 +273,8 @@ else {
     if ($briefText.Length -gt $cfg.maxBriefChars) {
       Exit-Crew 4 "the brief is $($briefText.Length) characters; the limit is $($cfg.maxBriefChars). Point Codex at files instead of pasting them."
     }
-    $secretPatterns = @(
-      'sk-[A-Za-z0-9_-]{20,}', 'ghp_[A-Za-z0-9]{30,}', 'github_pat_[A-Za-z0-9_]{30,}',
-      'AKIA[0-9A-Z]{16}', 'xox[baprs]-[A-Za-z0-9-]{10,}', '-----BEGIN [A-Z ]*PRIVATE KEY-----'
-    )
-    foreach ($pat in $secretPatterns) {
-      if ($briefText -cmatch $pat) { Exit-Crew 4 "the brief seems to contain a secret (matches $pat). Remove it and try again." }
+    foreach ($finding in Get-CrewSecretMatch -Text $briefText) {
+      Exit-Crew 4 "the brief seems to contain a secret (matches $($finding.rule)). Remove it and try again."
     }
   }
   if ($Escalate -and $Tier -notin 'review', 'hard') { Exit-Crew 4 '-Escalate is only allowed for the review and hard tiers.' }
@@ -280,7 +325,7 @@ try {
     runnerPid = $PID; codexPid = $null; exitCode = $null; tokens = $null; attempts = $attempts
     worktree = $null; branch = $null; baseCommit = $null; repoWasDirty = $null
     filesChanged = @(); patch = $null; cleaned = $false
-    allowedFiles = $allowedPatterns; outOfScope = @(); bomStripped = @()
+    allowedFiles = $allowedPatterns; outOfScope = @(); bomStripped = @(); blockedSecrets = @()
   }
   $today = (Get-Date).ToString('yyyy-MM-dd')
 
@@ -395,6 +440,7 @@ $workDir = $Repo
 $beforeStatus = @()
 $pathComparer = if ($IsWindows) { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
 $beforePrefixes = [Collections.Generic.Dictionary[string, object]]::new($pathComparer)
+$beforeDiffs = [Collections.Generic.Dictionary[string, string]]::new($pathComparer)
 if ($gitTop) {
   $beforeStatus = @(if ($Mode -eq 'write-inplace') { Get-GitStatus -Dir $gitTop }
                    else { & git -C $gitTop status --porcelain 2>$null })
@@ -420,6 +466,8 @@ if ($Mode -eq 'write') {
 elseif ($Mode -eq 'write-inplace') {
   foreach ($entry in $beforeStatus) {
     $path = $entry.Substring(3)
+    $beforeDiff = Get-InplaceDiff -Dir $gitTop -Entry $entry
+    if ($null -ne $beforeDiff) { $beforeDiffs[$path] = Get-DiffFingerprint -Text $beforeDiff }
     $file = Get-GuardFile -Dir $gitTop -Path $path
     $beforePrefixes[$path] = [byte[]]::new(0)
     if ($file) {
@@ -547,22 +595,42 @@ if ($Mode -in 'write', 'write-inplace') {
   }
 }
 
+$secretScanFailed = $false
+$job.blockedSecrets = @()
 if ($Mode -eq 'write' -and -not $guardsFailed) {
   $excludedPaths = @($leftInPlace | ForEach-Object { ":(exclude,literal)$_" })
   & git -C $job.worktree add -A -- @excludedPaths 2>$null | Out-Null
   $job.filesChanged = @(Get-GitPathList -Dir $job.worktree -Arguments @('diff', '--cached', '--name-only', '-z', '--no-renames'))
   if ($job.filesChanged.Count -gt 0) {
     $patch = Join-Path $runDir 'changes.patch'
-    & git -C $job.worktree diff --cached --binary "--output=$patch" 2>$null
-    $job.patch = $patch
+    & git -C $job.worktree diff --cached --binary --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "--output=$patch" 2>$null
+    if ($LASTEXITCODE -eq 0) {
+      $job.patch = $patch
+      try { $job.blockedSecrets = @(Get-PatchSecret -Lines ([IO.File]::ReadLines($patch))) }
+      catch { $secretScanFailed = $true }
+    } else { $secretScanFailed = $true }
   }
 }
 elseif ($Mode -eq 'write-inplace') {
   $afterStatus = @(Get-GitStatus -Dir $gitTop)
-  $job.filesChanged = @($afterStatus | Where-Object { $_ -cnotin $beforeStatus } | ForEach-Object { $_.Substring(3) } | Select-Object -Unique)
+  $job.filesChanged = @(foreach ($entry in $afterStatus) {
+    $path = $entry.Substring(3)
+    $diff = Get-InplaceDiff -Dir $gitTop -Entry $entry
+    if ($entry -cin $beforeStatus) {
+      if ($null -eq $diff -and -not $beforeDiffs.ContainsKey($path)) { continue }
+      if ($null -ne $diff -and $beforeDiffs.ContainsKey($path) -and $beforeDiffs[$path] -ceq (Get-DiffFingerprint -Text $diff)) { continue }
+    }
+    $path
+    if ($null -eq $diff) { $secretScanFailed = $true }
+    else {
+      try { $job.blockedSecrets += @(Get-PatchSecret -Lines ($diff -split '\r?\n') -Path $path) }
+      catch { $secretScanFailed = $true }
+    }
+  })
 }
 if ($job.status -eq 'failed' -and -not $job.reason) {
-  $job.reason = (($allLog -split "`r?`n") | Where-Object { $_ -match '(?i)error' } | Select-Object -Last 1)
+  $job.reason = if ($job.blockedSecrets.Count -or $secretScanFailed) { 'Worker failed; diagnostic output withheld.' }
+                else { ($allLog -split "`r?`n") | Where-Object { $_ -match '(?i)error' } | Select-Object -Last 1 }
 }
 if ($job.status -eq 'done') { $job.reason = $routingReason }
 Save-CrewJob
@@ -585,13 +653,21 @@ if ($Mode -in 'write', 'write-inplace') {
 if ($discarded.Count) { Write-Output "Out of scope, discarded: $($discarded -join ', ')" }
 if ($leftInPlace.Count) { Write-Output "Out of scope, left in place (not created by this job or dirty before it): $($leftInPlace -join ', ')" }
 if ($job.bomStripped.Count) { Write-Output "BOM stripped: $($job.bomStripped -join ', ')" }
+if ($secretScanFailed) { Write-Output 'Secret scan incomplete; do not apply the patch.' }
+if ($job.blockedSecrets.Count) {
+  Write-Output 'Secrets found, patch blocked:'
+  foreach ($finding in $job.blockedSecrets) { Write-Output ('  {0}:{1} {2} ({3})' -f $finding.file, $finding.line, $finding.rule, $finding.preview) }
+}
 if ($job.patch) {
   Write-Output "Patch: $($job.patch)"
   Write-Output "Review: git -C `"$($job.worktree)`" diff --cached"
-  Write-Output "Apply after review: git -C `"$gitTop`" apply --3way `"$($job.patch)`""
+  if (-not $secretScanFailed -and -not $job.blockedSecrets.Count) {
+    Write-Output "Apply after review: git -C `"$gitTop`" apply --3way `"$($job.patch)`""
+  }
 }
 Write-Output '--- Codex result ---'
-if (Test-Path -LiteralPath $resultFile) { Get-Content -LiteralPath $resultFile -TotalCount 200 }
+if ($job.blockedSecrets.Count -or $secretScanFailed) { Write-Output '(worker output withheld because it may contain secrets)' }
+elseif (Test-Path -LiteralPath $resultFile) { Get-Content -LiteralPath $resultFile -TotalCount 200 }
 else {
   Write-Output '(no final message) Last log lines:'
   ($allLog -split "`r?`n") | Where-Object { $_.Trim() } | Select-Object -Last 15

@@ -171,9 +171,39 @@ try {
   Check 'extra file discarded from worktree and patch' ($hasGuardPatch -and -not (Test-Path -LiteralPath (Join-Path $guardJob.worktree 'extra.py')) -and $guardPatch -notmatch 'extra\.py' -and $guardPatch -notmatch '\uFEFF') $guardPatch
   Check 'guarded worktree metadata lists each output' ($guardJob.filesChanged.Count -eq 1 -and $guardJob.filesChanged[0] -ceq 'a.py' -and $guardJob.bomStripped.Count -eq 1 -and $guardJob.bomStripped[0] -ceq 'a.py' -and $guardJob.outOfScope.Count -eq 1 -and $guardJob.outOfScope[0] -ceq 'extra.py')
   Check 'guarded worktree report lists both actions' ($report -match '(?m)^Out of scope, discarded: extra\.py\r?$' -and $report -match '(?m)^BOM stripped: a\.py\r?$') $report
+  Check 'secret rules ignore code that reads a token but catch quoted and .env literals' (
+    @(Get-CrewSecretMatch -Text 'token = get_token()').Count -eq 0 -and
+    @(Get-CrewSecretMatch -Text 'password = request.form["password"]').Count -eq 0 -and
+    (Get-CrewSecretMatch -Text 'password = "hunter22x"').rule -ceq 'generic-secret' -and
+    (Get-CrewSecretMatch -Text 'DB_PASSWORD=hunter22x' -CheckEntropy).rule -ceq 'generic-env-secret')
+  Check 'clean patch records an empty secret array and shows the apply command' ($guardJob.blockedSecrets -is [array] -and $guardJob.blockedSecrets.Count -eq 0 -and $report -match '(?m)^Apply after review:') $report
+
+  Remove-Item -LiteralPath Env:STUB_WRITE_BOM, Env:STUB_EXTRA
+  foreach ($mode in 'write', 'write-inplace') {
+    $env:STUB_SECRET = if ($mode -eq 'write') { 'sample.env' } else { 'secret sample.txt' }
+    if ($mode -eq 'write-inplace') {
+      Set-Content -LiteralPath (Join-Path $guardRepo $env:STUB_SECRET) -Value 'pre-existing untracked file' -Encoding utf8NoBOM
+    }
+    $name = "guard secret $mode"
+    $report = & $task @guardArgs -Mode $mode -Name $name 2>&1 | Out-String
+    $secretExit = $LASTEXITCODE
+    $secretJob = Read-CrewJobs | Where-Object { $_.name -eq $name }
+    $secretJson = Get-Content -LiteralPath (Join-Path $secretJob.dir 'job.json') -Raw
+    $firstFinding = $secretJob.blockedSecrets[0]
+    Check "$mode secret scan keeps worker success and records a masked finding" ($secretExit -eq 0 -and $secretJob.status -eq 'done' -and $firstFinding.file -ceq $env:STUB_SECRET -and $firstFinding.line -eq 1 -and $firstFinding.rule -ceq 'openai-key' -and $firstFinding.preview -ceq 'sk-p****')
+    $location = [regex]::Escape($env:STUB_SECRET)
+    Check "$mode report blocks apply and prints only masked findings" ($report -match '(?m)^Secrets found, patch blocked:' -and $report -match "${location}:1 openai-key \(sk-p\*{4}\)" -and $report -notmatch 'Apply after review:' -and ($report + $secretJson) -notmatch 'Q9k2X7c4|G7uQk6N9')
+    if ($mode -eq 'write') {
+      $entropy = $secretJob.blockedSecrets[1]
+      Check 'dotenv entropy finding points to line 2 and keeps the blocked patch' ($entropy.line -eq 2 -and $entropy.rule -ceq 'high-entropy' -and $entropy.preview -ceq 'G7uQ****' -and (Test-Path -LiteralPath $secretJob.patch -PathType Leaf))
+    } else {
+      Check 'entropy is not scanned in ordinary files' ($secretJob.blockedSecrets.Count -eq 1)
+    }
+  }
+  Remove-Item -LiteralPath (Join-Path $guardRepo $env:STUB_SECRET)
+  Remove-Item -LiteralPath Env:STUB_SECRET
 
   $env:STUB_WRITE_BOM = 'keep.txt'
-  Remove-Item -LiteralPath Env:STUB_EXTRA
   $report = & $task @guardArgs -Mode write -Name 'guard existing BOM' 2>&1 | Out-String
   $kept = Read-CrewJobs | Where-Object { $_.name -eq 'guard existing BOM' }
   Check 'committed BOM is kept without an allowlist' ($LASTEXITCODE -eq 0 -and $kept.allowedFiles.Count -eq 0 -and $kept.bomStripped.Count -eq 0 -and [Convert]::ToHexString([IO.File]::ReadAllBytes((Join-Path $kept.worktree 'keep.txt'))) -ceq "EFBBBF$expected") $report
@@ -245,7 +275,7 @@ try {
     if ($guardQueue) { Remove-Item -LiteralPath (Join-Path $guardQueue.dir 'job.json') }
   } finally { Remove-Item -LiteralPath (Join-Path $crew 'codex-limited.json') }
 } finally {
-  Remove-Item -LiteralPath Env:STUB_WRITE_BOM, Env:STUB_EXTRA, Env:STUB_BOM_FROM, Env:STUB_FORCE_ADD, Env:STUB_SLEEP -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath Env:STUB_WRITE_BOM, Env:STUB_EXTRA, Env:STUB_BOM_FROM, Env:STUB_FORCE_ADD, Env:STUB_SECRET, Env:STUB_SLEEP -ErrorAction SilentlyContinue
 }
 
 Write-Output '=== two jobs at once (locking) ==='
