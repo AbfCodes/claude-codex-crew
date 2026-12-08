@@ -1,7 +1,7 @@
 # End-to-end tests for the crew scripts. Use run.sh or run.ps1 to set up an isolated home folder.
 param([string]$Pkg)
 $ErrorActionPreference = 'Continue'
-$expectedChecks = if ($IsWindows) { 162 } else { 160 }
+$expectedChecks = if ($IsWindows) { 168 } else { 166 }
 $pass = 0; $fail = 0
 $checksRun = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
@@ -158,7 +158,7 @@ Remove-Item -LiteralPath $staleLock
 Check 'older crew config gets default dispatcher polls' ($cfg.dispatcherPollSeconds -eq 30 -and $cfg.dispatcherLimitedPollSeconds -eq 60)
 $cfg.dispatcherPollSeconds = 1
 $cfg.dispatcherLimitedPollSeconds = 1
-$cfg | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configFile
+Write-CrewFileAtomic -Path $configFile -Text ($cfg | ConvertTo-Json -Depth 6)
 Remove-Item Env:OLLAMA_HOST
 
 }
@@ -234,6 +234,10 @@ Set-Content -LiteralPath (Join-Path $guardRepo 'keep.txt') -Value 'original' -En
 $bigBytes = [Text.Encoding]::UTF8.GetBytes("caf`u{E9}`n`u{1F642}`r`n" * 7000)
 [IO.File]::WriteAllBytes((Join-Path $guardRepo 'big.txt'), $bigBytes)
 [IO.File]::WriteAllBytes((Join-Path $guardRepo 'binary.dat'), [byte[]](0x80, 0xFF, 0x41))
+[IO.File]::WriteAllText((Join-Path $guardRepo 'unicode.txt'), "· → é`n")
+[IO.File]::WriteAllText((Join-Path $guardRepo 'sections.md'), "# Keep`nfirst`n## Remove`nsecond`nthird`n")
+[IO.File]::WriteAllText((Join-Path $guardRepo 'large-edit.txt'), ('x' * 25KB))
+[IO.File]::WriteAllText((Join-Path $guardRepo 'small-edit.txt'), ('x' * 5KB))
 New-Item -ItemType Directory -Path (Join-Path $guardRepo 'app') | Out-Null
 Set-Content -LiteralPath (Join-Path $guardRepo 'app/placeholder.txt') -Value 'placeholder'
 Set-Content -LiteralPath (Join-Path $guardRepo '.gitignore') -Value 'old.log'
@@ -304,6 +308,35 @@ try {
   Check 'invalid UTF-8 is left untouched' ($LASTEXITCODE -eq 0 -and $binaryJob.bomStripped.Count -eq 0 -and [Convert]::ToHexString([IO.File]::ReadAllBytes((Join-Path $binaryJob.worktree 'binary.dat'))) -ceq 'EFBBBF80FF41') $report
 
   Remove-Item -LiteralPath Env:STUB_BOM_FROM
+  $env:STUB_MOJIBAKE = 'unicode.txt'
+  $report = & $task @guardArgs -Mode write -Name 'guard mojibake' -AllowedFiles 'unicode.txt' 2>&1 | Out-String
+  $encodingExit = $LASTEXITCODE
+  $encodingJob = Read-CrewJobs | Where-Object { $_.name -eq 'guard mojibake' }
+  Check 'mojibake is restored from HEAD and reported' ($encodingExit -eq 0 -and $encodingJob.encodingBroken -ccontains 'unicode.txt' -and -not $encodingJob.patch -and [IO.File]::ReadAllText((Join-Path $encodingJob.worktree 'unicode.txt')) -ceq "· → é`n" -and $report -match '(?m)^Encoding broken, restored: unicode\.txt') $report
+  Remove-Item -LiteralPath Env:STUB_MOJIBAKE
+
+  $dirtyUnicode = Join-Path $guardRepo 'unicode.txt'
+  [IO.File]::WriteAllText($dirtyUnicode, "dirty · → é`r`n")
+  $env:STUB_INVALID_UTF8 = 'unicode.txt'
+  $report = & $task @guardArgs -Mode write-inplace -Name 'guard dirty encoding' -AllowedFiles 'unicode.txt' 2>&1 | Out-String
+  $encodingExit = $LASTEXITCODE
+  $encodingJob = Read-CrewJobs | Where-Object { $_.name -eq 'guard dirty encoding' }
+  Check 'invalid UTF-8 restores dirty pre-job bytes' ($encodingExit -eq 0 -and $encodingJob.encodingBroken -ccontains 'unicode.txt' -and [IO.File]::ReadAllText($dirtyUnicode) -ceq "dirty · → é`r`n") $report
+  Remove-Item -LiteralPath Env:STUB_INVALID_UTF8
+  [IO.File]::WriteAllText($dirtyUnicode, "· → é`n")
+
+  $env:STUB_DELETE_LINES = 'sections.md'
+  $report = & $task @guardArgs -Mode write -Name 'guard deletion' -AllowedFiles 'sections.md' 2>&1 | Out-String
+  $deleteExit = $LASTEXITCODE
+  $deleteJob = Read-CrewJobs | Where-Object { $_.name -eq 'guard deletion' }
+  $deletion = $deleteJob.largeDeletes | Select-Object -First 1
+  Check 'large Markdown deletion is reported and kept' ($deleteExit -eq 0 -and $deletion.file -ceq 'sections.md' -and $deletion.deletedPct -eq 80 -and $deletion.headingsRemoved -ccontains '## Remove' -and $deleteJob.patch -and [IO.File]::ReadAllText((Join-Path $deleteJob.worktree 'sections.md')) -ceq "# Keep`n" -and $report -match '(?m)^Large deletions \(review before applying\): sections\.md') $report
+  $report = & $task @guardArgs -Mode write -Name 'guard allowed deletion' -AllowedFiles 'sections.md' -AllowLargeDeletes 2>&1 | Out-String
+  $deleteExit = $LASTEXITCODE
+  $deleteJob = Read-CrewJobs | Where-Object { $_.name -eq 'guard allowed deletion' }
+  Check 'AllowLargeDeletes suppresses the warning and keeps the patch' ($deleteExit -eq 0 -and $deleteJob.allowLargeDeletes -and -not $deleteJob.largeDeletes.Count -and $deleteJob.patch -and $report -notmatch 'Large deletions') $report
+  Remove-Item -LiteralPath Env:STUB_DELETE_LINES
+
   $env:STUB_WRITE_BOM = 'app/[id].tsx'
   $report = & $task @guardArgs -Mode write -Name 'guard literal brackets' -AllowedFiles 'app/[id].tsx' 2>&1 | Out-String
   $bracketJob = Read-CrewJobs | Where-Object { $_.name -eq 'guard literal brackets' }
@@ -391,7 +424,7 @@ try {
   $report = & $task @readArgs -Mode read -Name 'invalid profile' 2>&1 | Out-String
   Check 'invalid .crew.json exits 4 with a clear message' ($LASTEXITCODE -eq 4 -and $report -match 'Invalid \.crew\.json') $report
 } finally {
-  Remove-Item -LiteralPath Env:STUB_WRITE_BOM, Env:STUB_EXTRA, Env:STUB_BOM_FROM, Env:STUB_FORCE_ADD, Env:STUB_SECRET, Env:STUB_SLEEP -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath Env:STUB_WRITE_BOM, Env:STUB_EXTRA, Env:STUB_BOM_FROM, Env:STUB_FORCE_ADD, Env:STUB_SECRET, Env:STUB_SLEEP, Env:STUB_MOJIBAKE, Env:STUB_INVALID_UTF8, Env:STUB_DELETE_LINES -ErrorAction SilentlyContinue
 }
 
 }
@@ -435,7 +468,7 @@ $cfg.telemetry.endpoints = @("$ollamaUrl/sample?endpoint=private")
 $cfg.telemetry.bandwidthUrl = "$ollamaUrl/sample?bandwidth=private"
 $cfg.telemetry.probeTimeoutSec = 1
 $cfg.telemetry.enabled = $false
-$cfg | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configFile -Encoding utf8NoBOM
+Write-CrewFileAtomic -Path $configFile -Text ($cfg | ConvertTo-Json -Depth 6)
 $env:CREW_TELEMETRY = '1'
 $marker = 'unique-telemetry-private-brief-43'
 $telemetryBrief = Join-Path $env:HOME 'telemetry-brief.md'
@@ -460,7 +493,7 @@ try {
   Check 'enabled false disables all telemetry streams' (-not (Test-Path -LiteralPath $telemetryDir))
   Check 'missing telemetry config is safe under strict mode' (& { Set-StrictMode -Version Latest; Test-CrewTelemetry ([pscustomobject]@{}) })
   $cfg.telemetry.enabled = $true
-  $cfg | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configFile -Encoding utf8NoBOM
+  Write-CrewFileAtomic -Path $configFile -Text ($cfg | ConvertTo-Json -Depth 6)
   $out = pwsh -NoProfile -File $task -Name 'telemetry Codex' -Repo $work -Mode read -Tier bulk -NoLocal -BriefFile $telemetryBrief 2>&1 | Out-String
   Check 'telemetry Codex stub succeeds' ($LASTEXITCODE -eq 0) $out
   $inferred = Read-CrewJobs | Where-Object name -eq 'telemetry Codex'
@@ -565,7 +598,7 @@ try {
 } finally {
   Remove-Job $server -Force
   $env:CREW_TELEMETRY = '0'
-  Set-Content -LiteralPath $configFile -Value $telemetryConfig -NoNewline -Encoding utf8NoBOM
+  Write-CrewFileAtomic -Path $configFile -Text $telemetryConfig
   $cfg = Read-CrewConfig
 }
 
@@ -594,6 +627,12 @@ try {
   $localJob = Read-CrewJobs | Where-Object { $_.name -eq 'local-first bulk' }
   Check 'ready Ollama gets bulk by default and records local-first' ($LASTEXITCODE -eq 0 -and $localJob.tier -eq 'local' -and $localJob.fallbackFrom -eq 'bulk' -and $localJob.reason -eq 'local-first') $firstLocal
   Check 'standard prefers local-plus and hard never maps' ((Get-CrewWorkerTier $cfg 'standard' 'read' $false $false $false).localTier -eq 'local-plus' -and -not (Get-CrewWorkerTier $cfg 'hard' 'read' $false $true $true).localTier)
+  $largeRoute = Get-CrewWorkerTier $cfg 'standard' 'write' $false $false $false -GitTop $guardRepo -AllowedPatterns 'large-*.txt'
+  $smallRoute = Get-CrewWorkerTier $cfg 'standard' 'write' $false $false $false -GitTop $guardRepo -AllowedPatterns 'small-edit.txt'
+  $explicitRoute = Get-CrewWorkerTier $cfg 'local' 'write-inplace' $false $false $false -GitTop $guardRepo -AllowedPatterns 'large-edit.txt'
+  $explicitPlusRoute = Get-CrewWorkerTier $cfg 'local-plus' 'write' $false $false $false -GitTop $guardRepo -AllowedPatterns 'large-edit.txt'
+  Check '25 KB tracked glob stays on Codex and 5 KB literal may route locally' ($largeRoute.tier -eq 'standard' -and -not $largeRoute.localTier -and $largeRoute.reason -eq 'file too large for local' -and $smallRoute.localTier -eq 'local-plus')
+  Check 'large files override explicit local and local-plus requests' ($explicitRoute.tier -eq 'bulk' -and $explicitPlusRoute.tier -eq 'standard' -and $explicitRoute.reason -eq 'file too large for local' -and $explicitPlusRoute.reason -eq 'file too large for local')
   $cfg.routing.localFirst = $false
   Check 'Codex saver maps both bulk and standard with local-first off' ((Get-CrewWorkerTier $cfg 'standard' 'read' $false $true $false).localTier -eq 'local-plus' -and (Get-CrewWorkerTier $cfg 'bulk' 'read' $false $true $false).localTier -eq 'local')
   $cfg.routing.localFirst = $true
@@ -715,14 +754,14 @@ Stop-TestDispatcher
 
 . Invoke-TestSection -SectionName 'timeout kills the process tree' -SectionBody {
 $cfg | Add-Member -NotePropertyName timeoutSeconds -NotePropertyValue 5
-$cfg | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configFile
+Write-CrewFileAtomic -Path $configFile -Text ($cfg | ConvertTo-Json -Depth 6)
 $env:STUB_SLEEP = '300'
 $t = pwsh -NoProfile -File $task -Name 'timeout test' -Repo $work -Mode read -Tier bulk -BriefFile (Join-Path $env:HOME 'brief.md') -Session t 2>&1 | Out-String
 Check 'timed out (exit 2)' ($LASTEXITCODE -eq 2) $t
 $timeoutJob = Read-CrewJobs | Where-Object { $_.name -eq 'timeout test' }
 Check 'job records the seconds override and reports the effective limit' ($timeoutJob.timeoutMin -eq 10 -and $timeoutJob.timeoutSec -eq 5 -and $t -match '5-second limit') $t
 $cfg.PSObject.Properties.Remove('timeoutSeconds')
-$cfg | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configFile
+Write-CrewFileAtomic -Path $configFile -Text ($cfg | ConvertTo-Json -Depth 6)
 $deadline = (Get-Date).AddSeconds(5)
 do {
   if ($IsWindows) {

@@ -24,6 +24,8 @@
   Use forward slashes (backslashes are normalised). Matching is case-insensitive.
   If omitted, defaults to allowedPaths from .crew.json. An empty list disables
   the allowlist, but forbiddenPaths from .crew.json still applies.
+.PARAMETER AllowLargeDeletes
+  Skip the large-deletion warning for this write job.
 #>
 [CmdletBinding(DefaultParameterSetName = 'New')]
 param(
@@ -40,6 +42,7 @@ param(
   [Parameter(ParameterSetName = 'New')][switch]$Queue,
   [Parameter(ParameterSetName = 'New')][switch]$NoLocal,
   [Parameter(ParameterSetName = 'New')][string]$AllowedFiles,
+  [Parameter(ParameterSetName = 'New')][switch]$AllowLargeDeletes,
   [Parameter(ParameterSetName = 'Queued', Mandatory)][string]$RunQueued
 )
 
@@ -60,27 +63,6 @@ function Exit-Crew([int]$Code, [string]$Message) {
 function ConvertTo-ProcessArg([string]$Arg) {
   if ($Arg -match '[\s"]') { return '"' + ($Arg -replace '"', '\"') + '"' }
   return $Arg
-}
-
-function Start-GitRead([string]$Dir, [string[]]$Arguments) {
-  $startInfo = [Diagnostics.ProcessStartInfo]::new('git')
-  $startInfo.WorkingDirectory = $Dir
-  $startInfo.RedirectStandardOutput = $true
-  $startInfo.StandardOutputEncoding = [Text.Encoding]::UTF8
-  $startInfo.UseShellExecute = $false
-  $startInfo.CreateNoWindow = $true
-  foreach ($argument in $Arguments) { $startInfo.ArgumentList.Add($argument) }
-  return [Diagnostics.Process]::Start($startInfo)
-}
-
-function Get-GitPathList([string]$Dir, [string[]]$Arguments) {
-  $process = Start-GitRead -Dir $Dir -Arguments $Arguments
-  try {
-    $output = $process.StandardOutput.ReadToEnd()
-    $process.WaitForExit()
-    if ($process.ExitCode -ne 0) { throw "Could not list changed paths in $Dir." }
-    $output.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)
-  } finally { $process.Dispose() }
 }
 
 function Get-GitStatus([string]$Dir) {
@@ -162,6 +144,67 @@ function Get-GuardFile([string]$Dir, [string]$Path) {
   if (-not $fullPath) { return }
   $item = Get-Item -LiteralPath $fullPath -Force -ErrorAction SilentlyContinue
   if ($item -is [IO.FileInfo] -and -not ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $item.FullName }
+}
+
+function Get-GuardOriginal([string]$Dir, [string]$Revision, [string]$Path) {
+  if (-not $Revision) { return }
+  $entry = & git --literal-pathspecs -C $Dir ls-tree --full-tree $Revision -- $Path 2>$null
+  if ($LASTEXITCODE -ne 0 -or $entry -notmatch '^100[0-7]{3} blob ') { return }
+  $process = Start-GitRead -Dir $Dir -Arguments @('cat-file', 'blob', "${Revision}:$Path")
+  $stream = [IO.MemoryStream]::new()
+  try {
+    $process.StandardOutput.BaseStream.CopyTo($stream)
+    $process.WaitForExit()
+    return @{ bytes = $(if ($process.ExitCode -eq 0) { ,$stream.ToArray() }) }
+  } finally { $stream.Dispose(); $process.Dispose() }
+}
+
+function Get-RemovedOccurrence([string[]]$Original, [string[]]$Current) {
+  $counts = [Collections.Generic.Dictionary[string, int]]::new([StringComparer]::Ordinal)
+  foreach ($value in $Current) { if ($value) { $counts[$value]++ } }
+  foreach ($value in $Original) {
+    if (-not $value) { continue }
+    if ($counts[$value] -gt 0) { $counts[$value]-- } else { $value }
+  }
+}
+
+function Test-BrokenEncoding([byte[]]$Bytes, [string]$Original) {
+  try { $text = [Text.UTF8Encoding]::new($false, $true).GetString($Bytes) }
+  catch [Text.DecoderFallbackException] { return $true }
+  $continuation = '[\u0080-\u00BF€\u201Aƒ\u201E…†‡ˆ‰Š‹ŒŽ\u2018\u2019\u201C\u201D•–—˜™š›œžŸ]'
+  $pattern = "\uFFFD|[ÃÂ]$continuation|â$continuation$continuation|â€|Â "
+  $previous = @([regex]::Matches($Original, $pattern).Value)
+  $current = @([regex]::Matches($text, $pattern).Value)
+  return (@(Get-RemovedOccurrence -Original $current -Current $previous).Count -gt 0)
+}
+
+function Get-LargeDeletion([string]$Path, [string]$Original, [string]$Current, [double]$MaxPct) {
+  $originalLines = [regex]::Matches($Original, '[^\n]*\n|[^\n]+$').Count
+  if (-not $originalLines -or $Original -ceq $Current) { return }
+  $headingsRemoved = @()
+  if ([IO.Path]::GetExtension($Path) -in '.md', '.markdown', '.mdown', '.mkd', '.mdx') {
+    $headingsRemoved = @(Get-RemovedOccurrence -Original @([regex]::Matches($Original, '(?m)^#{1,6} [^\n]*').Value) -Current @([regex]::Matches($Current, '(?m)^#{1,6} [^\n]*').Value))
+  }
+  $deleted = $originalLines
+  if ($Current.Length) {
+    $oldFile = [IO.Path]::GetTempFileName()
+    $newFile = $null
+    try {
+      $newFile = [IO.Path]::GetTempFileName()
+      [IO.File]::WriteAllText($oldFile, $Original)
+      [IO.File]::WriteAllText($newFile, $Current)
+      $stat = & git diff --no-index --no-ext-diff --no-textconv --text --numstat -- $oldFile $newFile
+      if ($LASTEXITCODE -ne 1 -or $stat -notmatch '^\d+\t(\d+)\t') { throw "Could not count deleted lines for $Path." }
+      $deleted = [int]$Matches[1]
+    } finally {
+      [IO.File]::Delete($oldFile)
+      if ($newFile) { [IO.File]::Delete($newFile) }
+    }
+  }
+  $pct = 100.0 * $deleted / $originalLines
+  if ($pct -gt $MaxPct -or $headingsRemoved.Count) {
+    return @{ file = $Path; deletedPct = $pct; headingsRemoved = $headingsRemoved }
+  }
 }
 
 function Remove-OutOfScopeChange([string]$Dir, [string]$Path, [datetime]$JobStartUtc) {
@@ -256,8 +299,10 @@ if ($RunQueued) {
   $attempts = [int]$saved.attempts
   $queuedAt = $saved.queuedAt
   if ($saved.category) { $Category = $saved.category }
-  if ($saved.fallbackFrom) { $Tier = $saved.fallbackFrom }
+  if ($saved.requestedTier) { $Tier = $saved.requestedTier }
+  elseif ($saved.fallbackFrom) { $Tier = $saved.fallbackFrom }
   $NoLocal = [bool]$saved.noLocal
+  $AllowLargeDeletes = [bool]$saved.allowLargeDeletes
   $allowedPatterns = @($saved.allowedFiles | Where-Object { $_ })
 }
 else {
@@ -388,10 +433,11 @@ try {
   $codex = Get-CodexUsage
   $codexOut = Test-CodexLimited $codex $cfg
   $codexSaver = Test-CodexSaver $codex $cfg
-  $routing = Get-CrewWorkerTier $cfg $Tier $Mode ([bool]$NoLocal) $codexSaver $codexOut
+  $requestedTier = $Tier
+  $routing = Get-CrewWorkerTier $cfg $Tier $Mode ([bool]$NoLocal) $codexSaver $codexOut -GitTop $gitTop -AllowedPatterns $allowedPatterns
   $Tier = $routing.tier
   $models = $null
-  $routingReason = $null
+  $routingReason = if (-not $routing.localTier) { $routing.reason }
   if ($routing.localTier -or (Get-CrewTierProvider $cfg $Tier) -eq 'ollama') { $models = Test-OllamaReady $cfg }
   if ($routing.localTier -and $null -ne $models) {
     $fallbackFrom = $Tier; $Tier = $routing.localTier; $routingReason = $routing.reason
@@ -407,12 +453,13 @@ try {
     id = $id; name = $Name; session = $Session; repo = $Repo; gitTop = $gitTop
     mode = $Mode; tier = $Tier; provider = $provider; fallbackFrom = $fallbackFrom; model = $model; effort = $effort; timeoutMin = $timeout; timeoutSec = $timeoutSec
     category = $Category; categoryInferred = $categoryInferred
-    timeoutRequested = $TimeoutMin; escalate = [bool]$Escalate; base = $Base; noLocal = [bool]$NoLocal; routingReason = $routingReason
+    timeoutRequested = $TimeoutMin; escalate = [bool]$Escalate; base = $Base; noLocal = [bool]$NoLocal; routingReason = $routingReason; requestedTier = $requestedTier
     status = 'starting'; reason = $null; queuedAt = $queuedAt; started = (Get-Date).ToString('s'); ended = $null; durationSec = $null
     runnerPid = $PID; codexPid = $null; exitCode = $null; tokens = $null; attempts = $attempts
     worktree = $null; branch = $null; baseCommit = $null; repoWasDirty = $null
     filesChanged = @(); patch = $null; cleaned = $false
     profile = ($null -ne $projectProfile); allowedFiles = $allowedPatterns; forbidden = @(); outOfScope = @(); bomStripped = @(); blockedSecrets = @()
+    allowLargeDeletes = [bool]$AllowLargeDeletes; encodingBroken = @(); largeDeletes = @()
   }
   $today = (Get-Date).ToString('yyyy-MM-dd')
 
@@ -537,6 +584,7 @@ Rules for this job:
 - Touch only the files and folders the brief names. If you need to touch others, stop and explain why instead.
 - Follow the project's existing style, structure and naming. Keep the change small and readable.
 - Write text files as UTF-8 without a BOM; never use Set-Content or Out-File without -Encoding utf8NoBOM.
+- Edit files with apply_patch or an editor that keeps UTF-8; never echo or redirect file contents through cmd.
 - Add or update tests for behaviour you change when the project has tests.
 - Do not run git commit, push, checkout, switch, reset, stash or rebase, and do not change branches.
 - Do not install packages or add dependencies unless the brief says you may.
@@ -584,6 +632,7 @@ $workDir = $Repo
 $beforeStatus = @()
 $pathComparer = if ($IsWindows) { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
 $beforePrefixes = [Collections.Generic.Dictionary[string, object]]::new($pathComparer)
+$beforeFiles = [Collections.Generic.Dictionary[string, object]]::new($pathComparer)
 $beforeDiffs = [Collections.Generic.Dictionary[string, string]]::new($pathComparer)
 if ($gitTop) {
   $beforeStatus = @(if ($Mode -eq 'write-inplace') { Get-GitStatus -Dir $gitTop }
@@ -620,8 +669,18 @@ elseif ($Mode -eq 'write-inplace') {
     $file = Get-GuardFile -Dir $gitTop -Path $path
     $beforePrefixes[$path] = [byte[]]::new(0)
     if ($file) {
-      try { $beforePrefixes[$path] = Read-FilePrefix -File $file -Length 3 }
+      $beforeFiles[$path] = @{ bytes = $null }
+      try {
+        $beforePrefixes[$path] = Read-FilePrefix -File $file -Length 3
+      }
       catch [IO.IOException], [UnauthorizedAccessException] { $beforePrefixes[$path] = $null }
+      try {
+        if (-not ($forbiddenPatterns | Where-Object { $path -ieq $_ -or $path -like $_ }) -and
+            (-not $allowedPatterns.Count -or ($allowedPatterns | Where-Object { $path -ieq $_ -or $path -like $_ }))) {
+          $beforeFiles[$path].bytes = [IO.File]::ReadAllBytes($file)
+        }
+      }
+      catch [IO.IOException], [UnauthorizedAccessException] { }
     }
   }
 }
@@ -662,7 +721,7 @@ $job.status = 'running'; $job.attempts = $attempts + 1; Save-CrewJob
 $workerTimer = Start-CrewPhase 'worker_run' $cfg
 $t0 = Get-Date
 $window = @{}
-if ($provider -eq 'ollama') { $window.Environment = @{ CODEX_OSS_BASE_URL = "$(Get-CrewOllamaUrl $cfg)/v1" } }
+if ($provider -eq 'ollama') { $window.Environment = @{ CODEX_OSS_BASE_URL = "$(Get-CrewOllamaUrl $cfg)/v1"; PYTHONUTF8 = '1' } }
 if ($IsWindows) { $window.NoNewWindow = $true }
 $jobStartUtc = [DateTime]::UtcNow
 $proc = Start-Process -FilePath $launch.FilePath -ArgumentList $argLine -WorkingDirectory $workDir `
@@ -732,8 +791,11 @@ $discarded = @()
 $leftInPlace = @()
 $forbiddenDiscarded = @()
 $forbiddenLeftInPlace = @()
+$encodingRestored = @()
+$encodingLeftInPlace = @()
 $guardsFailed = $false
 if ($Mode -in 'write', 'write-inplace') {
+  $maxDeletePct = if ($null -eq $cfg.guards.maxDeletePct) { 30 } else { $cfg.guards.maxDeletePct }
   if ($collectTimer) { $collectTimer.Stop() }
   $guardTimer = Start-CrewPhase 'guard_check' $cfg
   try {
@@ -756,7 +818,40 @@ if ($Mode -in 'write', 'write-inplace') {
       }
     }
     foreach ($path in $changedPaths) {
-      if ($path -cnotin $guardedPaths -and (Remove-IntroducedBom -Dir $guardDir -Path $path -BeforePrefixes $beforePrefixes)) { $job.bomStripped += $path }
+      if ($path -cin $guardedPaths) { continue }
+      if (Remove-IntroducedBom -Dir $guardDir -Path $path -BeforePrefixes $beforePrefixes) { $job.bomStripped += $path }
+      $original = if ($beforePrefixes.ContainsKey($path)) { $beforeFiles[$path] }
+                  else { Get-GuardOriginal -Dir $guardDir -Revision $job.baseCommit -Path $path }
+      if ($null -eq $original) { continue }
+      $oldBytes = $original.bytes
+      if ($null -ne $oldBytes -and [Array]::IndexOf($oldBytes, [byte]0) -ge 0) { continue }
+      $file = Get-GuardFile -Dir $guardDir -Path $path
+      if ($file) {
+        try { $newBytes = [IO.File]::ReadAllBytes($file) }
+        catch [IO.IOException], [UnauthorizedAccessException] { continue }
+      }
+      elseif (-not (Test-Path -LiteralPath (Join-Path $guardDir $path))) { $newBytes = [byte[]]::new(0) }
+      else { continue }
+      if ($null -ne $oldBytes -and $oldBytes.Length -eq $newBytes.Length -and
+          [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($oldBytes)) -ceq [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($newBytes))) { continue }
+      $oldText = ''
+      if ($null -ne $oldBytes) {
+        try { $oldText = [Text.UTF8Encoding]::new($false, $true).GetString($oldBytes) }
+        catch [Text.DecoderFallbackException] { continue }
+      }
+      if ($file -and (Test-BrokenEncoding -Bytes $newBytes -Original $oldText)) {
+        $job.encodingBroken += $path
+        if ($null -ne $oldBytes) {
+          [IO.File]::WriteAllBytes($file, $oldBytes)
+          $encodingRestored += $path
+        } else { $encodingLeftInPlace += $path }
+        continue
+      }
+      if (-not $AllowLargeDeletes -and $null -ne $oldBytes -and [Array]::IndexOf($newBytes, [byte]0) -lt 0) {
+        $oldText = $oldText.TrimStart([char]0xFEFF).Replace("`r`n", "`n")
+        $newText = [Text.Encoding]::UTF8.GetString($newBytes).TrimStart([char]0xFEFF).Replace("`r`n", "`n")
+        $job.largeDeletes += @(Get-LargeDeletion -Path $path -Original $oldText -Current $newText -MaxPct $maxDeletePct)
+      }
     }
   } catch {
     $guardsFailed = $true
@@ -843,6 +938,9 @@ if ($leftInPlace.Count) { Write-Output "Out of scope, left in place (not created
 if ($forbiddenDiscarded.Count) { Write-Output "Forbidden by .crew.json, discarded: $($forbiddenDiscarded -join ', ')" }
 if ($forbiddenLeftInPlace.Count) { Write-Output "Forbidden by .crew.json, left in place (not created by this job or dirty before it): $($forbiddenLeftInPlace -join ', ')" }
 if ($job.bomStripped.Count) { Write-Output "BOM stripped: $($job.bomStripped -join ', ')" }
+if ($encodingRestored.Count) { Write-Output "Encoding broken, restored: $($encodingRestored -join ', ')" }
+if ($encodingLeftInPlace.Count) { Write-Output "Encoding broken, original unknown: $($encodingLeftInPlace -join ', ')" }
+if ($job.largeDeletes.Count) { Write-Output "Large deletions (review before applying): $($job.largeDeletes.file -join ', ')" }
 if ($secretScanFailed) { Write-Output 'Secret scan incomplete; do not apply the patch.' }
 if ($job.blockedSecrets.Count) {
   Write-Output 'Secrets found, patch blocked:'

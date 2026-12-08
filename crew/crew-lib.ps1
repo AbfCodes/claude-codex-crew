@@ -130,7 +130,46 @@ function Initialize-CrewLocalModel($Cfg, $Tier, $Models, [int]$TimeoutSeconds = 
   } finally { Remove-Item -LiteralPath $modelfile }
 }
 
-function Get-CrewWorkerTier($Cfg, [string]$Tier, [string]$Mode, [bool]$NoLocal, [bool]$CodexSaver, [bool]$CodexOut) {
+function Start-GitRead([string]$Dir, [string[]]$Arguments) {
+  $startInfo = [Diagnostics.ProcessStartInfo]::new('git')
+  $startInfo.WorkingDirectory = $Dir
+  $startInfo.RedirectStandardOutput = $true
+  $startInfo.StandardOutputEncoding = [Text.Encoding]::UTF8
+  $startInfo.UseShellExecute = $false
+  $startInfo.CreateNoWindow = $true
+  foreach ($argument in $Arguments) { $startInfo.ArgumentList.Add($argument) }
+  return [Diagnostics.Process]::Start($startInfo)
+}
+
+function Get-GitPathList([string]$Dir, [string[]]$Arguments) {
+  $process = Start-GitRead -Dir $Dir -Arguments $Arguments
+  try {
+    $output = $process.StandardOutput.ReadToEnd()
+    $process.WaitForExit()
+    if ($process.ExitCode -ne 0) { throw "Could not list paths in $Dir." }
+    $output.Split([char]0, [StringSplitOptions]::RemoveEmptyEntries)
+  } finally { $process.Dispose() }
+}
+
+function Test-CrewLargeEditFile([string]$GitTop, [string[]]$AllowedPatterns, [double]$MaxKB) {
+  if (-not $GitTop -or -not $AllowedPatterns.Count) { return $false }
+  $tracked = $null
+  foreach ($pattern in $AllowedPatterns) {
+    $paths = @($pattern)
+    if ([Management.Automation.WildcardPattern]::ContainsWildcardCharacters($pattern)) {
+      if ($null -eq $tracked) { $tracked = @(Get-GitPathList -Dir $GitTop -Arguments @('ls-files', '-z')) }
+      $paths += @($tracked | Where-Object { $_ -like $pattern })
+    }
+    foreach ($path in $paths) {
+      if ([IO.Path]::IsPathRooted($path) -or ($path -split '/') -contains '..') { continue }
+      $item = Get-Item -LiteralPath (Join-Path $GitTop $path) -Force -ErrorAction SilentlyContinue
+      if ($item -is [IO.FileInfo] -and $item.Length -gt ($MaxKB * 1KB)) { return $true }
+    }
+  }
+  return $false
+}
+
+function Get-CrewWorkerTier($Cfg, [string]$Tier, [string]$Mode, [bool]$NoLocal, [bool]$CodexSaver, [bool]$CodexOut, [string]$GitTop, [string[]]$AllowedPatterns) {
   if ($Mode -eq 'review' -and $Tier -in 'local', 'local-plus') { $Tier = 'review' }
   if ($NoLocal) {
     if ($Tier -eq 'local') { $Tier = 'bulk' }
@@ -139,7 +178,16 @@ function Get-CrewWorkerTier($Cfg, [string]$Tier, [string]$Mode, [bool]$NoLocal, 
   $target = if ($Tier -eq 'bulk') { 'local' } elseif ($Tier -eq 'standard') { 'local-plus' }
   $reason = if ($Cfg.routing.localFirst -ne $false) { 'local-first' }
             elseif ($Cfg.routing.localFallback -and ($CodexSaver -or $CodexOut)) { 'codex pressure fallback' }
-  if (-not $NoLocal -and $Mode -ne 'review' -and $reason -and $target -and (Get-CrewTierProvider $Cfg $target) -eq 'ollama') {
+  $preferLocal = -not $NoLocal -and $Mode -ne 'review' -and $reason -and $target -and (Get-CrewTierProvider $Cfg $target) -eq 'ollama'
+  $localTier = if ($preferLocal) { $target } elseif ((Get-CrewTierProvider $Cfg $Tier) -eq 'ollama') { $Tier }
+  if ($localTier -and $Mode -in 'write', 'write-inplace') {
+    $maxKB = if ($null -eq $Cfg.local.maxEditFileKB) { 20 } else { $Cfg.local.maxEditFileKB }
+    if (Test-CrewLargeEditFile -GitTop $GitTop -AllowedPatterns $AllowedPatterns -MaxKB $maxKB) {
+      $codexTier = if ($localTier -eq 'local') { 'bulk' } else { 'standard' }
+      return @{ tier = $codexTier; reason = 'file too large for local' }
+    }
+  }
+  if ($preferLocal) {
     return @{ tier = $Tier; localTier = $target; reason = $reason }
   }
   return @{ tier = $Tier }

@@ -20,6 +20,9 @@ if (args[0] === 'auth' && args[1] === 'status') {
       return;
     }
     if (process.env.STUB_WRITE_BOM) fs.writeFileSync(process.env.STUB_WRITE_BOM, '\uFEFFprint(2)\n');
+    if (process.env.STUB_MOJIBAKE) fs.writeFileSync(process.env.STUB_MOJIBAKE, 'Â· â†’ Ã©\n');
+    if (process.env.STUB_INVALID_UTF8) fs.writeFileSync(process.env.STUB_INVALID_UTF8, Buffer.from([0xC3, 0x28]));
+    if (process.env.STUB_DELETE_LINES) fs.writeFileSync(process.env.STUB_DELETE_LINES, '# Keep\n');
     if (process.env.STUB_EXTRA) fs.writeFileSync(process.env.STUB_EXTRA, 'extra\n');
     if (process.env.STUB_SECRET) fs.writeFileSync(process.env.STUB_SECRET, 'OPENAI_API_KEY=sk-proj-Q9k2X7c4E6f8A3n5B0m1Z7d5R8t2L6s4U9w3H1j0\nENTROPY_SAMPLE=G7uQk6N9p2L4s1yV8b3Rz0Tf\n');
     if (process.env.STUB_BOM_FROM) {
