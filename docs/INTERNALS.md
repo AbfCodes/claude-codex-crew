@@ -102,6 +102,12 @@ sequenceDiagram
 
 A blocked job without `-Queue` exits without running. Worktrees begin at committed `HEAD`, not the live tree's uncommitted state. `write-inplace` skips the private copy and is serialized per Git root across providers. Read and review use read-only execution. Review with no brief uses the CLI's built-in target; a custom review brief carries the target in text.
 
+### Project profile
+
+For `read`, `write` and `write-inplace`, the runner reads `.crew.json` from the source git root, before preparing any worker worktree. Invalid JSON exits with code `4`. `job.json` records a Boolean `profile` and the resolved `allowedFiles`; a queued attempt keeps those allowed paths but rereads the profile for current commands, notes and forbidden paths. The verification commands and notes are appended to `prompt.md`, not run by the runner. The profile does not change tier selection.
+
+Both write modes classify changed Git paths against `forbiddenPaths` first and record matches in `job.json` as `forbidden`. They use the same guard as out-of-scope changes, including its protection of pre-existing files in in-place mode.
+
 ## Routing decisions
 
 ```mermaid
@@ -312,6 +318,7 @@ Only the runner uses this full exit-code table. The dispatcher exits `0` when an
 | `crew/crew-lib.ps1` | Shared state, usage, routing, locking, model and process helpers. |
 | `crew/crew.ps1` | The `crew` entry point forwards arguments and exit codes to the individual scripts. |
 | `crew/crew-doctor.ps1` | `crew doctor` checks install and runtime state without changing it unless `-Fix` is passed. |
+| `crew/crew-init.ps1` | `crew init` detects the project stack and writes a starter `.crew.json` at the git root. |
 | `crew/codex-task.ps1` | `crew run`: admission, execution and artifact collection. |
 | `crew/codex-dispatch.ps1` | Background queue polling and runner launch. |
 | `crew/codex-jobs.ps1` | `crew jobs`, `crew show`, `crew clean` and `crew prune`. |

@@ -22,7 +22,8 @@
 .PARAMETER AllowedFiles
   Comma-separated repo-relative paths or PowerShell wildcard patterns for write jobs.
   Use forward slashes (backslashes are normalised). Matching is case-insensitive.
-  An empty list disables scope checking.
+  If omitted, defaults to allowedPaths from .crew.json. An empty list disables
+  the allowlist, but forbiddenPaths from .crew.json still applies.
 #>
 [CmdletBinding(DefaultParameterSetName = 'New')]
 param(
@@ -49,12 +50,6 @@ New-Item -ItemType Directory -Force -Path $RunsDir | Out-Null
 function Exit-Crew([int]$Code, [string]$Message) {
   Write-Output "CODEX-CREW: $Message"
   exit $Code
-}
-
-function Get-GitTop([string]$Dir) {
-  $top = & git -C $Dir rev-parse --show-toplevel 2>$null
-  if ($LASTEXITCODE -ne 0 -or -not $top) { return $null }
-  return [IO.Path]::GetFullPath($top.Trim())
 }
 
 function ConvertTo-ProcessArg([string]$Arg) {
@@ -257,10 +252,9 @@ if ($RunQueued) {
   $allowedPatterns = @($saved.allowedFiles | Where-Object { $_ })
 }
 else {
-  $allowedPatterns = @($AllowedFiles -split ',' | ForEach-Object { $_.Trim().Replace('\', '/') } | Where-Object { $_ })
   if (-not (Test-Path -LiteralPath $Repo -PathType Container)) { Exit-Crew 4 "folder not found: $Repo" }
   $Repo = (Resolve-Path -LiteralPath $Repo).Path
-  $gitTop = Get-GitTop $Repo
+  $gitTop = Get-CrewGitTop $Repo
   if (($Mode -in @('review', 'write', 'write-inplace')) -and -not $gitTop) {
     Exit-Crew 4 "$Mode jobs need a git repository, and $Repo is not in one."
   }
@@ -285,6 +279,17 @@ else {
   $attempts = 0
   $queuedAt = $null
 }
+
+$projectProfile = $null
+if ($Mode -in 'read', 'write', 'write-inplace') {
+  try { $projectProfile = Read-CrewProjectProfile -GitTop $gitTop }
+  catch { Exit-Crew 4 $_.Exception.Message }
+}
+if (-not $RunQueued) {
+  $allowlist = if ($PSBoundParameters.ContainsKey('AllowedFiles')) { $AllowedFiles -split ',' } else { $projectProfile.allowedPaths }
+  $allowedPatterns = @($allowlist | Where-Object { $_ } | ForEach-Object { $_.Trim().Replace('\', '/') } | Where-Object { $_ })
+}
+$forbiddenPatterns = @($projectProfile.forbiddenPaths | Where-Object { $_ } | ForEach-Object { $_.Trim().Replace('\', '/') } | Where-Object { $_ })
 
 if (-not $cfg.tiers.$Tier) { Exit-Crew 4 "tier '$Tier' is not configured in crew.json." }
 function Save-CrewJob { Write-CrewFileAtomic -Path $jobFile -Text ($job | ConvertTo-Json -Depth 5) }
@@ -325,7 +330,7 @@ try {
     runnerPid = $PID; codexPid = $null; exitCode = $null; tokens = $null; attempts = $attempts
     worktree = $null; branch = $null; baseCommit = $null; repoWasDirty = $null
     filesChanged = @(); patch = $null; cleaned = $false
-    allowedFiles = $allowedPatterns; outOfScope = @(); bomStripped = @(); blockedSecrets = @()
+    profile = ($null -ne $projectProfile); allowedFiles = $allowedPatterns; forbidden = @(); outOfScope = @(); bomStripped = @(); blockedSecrets = @()
   }
   $today = (Get-Date).ToString('yyyy-MM-dd')
 
@@ -430,6 +435,14 @@ Skip style nits. End with a one-line verdict: "ship it", "fix first" or "needs r
     }
   }
   default { $reins + "`n`n# Brief`n`n" + $briefText }
+}
+if ($null -ne $projectProfile) {
+  $prompt += "`n`n## Project profile`n"
+  $verifyCommands = @(foreach ($check in 'test', 'lint', 'typecheck', 'build') {
+    if ($projectProfile.$check) { "- ${check}: $($projectProfile.$check)" }
+  })
+  if ($verifyCommands.Count) { $prompt += "`nRun these to verify:`n" + ($verifyCommands -join "`n") + "`n" }
+  if ($projectProfile.notes) { $prompt += "`nNotes: $($projectProfile.notes)`n" }
 }
 $promptFile = Join-Path $runDir 'prompt.md'
 Set-Content -LiteralPath $promptFile -Value $prompt -Encoding utf8
@@ -571,23 +584,31 @@ if ($hitLimit) {
 
 $discarded = @()
 $leftInPlace = @()
+$forbiddenDiscarded = @()
+$forbiddenLeftInPlace = @()
 $guardsFailed = $false
 if ($Mode -in 'write', 'write-inplace') {
   try {
     $guardDir = if ($Mode -eq 'write') { $job.worktree } else { $gitTop }
     $changedPaths = @(Get-GitStatus -Dir $guardDir | ForEach-Object { $_.Substring(3) } | Select-Object -Unique)
+    $job.forbidden = @(foreach ($path in $changedPaths) {
+      if ($forbiddenPatterns | Where-Object { $path -ieq $_ -or $path -like $_ }) { $path }
+    })
     if ($allowedPatterns.Count -gt 0) {
       $job.outOfScope = @(foreach ($path in $changedPaths) {
-        if (-not ($allowedPatterns | Where-Object { $path -ieq $_ -or $path -like $_ })) { $path }
+        if ($path -cnotin $job.forbidden -and -not ($allowedPatterns | Where-Object { $path -ieq $_ -or $path -like $_ })) { $path }
       })
-      foreach ($path in $job.outOfScope) {
-        if ($beforePrefixes.ContainsKey($path)) { $leftInPlace += $path }
-        elseif (Remove-OutOfScopeChange -Dir $guardDir -Path $path -JobStartUtc $jobStartUtc) { $discarded += $path }
-        else { $leftInPlace += $path }
+    }
+    $guardedPaths = $job.forbidden + $job.outOfScope
+    foreach ($path in $guardedPaths) {
+      if (-not $beforePrefixes.ContainsKey($path) -and (Remove-OutOfScopeChange -Dir $guardDir -Path $path -JobStartUtc $jobStartUtc)) {
+        if ($path -cin $job.forbidden) { $forbiddenDiscarded += $path } else { $discarded += $path }
+      } else {
+        if ($path -cin $job.forbidden) { $forbiddenLeftInPlace += $path } else { $leftInPlace += $path }
       }
     }
     foreach ($path in $changedPaths) {
-      if ($path -cnotin $job.outOfScope -and (Remove-IntroducedBom -Dir $guardDir -Path $path -BeforePrefixes $beforePrefixes)) { $job.bomStripped += $path }
+      if ($path -cnotin $guardedPaths -and (Remove-IntroducedBom -Dir $guardDir -Path $path -BeforePrefixes $beforePrefixes)) { $job.bomStripped += $path }
     }
   } catch {
     $guardsFailed = $true
@@ -598,7 +619,7 @@ if ($Mode -in 'write', 'write-inplace') {
 $secretScanFailed = $false
 $job.blockedSecrets = @()
 if ($Mode -eq 'write' -and -not $guardsFailed) {
-  $excludedPaths = @($leftInPlace | ForEach-Object { ":(exclude,literal)$_" })
+  $excludedPaths = @(($leftInPlace + $forbiddenLeftInPlace) | ForEach-Object { ":(exclude,literal)$_" })
   & git -C $job.worktree add -A -- @excludedPaths 2>$null | Out-Null
   $job.filesChanged = @(Get-GitPathList -Dir $job.worktree -Arguments @('diff', '--cached', '--name-only', '-z', '--no-renames'))
   if ($job.filesChanged.Count -gt 0) {
@@ -652,6 +673,8 @@ if ($Mode -in 'write', 'write-inplace') {
 }
 if ($discarded.Count) { Write-Output "Out of scope, discarded: $($discarded -join ', ')" }
 if ($leftInPlace.Count) { Write-Output "Out of scope, left in place (not created by this job or dirty before it): $($leftInPlace -join ', ')" }
+if ($forbiddenDiscarded.Count) { Write-Output "Forbidden by .crew.json, discarded: $($forbiddenDiscarded -join ', ')" }
+if ($forbiddenLeftInPlace.Count) { Write-Output "Forbidden by .crew.json, left in place (not created by this job or dirty before it): $($forbiddenLeftInPlace -join ', ')" }
 if ($job.bomStripped.Count) { Write-Output "BOM stripped: $($job.bomStripped -join ', ')" }
 if ($secretScanFailed) { Write-Output 'Secret scan incomplete; do not apply the patch.' }
 if ($job.blockedSecrets.Count) {

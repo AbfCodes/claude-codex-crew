@@ -10,6 +10,7 @@ $commands = @{
   prune = 'codex-jobs.ps1'
   usage = 'crew-usage.ps1'
   doctor = 'crew-doctor.ps1'
+  init = 'crew-init.ps1'
   dashboard = 'crew-dashboard.ps1'
 }
 
@@ -35,6 +36,7 @@ Usage: crew <subcommand> [args]
   prune [-DryRun]         Prune old finished jobs
   usage [args]            Show usage or update readings and handoffs
   doctor [-Fix]           Diagnose the installation or apply safe fixes
+  init [-Path <repo>] [-Force]  Create a starter .crew.json in the git root
   dashboard [-Open]       Start the local dashboard
   version                 Print the installed version
   help                    Show this help

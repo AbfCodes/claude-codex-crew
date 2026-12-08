@@ -315,17 +315,79 @@ try {
     } finally { $lock.Dispose() }
   }
 
+  $profileFile = Join-Path $guardRepo '.crew.json'
+  @{
+    test = 'pytest'; lint = 'ruff check .'; typecheck = 'mypy .'; build = 'python -m build'
+    notes = 'Keep fixtures small.'; allowedPaths = @(' a.py ', 'app\*', '*.lock'); forbiddenPaths = @('*.lock')
+  } | ConvertTo-Json | Set-Content -LiteralPath $profileFile -Encoding utf8NoBOM
+  $env:STUB_WRITE_BOM = 'keep.txt'; $env:STUB_EXTRA = 'blocked.lock'
+  $report = & $task @guardArgs -Mode write -Name 'profile guards' 2>&1 | Out-String
+  $profileExit = $LASTEXITCODE
+  $profileJob = Read-CrewJobs | Where-Object { $_.name -eq 'profile guards' }
+  Check 'profile allowlist discards a tracked change when AllowedFiles is absent' ($profileExit -eq 0 -and $profileJob.profile -eq $true -and ($profileJob.allowedFiles -join ',') -ceq 'a.py,app/*,*.lock' -and ($profileJob.outOfScope -join ',') -ceq 'keep.txt' -and (Get-Content -LiteralPath (Join-Path $profileJob.worktree 'keep.txt')) -ceq 'original') $report
+  Check 'forbidden pattern wins over the profile allowlist' (($profileJob.forbidden -join ',') -ceq 'blocked.lock' -and -not (Test-Path -LiteralPath (Join-Path $profileJob.worktree 'blocked.lock')) -and -not $profileJob.patch -and $report -match '(?m)^Forbidden by \.crew\.json, discarded: blocked\.lock\r?$') $report
+
+  $env:STUB_WRITE_BOM = 'accepted.txt'
+  $report = & $task @guardArgs -Mode write-inplace -Name 'profile explicit allowlist' -AllowedFiles 'accepted.txt,*.lock' 2>&1 | Out-String
+  $explicitExit = $LASTEXITCODE
+  $explicitJob = Read-CrewJobs | Where-Object { $_.name -eq 'profile explicit allowlist' }
+  Check 'explicit allowlist replaces the profile default but not forbidden paths' ($explicitExit -eq 0 -and ($explicitJob.allowedFiles -join ',') -ceq 'accepted.txt,*.lock' -and ($explicitJob.filesChanged -join ',') -ceq 'accepted.txt' -and ($explicitJob.forbidden -join ',') -ceq 'blocked.lock' -and -not (Test-Path -LiteralPath (Join-Path $guardRepo 'blocked.lock'))) $report
+
+  Remove-Item -LiteralPath Env:STUB_WRITE_BOM, Env:STUB_EXTRA
+  $readArgs = $guardArgs.Clone()
+  $readArgs.Repo = Join-Path $guardRepo 'app'
+  $report = & $task @readArgs -Mode read -Name 'profile prompt' 2>&1 | Out-String
+  $profileExit = $LASTEXITCODE
+  $readJob = Read-CrewJobs | Where-Object { $_.name -eq 'profile prompt' }
+  $prompt = Get-Content -LiteralPath (Join-Path $readJob.dir 'prompt.md') -Raw
+  Check 'read job appends profile commands and notes from the git root' ($profileExit -eq 0 -and $readJob.profile -eq $true -and $prompt -match '(?s)# Brief.*## Project profile.*Run these to verify:.*test: pytest.*lint: ruff check \..*typecheck: mypy \..*build: python -m build.*Notes: Keep fixtures small\.') $prompt
+  Check 'job without a profile records false' ($guardJob.profile -eq $false)
+
   Set-CodexLimited (Get-Date).AddMinutes(5) 'test output guards'
   try {
-    $report = & $task @guardArgs -Mode write -Name 'guard queued' -AllowedFiles ' a.py, ,src\* ' -Queue 2>&1 | Out-String
+    $report = & $task @guardArgs -Mode write -Name 'guard queued' -Queue 2>&1 | Out-String
     $queueExit = $LASTEXITCODE
     $guardQueue = Read-CrewJobs | Where-Object { $_.name -eq 'guard queued' }
-    Check 'queued job saves the normalised allowlist' ($queueExit -eq 6 -and $guardQueue.status -eq 'queued' -and ($guardQueue.allowedFiles -join ',') -ceq 'a.py,src/*') $report
+    Check 'queued job saves the normalised profile allowlist' ($queueExit -eq 6 -and $guardQueue.status -eq 'queued' -and $guardQueue.profile -eq $true -and ($guardQueue.allowedFiles -join ',') -ceq 'a.py,app/*,*.lock') $report
     if ($guardQueue) { Remove-Item -LiteralPath (Join-Path $guardQueue.dir 'job.json') }
   } finally { Remove-Item -LiteralPath (Join-Path $crew 'codex-limited.json') }
+
+  Set-Content -LiteralPath $profileFile -Value '{ invalid' -Encoding utf8NoBOM
+  $report = & $task @readArgs -Mode read -Name 'invalid profile' 2>&1 | Out-String
+  Check 'invalid .crew.json exits 4 with a clear message' ($LASTEXITCODE -eq 4 -and $report -match 'Invalid \.crew\.json') $report
 } finally {
   Remove-Item -LiteralPath Env:STUB_WRITE_BOM, Env:STUB_EXTRA, Env:STUB_BOM_FROM, Env:STUB_FORCE_ADD, Env:STUB_SECRET, Env:STUB_SLEEP -ErrorAction SilentlyContinue
 }
+
+Write-Output '=== project profile init ==='
+$nodeRepo = Join-Path $env:HOME 'node-repo'
+$pythonRepo = Join-Path $env:HOME 'python-repo'
+$nodeSubdir = Join-Path $nodeRepo 'src'
+$null = [IO.Directory]::CreateDirectory($nodeSubdir)
+$null = [IO.Directory]::CreateDirectory($pythonRepo)
+git -C $nodeRepo init -q
+git -C $pythonRepo init -q
+Set-Content -LiteralPath (Join-Path $nodeRepo 'package.json') -Value '{"scripts":{"test":"vitest","lint":"eslint .","build":"vite build"}}' -Encoding utf8NoBOM
+Set-Content -LiteralPath (Join-Path $nodeRepo 'tsconfig.json') -Value '{}' -Encoding utf8NoBOM
+Set-Content -LiteralPath (Join-Path $pythonRepo 'pyproject.toml') -Value @('[tool.pytest.ini_options]', '[tool.ruff.lint]', '[tool.mypy]') -Encoding utf8NoBOM
+$nodeProfileFile = Join-Path $nodeRepo '.crew.json'
+$report = & $cli init -Path $nodeSubdir 2>&1 | Out-String
+$initExit = $LASTEXITCODE
+$nodeProfile = if (Test-Path -LiteralPath $nodeProfileFile) { Get-Content -LiteralPath $nodeProfileFile -Raw | ConvertFrom-Json }
+Check 'crew init detects Node and writes the profile at the git root' ($initExit -eq 0 -and $report -match 'Detected: Node\.js' -and $nodeProfile.test -ceq 'npm test' -and $nodeProfile.lint -ceq 'npm run lint' -and $nodeProfile.typecheck -ceq 'tsc --noEmit' -and $nodeProfile.build -ceq 'npm run build') $report
+Check 'crew init adds default forbidden paths and placeholder notes' (($nodeProfile.forbiddenPaths -join ',') -ceq '.git/*,.env,.env.*,**/*.pem' -and $nodeProfile.notes)
+
+Set-Content -LiteralPath $nodeProfileFile -Value '{"notes":"keep me"}' -Encoding utf8NoBOM
+$report = & $cli init -Path $nodeRepo 2>&1 | Out-String
+Check 'crew init refuses to overwrite without Force' ($LASTEXITCODE -eq 4 -and $report -match 'already exists' -and (Get-Content -LiteralPath $nodeProfileFile) -ceq '{"notes":"keep me"}') $report
+$report = & $cli init -Path $nodeRepo -Force 2>&1 | Out-String
+Check 'crew init overwrites with Force' ($LASTEXITCODE -eq 0 -and (Get-Content -LiteralPath $nodeProfileFile -Raw | ConvertFrom-Json).test -ceq 'npm test') $report
+
+$report = & $cli init -Path $pythonRepo 2>&1 | Out-String
+$initExit = $LASTEXITCODE
+$pythonProfileFile = Join-Path $pythonRepo '.crew.json'
+$pythonProfile = if (Test-Path -LiteralPath $pythonProfileFile) { Get-Content -LiteralPath $pythonProfileFile -Raw | ConvertFrom-Json }
+Check 'crew init detects Python and configured checks' ($initExit -eq 0 -and $report -match 'Detected: Python' -and $pythonProfile.test -ceq 'pytest' -and $pythonProfile.lint -ceq 'ruff check .' -and $pythonProfile.typecheck -ceq 'mypy .' -and -not $pythonProfile.build) $report
 
 Write-Output '=== two jobs at once (locking) ==='
 $env:STUB_SLEEP = '2'
@@ -470,7 +532,7 @@ Check 'no stray codex process left' ($left.Count -eq 0) "$($left.Count) left"
 $env:STUB_SLEEP = '0'
 
 Write-Output '=== board and status line ==='
-$b = pwsh -NoProfile -File (Join-Path $crew 'codex-jobs.ps1') -Last 30 2>&1 | Out-String
+$b = pwsh -NoProfile -File (Join-Path $crew 'codex-jobs.ps1') -Last 100 2>&1 | Out-String
 Check 'board renders provider and local slot status' ($b -match 'Codex crew' -and $b -match 'read test' -and $b -match 'Local: Ollama down, 0/1 running' -and $b -match 'local\s+local\s+crew-qwen') $b
 $e5 = [DateTimeOffset]::Now.AddHours(2).ToUnixTimeSeconds()
 $s = '{"rate_limits":{"five_hour":{"used_percentage":64,"resets_at":' + $e5 + '},"seven_day":{"used_percentage":30,"resets_at":' + $e5 + '}}}' | pwsh -NoProfile -File (Join-Path $crew 'crew-statusline.ps1') 2>&1 | Out-String

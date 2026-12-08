@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Add per-project `.crew.json` profiles for verification commands, worker notes and path guards, with `crew init` to generate a starter profile.
 - Add a single `crew` command (reports version `0.3.0-dev` until v0.3 ships) and a read-only installer health check with optional repairs via `crew doctor -Fix`.
 - Scan added lines for secrets after output guards and withhold apply instructions when a secret is found.
 

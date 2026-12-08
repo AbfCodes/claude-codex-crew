@@ -112,6 +112,27 @@ crew status
 
 Look for `Claude`, `Codex`, `Mode`, and `Queue`. A question mark means the number is not known yet. If Claude's numbers are missing or old in the desktop app, ask Claude to read and save its usage card.
 
+## Project profiles
+
+Run `crew init` in a repository, or `crew init -Path <repo>` from anywhere, to create `.crew.json` at its git root. It suggests verification commands based on Node.js, Python, Rust, Go, .NET, or PowerShell files. Review the suggestions and replace the placeholder notes. Use `-Force` only to replace an existing profile.
+
+All fields are optional. For example:
+
+```json
+{
+  "test": "npm test",
+  "lint": "npm run lint",
+  "typecheck": "tsc --noEmit",
+  "build": "npm run build",
+  "allowedPaths": ["src/*", "tests/*"],
+  "forbiddenPaths": [".git/*", ".env", ".env.*", "**/*.pem", "*.lock"],
+  "tiers": { "docs": "local-plus", "tests": "local-plus" },
+  "notes": "Keep changes small and reuse the existing test fixtures."
+}
+```
+
+Read and write jobs receive the configured commands and notes in their prompts; the runner does not execute the commands itself or use `tiers` to override routing. Claude uses the commands to verify worker diffs. For write jobs, `allowedPaths` is the default only when `-AllowedFiles` is omitted. `forbiddenPaths` always takes priority. Both lists use case-insensitive repo-relative patterns and apply to changes reported by Git. As with the allowlist, the guard leaves pre-existing dirty paths in place during `write-inplace` jobs and reports them separately.
+
 ## Open the Control Room
 
 Run `crew dashboard -Open`. Without `-Open`, paste the printed URL into your browser. If port 4777 is already in use, add `-Port 4780`.
