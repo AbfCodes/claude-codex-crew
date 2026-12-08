@@ -365,7 +365,7 @@ function Get-CrewAnalytics([string]$Since = '7d') {
   $slowest = @(if ($slow.Count) {
     $first = ($slow | ForEach-Object { $_.startTs ?? $_.requestedTs ?? $_.ts } | Measure-Object -Minimum).Minimum
     $system = @(Read-CrewAnalyticsStream 'system' $first)
-    $network = @(Read-CrewAnalyticsStream 'network' ([math]::Max(0, $first - 600000)))
+    $network = @(Read-CrewAnalyticsStream 'network' ([math]::Max(0L, $first - 600000)))
     foreach ($job in $slow) {
       $modelMedian = if ($job.model) { $models[$job.model] }
       @{
@@ -398,7 +398,7 @@ function Get-CrewJobAnalytics([string]$Id) {
   if (-not $bars.Count) { $bars = @(foreach ($phase in $job.phases.Keys) { @{ name = $phase; offsetMs = $null; durationMs = $job.phases[$phase] } }) }
   $system = @(); $network = @()
   if ($null -ne $first) {
-    $from = [math]::Max(0, $first - 600000); $to = $last + 600000
+    $from = [math]::Max(0L, $first - 600000); $to = $last + 600000
     $system = @(Read-CrewAnalyticsStream 'system' $from | Where-Object ts -le $to | Sort-Object -Property ts)
     $network = @(Read-CrewAnalyticsStream 'network' $from | Where-Object ts -le $to | Sort-Object -Property ts)
   }
