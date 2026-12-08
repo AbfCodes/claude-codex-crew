@@ -2,6 +2,7 @@
 
 ## [Unreleased]
 
+- Record local telemetry: job events with per-step timings, system snapshots and network checks under `<crew>/telemetry/`, with `-Category` on the runner and an opt-out in `crew.json`.
 - Scan added lines for secrets after output guards and withhold apply instructions when a secret is found.
 
 ## [0.2.0] - 2026-12-08

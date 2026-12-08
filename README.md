@@ -164,6 +164,10 @@ pwsh -NoProfile -File "<crew>/crew-dashboard.ps1" -Open
 
 Replace `<crew>` with the crew directory printed by the installer. The default URL is `http://127.0.0.1:4777/`; press Ctrl+C in the terminal to stop the dashboard.
 
+## Telemetry
+
+The crew keeps a local record of every job (timings for each step, tokens per second, routing, guard results), system snapshots (CPU, RAM, GPU memory, power) and network checks in `<crew>/telemetry/`, so you can see why work is slow. Nothing leaves your computer, and prompts, briefs, code, diffs and results are never stored. Turn it off with `"telemetry": { "enabled": false }` in `crew.json`. Pass `-Category` to the runner (docs, tests, feature, bugfix, refactor, review, summary, research) or let it guess from the brief.
+
 ## Customising
 
 Edit `~/.claude/codex-crew/crew.json` to change the defaults:
