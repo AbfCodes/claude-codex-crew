@@ -360,9 +360,12 @@ try {
   do {
     $systems = @(Read-TestTelemetry 'system')
     $network = @(Read-TestTelemetry 'network')
-    if ($systems.Count -ge 6 -and $network.Count -ge 2) { break }
-    Start-Sleep -Milliseconds 100
-  } while ($timer.Elapsed.TotalSeconds -lt 10)
+    $pending = @(foreach ($snapshotJob in $inferred, $explicit, $guarded) { foreach ($reason in 'job_start', 'job_end') {
+      if (-not ($systems | Where-Object { $_.jobId -eq $snapshotJob.id -and $_.reason -eq $reason })) { $reason }
+    } })
+    if (-not $pending.Count -and $network.Count -ge 2) { break }
+    Start-Sleep -Milliseconds 200
+  } while ($timer.Elapsed.TotalSeconds -lt 30)
   foreach ($snapshotJob in $inferred, $explicit, $guarded) {
     $start = $systems | Where-Object { $_.jobId -eq $snapshotJob.id -and $_.reason -eq 'job_start' }
     $end = $systems | Where-Object { $_.jobId -eq $snapshotJob.id -and $_.reason -eq 'job_end' }
