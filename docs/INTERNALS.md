@@ -165,6 +165,16 @@ The dispatcher makes a best-effort scheduling pass, not a reservation. The runne
 
 `GET /api/state?job=<id>` adds the selected run's `brief.md` and `result.md` (up to 20,000 characters each) only for an existing, exact-format ID. No route changes crew state. The default listener is `127.0.0.1:4777`; `-BindAddress ::1` selects IPv6 loopback. There are no wildcard bindings, and the handler rejects non-loopback endpoints and unexpected `Host` headers.
 
+## Telemetry
+
+`crew-telemetry.ps1` (dot-sourced by `crew-lib.ps1`) appends one JSON object per line to `<crew>/telemetry/<stream>-YYYYMMDD.jsonl` (UTC date). Every line has `ts` in Unix milliseconds. Writes open the file with shared read/write, retry once after 10 ms and are then dropped: telemetry never fails or blocks a job.
+
+- `events`: `job.requested`, `job.queued` (`reason`: `ollama_unavailable`, `local_slots`, `codex_limit`, `codex_slots`, `repo_busy`), `job.dispatched`, `job.started`, `phase.end` (`name`, `durationMs`; phases `lock_wait`, `routing`, `worktree_create`, `model_ensure`, `prompt_build`, `worker_run`, `collect`, `guard_check`, `patch_write`) and `job.ended`. `job.ended` carries status, `totalMs` (active time, carried across usage-limit retries), `queueWaitMs`, provider, model, tier, mode, category, routing reason, `fallbackFrom`, attempts, exit code, tokens, tokens per second, diff counts, patch bytes and guard counts; local jobs add `ollamaPsBefore`/`ollamaPsAfter` (`sizeMB`, `vramMB`).
+- `system`: CPU, RAM, GPU (via `nvidia-smi` when present), free disk on the crew and repo drives, AC/battery, the power plan as a built-in label or `custom`, Ollama state and running crew jobs. Written at job start and end by a detached `crew-snapshot.ps1` process (started in the crew folder), and on each heartbeat.
+- `network`: DNS, TCP and time to first byte for `telemetry.endpoints` plus the Ollama URL, probed concurrently under one deadline. `offline` reflects external endpoints only. The bandwidth download runs only from the heartbeat, at most every `bandwidthProbeMinutes`.
+
+Diff statistics come from bounded `git diff --numstat` calls with external diff and text conversion disabled. Ollama model names other than configured tier models are recorded as `other`. The heartbeat deletes dated files older than `retentionDays` (skipped when the value is not a positive integer). `telemetry.enabled: false` or `CREW_TELEMETRY=0` disables everything; the opt-out is stored on queued jobs as `telemetryOptOut`. `job.json` gains `category`, `categoryInferred` and `telemetry` (`totalMs`, `activeMs`, `queueWaitMs`, `queuedTs`, `phases`).
+
 ## Job states
 
 ```mermaid

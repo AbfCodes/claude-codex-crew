@@ -30,6 +30,7 @@ if ($IsWindows) {
 $task = Join-Path $crew 'codex-task.ps1'
 $dispatchLog = Join-Path $crew 'dispatcher.log'
 $env:STUB_SLEEP = '0'
+$env:CREW_TELEMETRY = '0'
 $portFinder = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
 $portFinder.Start()
 $ollamaUrl = "http://localhost:$($portFinder.LocalEndpoint.Port)"
@@ -50,6 +51,18 @@ function Start-TestOllama {
           $request.Response.ContentType = 'application/json'
           $request.Response.ContentLength64 = $body.Length
           $request.Response.OutputStream.Write($body, 0, $body.Length)
+        } elseif ($request.Request.Url.AbsolutePath -eq '/api/ps') {
+          $body = [Text.Encoding]::UTF8.GetBytes('{"models":[{"name":"crew-qwen3.5-4b:latest","size":2097152,"size_vram":1048576},{"name":"qwen3.5:4b"},{"name":"private-ollama-model"}]}')
+          $request.Response.ContentType = 'application/json'
+          $request.Response.ContentLength64 = $body.Length
+          $request.Response.OutputStream.Write($body, 0, $body.Length)
+        } elseif ($request.Request.Url.AbsolutePath -eq '/sample') {
+          if ($request.Request.HttpMethod -eq 'HEAD') { $request.Response.StatusCode = 405 }
+          else {
+            $body = [byte[]]::new(1024)
+            $request.Response.ContentLength64 = $body.Length
+            $request.Response.OutputStream.Write($body, 0, $body.Length)
+          }
         } else { $request.Response.StatusCode = 404 }
         $request.Response.Close()
       }
@@ -327,6 +340,148 @@ try {
   Remove-Item -LiteralPath Env:STUB_WRITE_BOM, Env:STUB_EXTRA, Env:STUB_BOM_FROM, Env:STUB_FORCE_ADD, Env:STUB_SECRET, Env:STUB_SLEEP -ErrorAction SilentlyContinue
 }
 
+Write-Output '=== local telemetry ==='
+$telemetryDir = Join-Path $crew 'telemetry'
+Check 'environment override disables telemetry' (-not (Test-Path -LiteralPath $telemetryDir))
+$telemetryConfig = Get-Content -LiteralPath $configFile -Raw
+$cfg.telemetry.endpoints = @("$ollamaUrl/sample?endpoint=private")
+$cfg.telemetry.bandwidthUrl = "$ollamaUrl/sample?bandwidth=private"
+$cfg.telemetry.probeTimeoutSec = 1
+$cfg.telemetry.enabled = $false
+$cfg | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configFile -Encoding utf8NoBOM
+$env:CREW_TELEMETRY = '1'
+$marker = 'unique-telemetry-private-brief-43'
+$telemetryBrief = Join-Path $env:HOME 'telemetry-brief.md'
+"Update the readme. $marker" | Set-Content -LiteralPath $telemetryBrief -Encoding utf8NoBOM
+
+function Read-TestTelemetry([string]$Stream, [string]$Directory = $telemetryDir) {
+  Get-ChildItem -LiteralPath $Directory -Filter "$Stream-*.jsonl" -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
+    $path = $_.FullName
+    for ($attempt = 0; $attempt -lt 3; $attempt++) {
+      try { $lines = Get-Content -LiteralPath $path -ErrorAction Stop; break }
+      catch [IO.IOException] { if ($attempt -eq 2) { throw }; Start-Sleep -Milliseconds 25 }
+    }
+    $lines | ForEach-Object { try { $_ | ConvertFrom-Json -ErrorAction Stop } catch { } }
+  }
+}
+
+$server = Start-TestOllama
+try {
+  Write-CrewSystemSnapshot -Reason heartbeat
+  Write-CrewNetworkSnapshot -Reason heartbeat
+  Write-CrewEvent -JobId 'disabled' -Type 'job.requested'
+  Check 'enabled false disables all telemetry streams' (-not (Test-Path -LiteralPath $telemetryDir))
+  Check 'missing telemetry config is safe under strict mode' (& { Set-StrictMode -Version Latest; Test-CrewTelemetry ([pscustomobject]@{}) })
+  $cfg.telemetry.enabled = $true
+  $cfg | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configFile -Encoding utf8NoBOM
+  $out = pwsh -NoProfile -File $task -Name 'telemetry Codex' -Repo $work -Mode read -Tier bulk -NoLocal -BriefFile $telemetryBrief 2>&1 | Out-String
+  Check 'telemetry Codex stub succeeds' ($LASTEXITCODE -eq 0) $out
+  $inferred = Read-CrewJobs | Where-Object name -eq 'telemetry Codex'
+  $out = pwsh -NoProfile -File $task -Name 'telemetry local' -Repo $work -Mode read -Tier local -Category research -BriefFile $telemetryBrief 2>&1 | Out-String
+  Check 'telemetry local stub succeeds' ($LASTEXITCODE -eq 0) $out
+  $explicit = Read-CrewJobs | Where-Object name -eq 'telemetry local'
+  $env:STUB_WRITE_BOM = 'telemetry-allowed.py'; $env:STUB_EXTRA = 'telemetry-extra.py'
+  try {
+    $out = pwsh -NoProfile -File $task -Name 'telemetry guarded' -Repo $repo -Mode write -Tier standard -NoLocal -BriefFile $telemetryBrief -AllowedFiles $env:STUB_WRITE_BOM 2>&1 | Out-String
+    Check 'telemetry guarded stub succeeds' ($LASTEXITCODE -eq 0) $out
+  } finally { Remove-Item -LiteralPath Env:STUB_WRITE_BOM, Env:STUB_EXTRA }
+  $guarded = Read-CrewJobs | Where-Object name -eq 'telemetry guarded'
+  $events = @(Read-TestTelemetry 'events')
+  $codexEvents = @($events | Where-Object jobId -eq $inferred.id)
+  $ended = $codexEvents | Where-Object type -eq 'job.ended'
+  $endKeys = 'status', 'totalMs', 'queueWaitMs', 'provider', 'model', 'tier', 'mode', 'category', 'routingReason', 'fallbackFrom', 'attempts', 'exitCode', 'tokens', 'tokensPerSec', 'filesChanged', 'linesAdded', 'linesRemoved', 'patchBytes', 'outOfScope', 'bomStripped'
+  $missing = @($endKeys | Where-Object { $_ -notin $ended.PSObject.Properties.Name })
+  Check 'Codex job emits lifecycle and required end fields' ($codexEvents.Count -gt 0 -and $codexEvents[0].type -eq 'job.requested' -and 'job.started' -in $codexEvents.type -and $ended.status -eq 'done' -and $missing.Count -eq 0) ($missing -join ', ')
+  $guardedEnd = $events | Where-Object { $_.jobId -eq $guarded.id -and $_.type -eq 'job.ended' }
+  Check 'end events contain numeric guard counts' ($guardedEnd.outOfScope -is [long] -and $guardedEnd.outOfScope -eq 1 -and $guardedEnd.bomStripped -is [long] -and $guardedEnd.bomStripped -eq 1 -and $ended.outOfScope -is [long] -and $ended.outOfScope -eq 0 -and $ended.bomStripped -is [long] -and $ended.bomStripped -eq 0)
+  $guardPhase = @($events | Where-Object { $_.jobId -eq $guarded.id -and $_.type -eq 'phase.end' -and $_.name -eq 'guard_check' })
+  Check 'write job records the guard_check phase once' ($guardPhase.Count -eq 1 -and $guardPhase[0].durationMs -is [long] -and $guarded.telemetry.phases.guard_check -eq $guardPhase[0].durationMs)
+  if ($guarded) { pwsh -NoProfile -File (Join-Path $crew 'codex-jobs.ps1') -Clean $guarded.id | Out-Null }
+  $phases = @($codexEvents | Where-Object type -eq 'phase.end')
+  Check 'phases reflect the read path and job.json timings' (($phases.name -join ',') -eq 'lock_wait,routing,prompt_build,worker_run,collect' -and $inferred.telemetry.phases.worker_run -eq ($phases | Where-Object name -eq 'worker_run').durationMs -and $inferred.telemetry.totalMs -gt 0 -and $inferred.telemetry.queueWaitMs -eq 0)
+  $requested = $codexEvents | Where-Object type -eq 'job.requested'
+  Check 'category is inferred from brief and saved' ($requested.category -eq 'docs' -and $requested.categoryInferred -and $inferred.category -eq 'docs' -and $inferred.categoryInferred)
+  Check 'explicit category overrides brief and sets flag false' ($explicit.category -eq 'research' -and $explicit.categoryInferred -eq $false -and (Get-CrewCategory 'test docs' 'review') -eq 'review' -and (Get-CrewCategory 'test docs' 'read') -eq 'tests')
+  $localEnd = $events | Where-Object { $_.jobId -eq $explicit.id -and $_.type -eq 'job.ended' }
+  Check 'local end event records Ollama sizes before and after' ($localEnd.ollamaPsBefore -and $localEnd.ollamaPsAfter -and $localEnd.ollamaPsBefore[0].sizeMB -eq 2 -and $localEnd.ollamaPsAfter[0].vramMB -eq 1)
+  Check 'Ollama names are limited to configured model and base model names' (($localEnd.ollamaPsAfter.name -join ',') -ceq 'crew-qwen3.5-4b:latest,qwen3.5:4b,other')
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $systems = @(Read-TestTelemetry 'system')
+    $network = @(Read-TestTelemetry 'network')
+    $pending = @(foreach ($snapshotJob in $inferred, $explicit, $guarded) { foreach ($reason in 'job_start', 'job_end') {
+      if (-not ($systems | Where-Object { $_.jobId -eq $snapshotJob.id -and $_.reason -eq $reason })) { $reason }
+    } })
+    if (-not $pending.Count -and $network.Count -ge 2) { break }
+    Start-Sleep -Milliseconds 200
+  } while ($timer.Elapsed.TotalSeconds -lt 30)
+  foreach ($snapshotJob in $inferred, $explicit, $guarded) {
+    $start = $systems | Where-Object { $_.jobId -eq $snapshotJob.id -and $_.reason -eq 'job_start' }
+    $end = $systems | Where-Object { $_.jobId -eq $snapshotJob.id -and $_.reason -eq 'job_end' }
+    Check 'background start and end system snapshots arrive with Unix ms' ($start.ts -is [long] -and $start.ollama.up -and $end.ts -is [long]) $snapshotJob.name
+  }
+  $codexStart = $network | Where-Object jobId -eq $inferred.id
+  Check 'only Codex probes network at start, without bandwidth' ($network.Count -eq 2 -and $guarded.id -in $network.jobId -and $explicit.id -notin $network.jobId -and $codexStart.reason -eq 'codex_start' -and 'bandwidth' -notin $codexStart.PSObject.Properties.Name -and $codexStart.endpoints[0].ok)
+
+  if ($IsWindows) {
+    $spacedCrew = Join-Path $env:HOME 'spaced crew'
+    $spacedRepo = Join-Path $env:HOME 'spaced repo'
+    $null = New-Item -ItemType Directory -Path $spacedCrew, $spacedRepo
+    foreach ($file in 'crew-snapshot.ps1', 'crew-telemetry.ps1', 'crew-lib.ps1', 'crew.json') {
+      Copy-Item -LiteralPath (Join-Path $crew $file) -Destination $spacedCrew
+    }
+    $originalCrew = $script:CrewDir
+    try {
+      $script:CrewDir = $spacedCrew
+      Start-CrewSnapshot -Snapshot system -Reason job_start -JobId 'spaced-paths' -RepoPath $spacedRepo -Cfg $cfg
+    } finally { $script:CrewDir = $originalCrew }
+    $timer.Restart()
+    do {
+      $spacedSnapshot = Read-TestTelemetry 'system' (Join-Path $spacedCrew 'telemetry') | Where-Object jobId -eq 'spaced-paths'
+      if (-not $spacedSnapshot) { Start-Sleep -Milliseconds 100 }
+    } while (-not $spacedSnapshot -and $timer.Elapsed.TotalSeconds -lt 10)
+    Check 'Windows snapshot gets repo disk with spaces in both paths' ($null -ne $spacedSnapshot.diskFreeGB.repo)
+  }
+
+  $stall = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+  $stall.Start()
+  try {
+    $cfg.telemetry.endpoints = @(1..3 | ForEach-Object { "http://127.0.0.1:$($stall.LocalEndpoint.Port)/stall$_" })
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    Write-CrewNetworkSnapshot -Reason heartbeat -Cfg $cfg
+    $failedProbe = (Read-TestTelemetry 'network' | Select-Object -Last 1)
+    Check 'loopback probes share one deadline and cannot trigger bandwidth sampling' (@($failedProbe.endpoints | Where-Object error -eq 'http_timeout').Count -eq 3 -and $failedProbe.offline -and $null -eq $failedProbe.bandwidth -and $timer.Elapsed.TotalSeconds -lt 2.5)
+  } finally { $stall.Stop() }
+
+  $cfg.telemetry.endpoints = @('http://nonexistent.invalid')
+  Write-CrewNetworkSnapshot -Reason heartbeat -Cfg $cfg
+  $offline = Read-TestTelemetry 'network' | Select-Object -Last 1
+  Check 'reachable Ollama does not clear offline when external DNS fails' ($offline.offline -and -not $offline.endpoints[0].ok -and $offline.endpoints[1].host -eq 'localhost' -and $null -ne $offline.endpoints[1].ttfbMs -and $null -eq $offline.bandwidth)
+  $old = Join-Path $telemetryDir 'events-20000101.jsonl'
+  '{}' | Set-Content -LiteralPath $old -Encoding utf8NoBOM
+  $retentionDays = $cfg.telemetry.retentionDays
+  $cfg.telemetry.retentionDays = 1.5
+  Remove-CrewTelemetryExpired $cfg
+  Check 'fractional retention does not delete expired files' (Test-Path -LiteralPath $old)
+  $cfg.telemetry.retentionDays = $retentionDays
+  pwsh -NoProfile -File (Join-Path $crew 'crew-heartbeat.ps1') | Out-Null
+  Check 'heartbeat deletes expired files and writes snapshots' (-not (Test-Path -LiteralPath $old) -and (Read-TestTelemetry 'system' | Select-Object -Last 1).reason -eq 'heartbeat' -and (Read-TestTelemetry 'network' | Select-Object -Last 1).reason -eq 'heartbeat')
+  Check 'heartbeat bandwidth is throttled' ($null -eq (Read-TestTelemetry 'network' | Select-Object -Last 1).bandwidth)
+  $privateText = Get-ChildItem -LiteralPath $telemetryDir -File | Get-Content -Raw | Out-String
+  Check 'no brief marker, job name, guard filename, unknown model, or query string in telemetry' ($privateText -notmatch "$marker|telemetry Codex|telemetry local|telemetry guarded|telemetry-(allowed|extra)\.py|private-ollama-model|\?endpoint=|\?bandwidth=")
+  $eventFile = Get-ChildItem -LiteralPath $telemetryDir -Filter 'events-*.jsonl' | Sort-Object Name | Select-Object -Last 1
+  $reader = [IO.File]::Open($eventFile.FullName, 'Open', 'Read', 'ReadWrite')
+  try {
+    Write-CrewEvent -JobId 'shared-reader' -Type 'job.requested' -Cfg $cfg
+    Check 'telemetry can append while a reader has the file open' ([bool](Read-TestTelemetry 'events' | Where-Object jobId -eq 'shared-reader'))
+  } finally { $reader.Dispose() }
+} finally {
+  Remove-Job $server -Force
+  $env:CREW_TELEMETRY = '0'
+  Set-Content -LiteralPath $configFile -Value $telemetryConfig -NoNewline -Encoding utf8NoBOM
+  $cfg = Read-CrewConfig
+}
+
 Write-Output '=== two jobs at once (locking) ==='
 $env:STUB_SLEEP = '2'
 $window = @{}
@@ -406,16 +561,22 @@ try {
 Remove-Item -LiteralPath (Join-Path $crew 'codex-limited.json')
 
 Write-Output '=== limit hit mid-run is requeued ==='
+$env:CREW_TELEMETRY = '1'
 Set-Content (Join-Path $env:HOME 'stub-limit') 'on'
 $l = pwsh -NoProfile -File $task -Name 'limit test' -Repo $work -Mode read -Tier bulk -BriefFile (Join-Path $env:HOME 'brief.md') -Session t 2>&1 | Out-String
 $code = $LASTEXITCODE
 Remove-Item (Join-Path $env:HOME 'stub-limit')
 Check 'limit hit -> requeued (exit 6)' ($code -eq 6) "exit $code $l"
 Check 'limit marker written' (Test-Path (Join-Path $crew 'codex-limited.json'))
+$firstAttempt = Read-CrewJobs | Where-Object name -eq 'limit test'
+Check 'requeue records active time and a UTC epoch timestamp' ($firstAttempt.telemetry.activeMs -gt 0 -and $firstAttempt.telemetry.requeuedTs -is [long])
 
 Write-Output '=== queue + dispatcher resume after reset ==='
+$env:CREW_TELEMETRY = '0'
 $q = pwsh -NoProfile -File $task -Name 'queued test' -Repo $work -Mode read -Tier bulk -BriefFile (Join-Path $env:HOME 'brief.md') -Session t -Queue -NoLocal -AllowedFiles 'a.py' 2>&1 | Out-String
 Check 'queued (exit 6)' ($LASTEXITCODE -eq 6) $q
+$optedOut = Read-CrewJobs | Where-Object name -eq 'queued test'
+Check 'queue persists telemetry opt-out' ($optedOut.telemetryOptOut -eq $true)
 $startedBy = (Get-Date).AddSeconds(15)
 do {
   $running = (Test-Path -LiteralPath $dispatchLog) -and (Test-CrewDispatcherRunning)
@@ -431,6 +592,7 @@ Check 'dispatcher is stopped with jobs still queued' (-not (Test-CrewDispatcherR
 $heartbeatLog = Join-Path $crew 'heartbeat.log'
 $heartbeat = Join-Path $crew 'crew-heartbeat.ps1'
 Set-CodexLimited (Get-Date).AddSeconds(5) 'test'
+$env:CREW_TELEMETRY = '1'
 $tick = pwsh -NoProfile -File $heartbeat 2>&1 | Out-String
 Check 'heartbeat quietly starts dispatcher and removes its stale lock' ($LASTEXITCODE -eq 0 -and -not $tick.Trim() -and (Get-Content -LiteralPath $heartbeatLog -Raw) -match 'removed stale locks: .*dispatcher\.lock.*; started dispatcher') $tick
 $deadline = (Get-Date).AddSeconds(30)
@@ -443,6 +605,10 @@ Check 'queued and requeued jobs ran after reset' $doneBoth (Get-Content (Join-Pa
 $resumed = $j | Where-Object { $_.name -eq 'queued test' }
 Check 'queued retry preserves NoLocal' ($resumed.status -eq 'done' -and $resumed.noLocal -and $resumed.provider -eq 'codex')
 Check 'queued retry preserves the allowlist' ($resumed.allowedFiles.Count -eq 1 -and $resumed.allowedFiles[0] -ceq 'a.py')
+$limitRetry = $j | Where-Object name -eq 'limit test'
+Check 'limit retry adds active time and measures queue wait' ($limitRetry.telemetry.totalMs -ge ($firstAttempt.telemetry.activeMs + $limitRetry.telemetry.phases.worker_run) -and $limitRetry.telemetry.queueWaitMs -gt 0)
+Check 'queued retry honors saved opt-out after telemetry is re-enabled' ($resumed.telemetryOptOut -eq $true -and $null -eq $resumed.telemetry -and -not (Read-TestTelemetry 'events' | Where-Object jobId -eq $resumed.id))
+$env:CREW_TELEMETRY = '0'
 Stop-TestDispatcher
 
 Write-Output '=== timeout kills the process tree ==='
@@ -470,7 +636,7 @@ Check 'no stray codex process left' ($left.Count -eq 0) "$($left.Count) left"
 $env:STUB_SLEEP = '0'
 
 Write-Output '=== board and status line ==='
-$b = pwsh -NoProfile -File (Join-Path $crew 'codex-jobs.ps1') -Last 30 2>&1 | Out-String
+$b = pwsh -NoProfile -File (Join-Path $crew 'codex-jobs.ps1') -Last 60 2>&1 | Out-String
 Check 'board renders provider and local slot status' ($b -match 'Codex crew' -and $b -match 'read test' -and $b -match 'Local: Ollama down, 0/1 running' -and $b -match 'local\s+local\s+crew-qwen') $b
 $e5 = [DateTimeOffset]::Now.AddHours(2).ToUnixTimeSeconds()
 $s = '{"rate_limits":{"five_hour":{"used_percentage":64,"resets_at":' + $e5 + '},"seven_day":{"used_percentage":30,"resets_at":' + $e5 + '}}}' | pwsh -NoProfile -File (Join-Path $crew 'crew-statusline.ps1') 2>&1 | Out-String

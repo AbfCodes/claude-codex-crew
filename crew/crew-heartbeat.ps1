@@ -11,4 +11,10 @@ try {
   }
 } finally {
   if ($actions.Count) { Write-CrewLog (Join-Path $PSScriptRoot 'heartbeat.log') ($actions -join '; ') }
+  try {
+    $cfg = Read-CrewConfig
+    Remove-CrewTelemetryExpired $cfg
+    Write-CrewSystemSnapshot -Reason 'heartbeat' -Cfg $cfg
+    Write-CrewNetworkSnapshot -Reason 'heartbeat' -Cfg $cfg
+  } catch { }
 }
