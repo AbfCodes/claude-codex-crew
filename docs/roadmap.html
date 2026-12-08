@@ -119,6 +119,7 @@ p{margin:0 0 10px;max-width:70ch}
   <p>The project is MIT licensed and open to contributions. Pick a roadmap issue, propose an idea in Discussions, or run the test suite on your platform and report what breaks.</p>
   <div class="cta">
    <a class="primary" href="https://github.com/AbfCodes/claude-codex-crew/issues?q=is%3Aopen+label%3Aroadmap">Roadmap issues</a>
+   <a class="primary" href="https://github.com/AbfCodes/claude-codex-crew/issues?q=is%3Aopen+label%3Agap">Known gaps</a>
    <a href="https://github.com/AbfCodes/claude-codex-crew/discussions">Discussions</a>
    <a href="https://github.com/AbfCodes/claude-codex-crew/blob/main/CONTRIBUTING.md">Contributing guide</a>
    <a href="https://github.com/AbfCodes/claude-codex-crew">Repository</a>
@@ -140,16 +141,25 @@ const M = [
   ['y','Jobs board and status line','UI',''],
   ['y','Windows, macOS and Linux scripts; installer and uninstaller','Platform',''],
   ['y','End-to-end tests without a Codex account; CI on three systems','Quality','']]},
- {v:'v0.2',name:'Local first',s:'now',when:'Finishing now',goal:'Free local models take the heavy lifting; paid plans are paced.',items:[
+ {v:'v0.2',name:'Local first',s:'done',when:'Shipped Dec 2026',goal:'Free local models take the heavy lifting; paid plans are paced.',items:[
   ['y','Local model tiers on Ollama (4B and 9B)','Workers','Runs through Codex\'s local mode on your GPU.'],
   ['y','Local-first routing with automatic fallback','Routing','Bulk and standard work go local unless told otherwise.'],
   ['y','Weekly pacing for Claude and Codex','Routing','A plan ahead of its weekly pace switches to saver mode.'],
   ['y','Heartbeat scheduled task and Claude auto-resume','Reliability',''],
-  ['w','Headless background processes on Windows','Platform','No empty terminal windows.'],
-  ['w','Output guards: allowed files, no added byte-order marks','Safety','Found in a real end-to-end run with a local model.'],
-  ['w','Control Room: local read-only dashboard','UI','What runs, who, what waits and why, what needs review.'],
-  ['w','Master overview, roadmap and consolidated docs','Docs','']]},
- {v:'v0.3',name:'Control plane',s:'next',when:'Next',goal:'A durable core that any agent can plug into.',items:[
+  ['y','Headless background processes on Windows','Platform','No empty terminal windows.'],
+  ['y','Output guards: allowed files, no added byte-order marks','Safety','Found in a real end-to-end run with a local model.'],
+  ['y','Control Room: local read-only dashboard','UI','What runs, who, what waits and why, what needs review.'],
+  ['y','Master overview, roadmap and consolidated docs','Docs','']]},
+ {v:'v0.3',name:'Daily driver',s:'now',when:'In progress',goal:'Ready for daily use on real projects.',items:[
+  ['n','crew doctor: one health check with safe fixes','Reliability',''],
+  ['n','Single crew command','UI',''],
+  ['n','Per-project profile (.crew.json) and crew init','Workers',''],
+  ['n','Patch secret scan','Safety',''],
+  ['n','Telemetry: job events, system and network snapshots','Reliability',''],
+  ['n','Analytics and the Control Room Analytics tab','UI',''],
+  ['n','Model scorecard: which work each local model can be trusted with','Routing',''],
+  ['n','crew bench: seed the scorecard with a fixed task set','Workers','']]},
+ {v:'v0.4',name:'Control plane',s:'next',when:'Next',goal:'A durable core that any agent can plug into.',items:[
   ['n','Provider-neutral adapter interface','Workers','Claude Code, Codex and local models behind one contract.'],
   ['n','Append-only event log in SQLite','Reliability','The source of truth for jobs, messages, usage and decisions.'],
   ['n','Resumable sessions after a crash','Reliability','Continue from the last event instead of starting over.'],
@@ -157,13 +167,13 @@ const M = [
   ['n','File claims for safe parallel work','Safety','Two workers never edit the same files silently.'],
   ['n','Per-task policy: paths, commands, network, approval','Safety',''],
   ['n','Provider health checks','Workers','']]},
- {v:'v0.4',name:'Control Room',s:'later',when:'Planned',goal:'See and steer everything from one screen.',items:[
+ {v:'v0.5',name:'Control Room',s:'later',when:'Planned',goal:'See and steer everything from one screen.',items:[
   ['n','Approval queue and patch inspector with apply and reject','UI',''],
   ['n','Agent communication graph','UI','Claude, Codex, local models and you as one conversation map.'],
   ['n','Parallel-work swimlanes and a usage and reset timeline','UI',''],
   ['n','Routing explanations: why this worker, why this wait','Routing',''],
   ['n','Task replay and searchable history','Reliability','']]},
- {v:'v0.5',name:'More workers',s:'later',when:'Planned',goal:'Bring the agents and models you already use.',items:[
+ {v:'v0.6',name:'More workers',s:'later',when:'Planned',goal:'Bring the agents and models you already use.',items:[
   ['n','Adapters for LM Studio, llama.cpp and OpenAI-compatible servers','Workers',''],
   ['n','AgentBridge-compatible provider adapter','Workers',''],
   ['n','Automatic model capability detection','Workers',''],
@@ -179,10 +189,10 @@ const M = [
   ['n','Learning retry strategies from history','Routing','']]}
 ];
 const AREAS = ['All', ...new Set(M.flatMap(m => m.items.map(i => i[2])))];
-let open = 'v0.2', area = 'All';
+let open = 'v0.3', area = 'All';
 const pct = m => Math.round(100 * m.items.reduce((a, i) => a + (i[0] === 'y' ? 1 : i[0] === 'w' ? .5 : 0), 0) / m.items.length);
 const done = M.flatMap(m => m.items).filter(i => i[0] === 'y').length, total = M.flatMap(m => m.items).length;
-document.getElementById('stats').innerHTML = [[M.filter(m => m.s === 'done').length + ' shipped', 'releases'],[done + ' of ' + total, 'roadmap items done'],[pct(M[1]) + '%', 'of v0.2 complete'],['MIT', 'open source']].map(s => `<div class="stat"><b>${esc(s[0])}</b><span>${esc(s[1])}</span></div>`).join('');
+document.getElementById('stats').innerHTML = [[M.filter(m => m.s === 'done').length + ' shipped', 'releases'],[done + ' of ' + total, 'roadmap items done'],[pct(M[2]) + '%', 'of v0.3 complete'],['MIT', 'open source']].map(s => `<div class="stat"><b>${esc(s[0])}</b><span>${esc(s[1])}</span></div>`).join('');
 const line = document.getElementById('line');
 line.insertAdjacentHTML('beforeend', M.map(m => `<button class="st" type="button" data-v="${esc(m.v)}" data-s="${m.s}" aria-pressed="${m.v === open}"><span class="dot"></span><b>${esc(m.v)}</b><small>${esc(m.name)}</small><span class="bar"><i style="width:${pct(m)}%"></i></span></button>`).join(''));
 const nowIdx = M.findIndex(m => m.s === 'now');
@@ -200,7 +210,7 @@ function renderMs() {
 }
 line.addEventListener('click', e => { const b = e.target.closest('.st'); if (!b) return; open = b.dataset.v; line.querySelectorAll('.st').forEach(x => x.setAttribute('aria-pressed', x.dataset.v === open)); renderMs(); });
 line.addEventListener('keydown', e => { if (!['ArrowRight','ArrowLeft'].includes(e.key)) return; const bs = [...line.querySelectorAll('.st')]; const i = bs.indexOf(document.activeElement); if (i < 0) return; const n = bs[(i + (e.key === 'ArrowRight' ? 1 : bs.length - 1)) % bs.length]; n.focus(); n.click(); });
-const COLS = [['done','Done','shipped in v0.1 and v0.2',M.filter(m => m.s !== 'later' && m.s !== 'next').flatMap(m => m.items.filter(i => i[0] === 'y').map(i => i[1])).slice(0, 8)],['now','Now','finishing v0.2',M[1].items.filter(i => i[0] === 'w').map(i => i[1])],['next','Next','v0.3 control plane',M[2].items.map(i => i[1])],['later','Later','v0.4 and beyond',M.slice(3).flatMap(m => m.items.slice(0, 2).map(i => i[1]))]];
+const COLS = [['done','Done','shipped in v0.1 and v0.2',M.filter(m => m.s !== 'later' && m.s !== 'next').flatMap(m => m.items.filter(i => i[0] === 'y').map(i => i[1])).slice(0, 8)],['now','Now','building v0.3',M[2].items.map(i => i[1])],['next','Next','v0.4 control plane',M[3].items.map(i => i[1])],['later','Later','v0.5 and beyond',M.slice(4).flatMap(m => m.items.slice(0, 2).map(i => i[1]))]];
 document.getElementById('cols').innerHTML = COLS.map(c => `<div class="col ${c[0]}"><span class="note">${esc(c[2])}</span><h3>${esc(c[1])}</h3><ul>${c[3].map(x => `<li>${esc(x)}</li>`).join('')}</ul></div>`).join('');
 renderMs();
 }

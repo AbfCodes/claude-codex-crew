@@ -2,14 +2,25 @@
 
 ## [Unreleased]
 
-- Guard write-job output with optional file scopes and automatic removal of newly added UTF-8 BOMs.
-- Add optional Ollama tiers with fixed-context models, separate local slots, and automatic fallback when Codex usage is high.
-- Compare weekly usage with elapsed time and show when either plan is over pace.
-- Route bulk and standard work to ready local tiers by default; use `-NoLocal` to force Codex.
-- Add an optional ten-minute dispatcher heartbeat and desktop handoff resume rules.
-- Document the routing, job lifecycle, and scheduler internals.
-- Speed up the test suite with configurable dispatcher polling and job timeouts in seconds.
-- Add a local, read-only Control Room for jobs, patch review, usage, and worker status.
+## [0.2.0] - 2026-12-08
+
+### Added
+
+- Local model tiers on Ollama (`local` 4B, `local-plus` 9B) with fixed-context models, separate local slots and automatic fallback when Codex usage is high.
+- Local-first routing: bulk and standard work go to ready local tiers by default; `-NoLocal` forces Codex.
+- Weekly pacing: usage is compared with elapsed time and a plan that is over pace switches to saver mode.
+- Ten-minute heartbeat scheduled task and desktop handoff auto-resume rules.
+- Output guards: `-AllowedFiles` discards changes outside the allowed paths, and BOMs a job introduces are stripped.
+- Crew Control Room: a local, read-only dashboard (`crew-dashboard.ps1`) on 127.0.0.1.
+- Roadmap, master overview page, interactive roadmap page and a docs index in reading order.
+
+### Changed
+
+- Background processes on Windows (heartbeat, dispatcher, queued runners) run through `conhost --headless`, with an update-proof pwsh path, so no windows appear.
+- CI gates on Windows; Linux and macOS run without blocking merges.
+- Faster, less flaky tests with configurable dispatcher polling and second-level job timeouts.
+- Job records and usage files are replaced atomically, so readers never break a running job.
+- Routing, job lifecycle and scheduler internals are documented.
 
 ## [0.1.0] - 2026-12-07
 
