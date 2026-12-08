@@ -2,6 +2,9 @@ if (-not (Get-Command Read-CrewConfig -CommandType Function -ErrorAction Silentl
   . (Join-Path $PSScriptRoot 'crew-lib.ps1')
 }
 
+$script:CrewTierRanks = @{ local = 1; 'local-plus' = 2; bulk = 3; standard = 4; review = 5; hard = 6 }
+$script:CrewDashboardAnalyticsCache = @{}
+
 function ConvertTo-CrewAnalyticsTimestamp($Value) {
   if ($Value -is [ValueType] -and $Value -isnot [datetime] -and $Value -isnot [DateTimeOffset]) { return [long]$Value }
   $date = [DateTimeOffset]::MinValue
@@ -41,6 +44,12 @@ function ConvertTo-CrewAnalyticsJob($Record, $Events) {
   $started = $Events | Where-Object type -eq 'job.started' | Select-Object -Last 1
   $requested = $Events | Where-Object type -eq 'job.requested' | Select-Object -First 1
   $reviewed = $Events | Where-Object type -eq 'job.reviewed' | Select-Object -Last 1
+  $lastState = $Events | Where-Object { $_.type -in 'job.queued', 'job.started', 'job.ended' } | Select-Object -Last 1
+  $hasStarted = $false; $requeued = $false
+  foreach ($event in $Events) {
+    if ($event.type -eq 'job.started') { $hasStarted = $true }
+    if ($event.type -eq 'job.queued' -and $hasStarted) { $requeued = $true; break }
+  }
   $phases = [ordered]@{}
   foreach ($event in $Events | Where-Object type -eq 'phase.end') { $phases[$event.name] = $event.durationMs }
   foreach ($property in $Record.telemetry.phases.PSObject.Properties) { $phases[$property.Name] = $property.Value }
@@ -51,30 +60,38 @@ function ConvertTo-CrewAnalyticsJob($Record, $Events) {
   $endTs = $ended.ts ?? (ConvertTo-CrewAnalyticsTimestamp $Record.ended)
   $totalMs = $Record.telemetry.totalMs ?? $ended.totalMs
   if ($null -eq $totalMs -and $null -ne $Record.durationSec) { $totalMs = $Record.durationSec * 1000 }
+  $queueWaitMs = $Record.telemetry.queueWaitMs ?? $ended.queueWaitMs
+  $tier = $Record.tier ?? $ended.tier ?? $started.tier ?? $requested.tier
+  $provider = $Record.provider ?? $ended.provider ?? $started.provider
+  $fallbackFrom = $Record.fallbackFrom ?? $ended.fallbackFrom
+  $status = $Record.status ?? $(if ($lastState.type -eq 'job.queued') { 'queued' } else { $ended.status })
   return [pscustomobject]@{
     id = $Record.id ?? ($Events | Select-Object -First 1).jobId; name = $Record.name
-    provider = $Record.provider ?? $ended.provider ?? $started.provider ?? $requested.provider
-    model = $Record.model ?? $ended.model ?? $started.model; tier = $Record.tier ?? $ended.tier ?? $started.tier ?? $requested.tier
+    provider = $provider ?? $requested.provider; actualProvider = $provider
+    requestedProvider = $requested.provider; model = $Record.model ?? $ended.model ?? $started.model; tier = $tier
     category = $Record.category ?? $ended.category ?? $requested.category; mode = $Record.mode ?? $ended.mode ?? $requested.mode
-    status = $Record.status ?? $ended.status; fallbackFrom = $Record.fallbackFrom ?? $ended.fallbackFrom
+    status = $status; fallbackFrom = $fallbackFrom
     routingReason = $Record.routingReason ?? $ended.routingReason
     result = $Record.verdict.result ?? $reviewed.result; testsPassed = $Record.verdict.testsPassed ?? $reviewed.testsPassed
     verdictTs = $Record.verdict.ts ?? $reviewed.ts
-    totalMs = $totalMs; queueWaitMs = $Record.telemetry.queueWaitMs ?? $ended.queueWaitMs; phases = $phases
+    totalMs = $totalMs; queueWaitMs = $queueWaitMs; phases = $phases
+    elapsedMs = if ($null -ne $totalMs) { $totalMs + $queueWaitMs }
     tokens = $tokens; tokensPerSec = $rate; startTs = $startTs; endTs = $endTs
     ts = $endTs ?? $startTs ?? $requested.ts ?? (ConvertTo-CrewAnalyticsTimestamp $Record.queuedAt) ?? ($Events | Where-Object type -ne 'job.reviewed' | Select-Object -First 1).ts
     requestedTs = $requested.ts ?? (ConvertTo-CrewAnalyticsTimestamp $Record.queuedAt) ?? $startTs
-    requeued = [bool]($Events | Where-Object { $_.type -eq 'job.queued' -and $_.reason -eq 'codex_limit' } | Select-Object -First 1)
+    requeued = $requeued
     outOfScope = Get-CrewGuardCount ($ended.outOfScope ?? $Record.outOfScope)
     bomStripped = Get-CrewGuardCount ($ended.bomStripped ?? $Record.bomStripped)
-    ollamaPs = @($ended.ollamaPsBefore; $ended.ollamaPsAfter); escalated = [bool]($Record.fallbackFrom ?? $ended.fallbackFrom)
+    ollamaPs = @($ended.ollamaPsBefore; $ended.ollamaPsAfter)
+    escalated = [bool]($fallbackFrom -and $tier -and $script:CrewTierRanks.ContainsKey($fallbackFrom) -and
+      $script:CrewTierRanks[$tier] -gt $script:CrewTierRanks[$fallbackFrom])
   }
 }
 
-function Get-CrewAnalyticsJob($Events) {
+function Get-CrewAnalyticsJob($Events, $Records = @(Read-CrewJobs)) {
   $byId = @{}
-  foreach ($group in $Events | Where-Object jobId | Group-Object -Property jobId) { $byId[$group.Name] = @($group.Group | Sort-Object -Property ts) }
-  foreach ($record in Read-CrewJobs) {
+  foreach ($group in $Events | Where-Object jobId | Group-Object -Property jobId) { $byId[$group.Name] = @($group.Group | Sort-Object -Property ts -Stable) }
+  foreach ($record in $Records) {
     if (-not $record.id) { continue }
     ConvertTo-CrewAnalyticsJob $record $byId[$record.id]
     $byId.Remove($record.id)
@@ -108,32 +125,32 @@ function Get-CrewAcceptance($Jobs) {
 
 function Get-CrewScorecardVerdict($Acceptance, [int]$Violations, $Cfg) {
   if ($Acceptance.verdicted -lt ($Cfg.scorecard.minJobs ?? 5) -or -not $Acceptance.verdicted) { return 'not-enough-data' }
-  if ($Acceptance.cleanRate * 100 -ge ($Cfg.scorecard.reliableCleanPct ?? 80) -and $Violations -eq 0) { return 'reliable' }
-  if ($Acceptance.cleanRate * 100 -ge ($Cfg.scorecard.reviewPct ?? 50)) { return 'use-with-review' }
+  $clean = [long]$Acceptance.clean * 100
+  if ($clean -ge [long]($Cfg.scorecard.reliableCleanPct ?? 80) * $Acceptance.verdicted -and $Violations -eq 0) { return 'reliable' }
+  if ($clean -ge [long]($Cfg.scorecard.reviewPct ?? 50) * $Acceptance.verdicted) { return 'use-with-review' }
   return 'avoid'
 }
 
 function Get-CrewRoutingScorecardVerdict($Records, [string]$Model, [string]$Category, $Cfg) {
-  $cutoff = Get-CrewAnalyticsCutoff '7d' ([DateTimeOffset]::UtcNow)
-  $jobs = @(foreach ($record in $Records) {
-    if ($record.model -eq $Model -and $record.category -eq $Category) {
-      $row = ConvertTo-CrewAnalyticsJob $record $null
-      if ($row.ts -ge $cutoff) { $row }
-    }
-  })
-  $violations = ($jobs | Measure-Object -Property outOfScope -Sum).Sum + ($jobs | Measure-Object -Property bomStripped -Sum).Sum
-  return Get-CrewScorecardVerdict (Get-CrewAcceptance $jobs) $violations $Cfg
+  $now = [DateTimeOffset]::UtcNow
+  $path = Join-Path $script:CrewDir 'telemetry/state-scorecard.json'
+  $cache = $null
+  try { $cache = Get-Content -LiteralPath $path -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable -ErrorAction Stop } catch { }
+  if (-not $cache -or $cache.ts -le $now.AddMinutes(-10).ToUnixTimeMilliseconds()) {
+    $events = @(Read-CrewAnalyticsStream 'events' ($now.AddDays(-30).ToUnixTimeMilliseconds()))
+    $cutoff = Get-CrewAnalyticsCutoff '7d' $now
+    $jobs = @(Get-CrewAnalyticsJob $events $Records | Where-Object ts -ge $cutoff)
+    $cache = @{ ts = $now.ToUnixTimeMilliseconds(); entries = (Get-CrewScorecard $jobs @() $Cfg).entries }
+    try {
+      $null = [IO.Directory]::CreateDirectory((Split-Path $path))
+      Write-CrewFileAtomic -Path $path -Text ($cache | ConvertTo-Json -Depth 5 -Compress)
+    } catch { }
+  }
+  $entry = $cache.entries | Where-Object { $_.model -eq $Model -and $_.category -eq $Category } | Select-Object -First 1
+  return Get-CrewScorecardVerdict $entry ([int]($entry.guardViolationsPerJob -gt 0)) $Cfg
 }
 
 function Get-CrewScorecard($Jobs, $History, $Cfg) {
-  $ranks = @{ local = 1; 'local-plus' = 2; bulk = 3; standard = 4; review = 5; hard = 6 }
-  $previous = @{}
-  foreach ($job in $History | Sort-Object -Property @{ Expression = { $_.requestedTs ?? $_.ts } }, id) {
-    if (-not $job.name -or -not $job.tier -or -not $ranks.ContainsKey($job.tier)) { continue }
-    $rank = $ranks[$job.tier]
-    if ($previous.ContainsKey($job.name) -and $rank -gt $previous[$job.name]) { $job.escalated = $true }
-    $previous[$job.name] = $rank
-  }
   $entries = @(foreach ($group in $Jobs | Where-Object { $_.model -and $_.category } | Group-Object -Property model, category) {
     $rows = $group.Group
     $acceptance = Get-CrewAcceptance $rows
@@ -165,15 +182,15 @@ function Get-CrewProviderHost([string]$Provider, $Cfg) {
   }
 }
 
-<# Slow means totalMs > tier p90 or > 2x tier median. Collect every matching cause:
+<# Slow means elapsed time > tier p90 or > 2x tier median. Collect every matching cause:
    queue: >50% waiting for limits or slots; gpu-spill: sizeMB > vramMB or model_ensure >30s.
    slow-model: >60% in worker_run and <50% of model median tokens/sec. For that rule only,
    add throttling for GPU >=83C or powerLimited, and battery for onAC=false during the job.
    network: provider endpoint failed or TTFB >1500ms within 10 minutes of the job window.
    contention: lock_wait >20% of total or >30s. #>
 function Get-CrewSlowCause($Job, $ModelMedian, $System, $Network, $Cfg) {
-  if ($Job.queueWaitMs -gt 0.5 * $Job.totalMs) { @{ rule = 'queue'; detail = "Waited $($Job.queueWaitMs) ms for limits or slots." } }
-  $spill = $Job.ollamaPs | Where-Object { $null -ne $_.vramMB -and $_.sizeMB -gt $_.vramMB } | Select-Object -First 1
+  if ($Job.queueWaitMs -gt 0.5 * $Job.elapsedMs) { @{ rule = 'queue'; detail = "Waited $($Job.queueWaitMs) ms for limits or slots." } }
+  $spill = $Job.ollamaPs | Where-Object { $Job.model -and $_.name -ceq $Job.model -and $null -ne $_.vramMB -and $_.sizeMB -gt $_.vramMB } | Select-Object -First 1
   if ($spill -or $Job.phases.model_ensure -gt 30000) {
     $detail = if ($spill) { "Model uses $($spill.sizeMB) MB with $($spill.vramMB) MB in VRAM." } else { "Model setup took $($Job.phases.model_ensure) ms." }
     @{ rule = 'gpu-spill'; detail = $detail }
@@ -192,7 +209,10 @@ function Get-CrewSlowCause($Job, $ModelMedian, $System, $Network, $Cfg) {
   }
   $hosts = @(Get-CrewProviderHost $Job.provider $Cfg)
   $near = $Network | Where-Object { $_.ts -ge ($start - 600000) -and $_.ts -le ($end + 600000) }
-  $endpoint = $near.endpoints | Where-Object { $_.host -in $hosts -and ($false -eq $_.ok -or $_.ttfbMs -gt 1500) } | Select-Object -First 1
+  $endpoint = $near.endpoints | Where-Object { $_.host -in $hosts -and (
+    $_.error -in 'dns', 'tcp', 'http', 'dns_timeout', 'tcp_timeout', 'http_timeout' -or
+    ($_.error -eq 'http_status' -and $_.status -ge 500 -and $_.status -lt 600) -or $_.ttfbMs -gt 1500)
+  } | Select-Object -First 1
   if ($endpoint) { @{ rule = 'network'; detail = "Provider endpoint $($endpoint.host) was slow or failed." } }
   if ($Job.phases.lock_wait -gt 0.2 * $Job.totalMs -or $Job.phases.lock_wait -gt 30000) {
     @{ rule = 'contention'; detail = "Lock wait took $($Job.phases.lock_wait) ms." }
@@ -210,6 +230,12 @@ function Get-CrewSlowCause($Job, $ModelMedian, $System, $Network, $Cfg) {
 function Get-CrewDashboardAnalytics([string]$Since) {
   $now = [DateTimeOffset]::UtcNow
   $cutoff = Get-CrewAnalyticsCutoff $Since $now
+  $cacheCutoff = $now.AddSeconds(-60).ToUnixTimeMilliseconds()
+  $cached = $script:CrewDashboardAnalyticsCache[$Since]
+  if ($cached.generatedTs -gt $cacheCutoff) { return $cached }
+  foreach ($key in @($script:CrewDashboardAnalyticsCache.Keys)) {
+    if ($script:CrewDashboardAnalyticsCache[$key].generatedTs -le $cacheCutoff) { $script:CrewDashboardAnalyticsCache.Remove($key) }
+  }
   $historyCutoff = [math]::Min($cutoff, $now.AddDays(-30).ToUnixTimeMilliseconds())
   $events = @(Read-CrewAnalyticsStream 'events' $historyCutoff)
   $history = @(Get-CrewAnalyticsJob $events | Where-Object ts -ge $historyCutoff)
@@ -218,7 +244,7 @@ function Get-CrewDashboardAnalytics([string]$Since) {
   $scorecard = Get-CrewScorecard $jobs $history $cfg
   $timed = @($jobs | Where-Object { $_.tier -and $null -ne $_.totalMs })
   $tierTiming = @{}
-  foreach ($group in $timed | Group-Object -Property tier) { $tierTiming[$group.Name] = Get-CrewTiming $group.Group.totalMs }
+  foreach ($group in $timed | Group-Object -Property tier) { $tierTiming[$group.Name] = Get-CrewTiming $group.Group.elapsedMs }
   $rates = @{}
   $throughput = @(foreach ($group in $jobs | Where-Object { $_.model -and $null -ne $_.tokensPerSec } | Group-Object -Property model) {
     $median = Get-CrewQuantile $group.Group.tokensPerSec 0.5
@@ -227,8 +253,8 @@ function Get-CrewDashboardAnalytics([string]$Since) {
   })
   $slow = @($timed | Where-Object {
     $timing = $tierTiming[$_.tier]
-    $_.totalMs -gt $timing.p90 -or $_.totalMs -gt 2 * $timing.median
-  } | Sort-Object -Property totalMs -Descending | Select-Object -First 10)
+    $_.elapsedMs -gt $timing.p90 -or $_.elapsedMs -gt 2 * $timing.median
+  } | Sort-Object -Property elapsedMs -Descending | Select-Object -First 10)
   $sampleCutoff = $cutoff
   foreach ($job in $slow) { $sampleCutoff = [math]::Min($sampleCutoff, ($job.startTs ?? $job.requestedTs ?? $job.ts) - 600000) }
   $system = @(Read-CrewAnalyticsStream 'system' $sampleCutoff | Sort-Object -Property ts)
@@ -268,7 +294,7 @@ function Get-CrewDashboardAnalytics([string]$Since) {
     if ($null -ne $snapshot.bandwidth.mbps) { @{ ts = $snapshot.ts; mbps = $snapshot.bandwidth.mbps } }
   })
   $phaseNames = 'lock_wait', 'routing', 'model_ensure', 'prompt_build', 'worktree_create', 'worker_run', 'collect', 'guard_check', 'patch_write'
-  return [ordered]@{
+  $analytics = [ordered]@{
     since = $Since; generatedTs = $now.ToUnixTimeMilliseconds()
     durations = @(foreach ($group in $timed | Group-Object -Property tier, provider) {
       @{ tier = $group.Values[0]; provider = $group.Values[1]; values = @($group.Group.totalMs) }
@@ -297,7 +323,7 @@ function Get-CrewDashboardAnalytics([string]$Since) {
       $end = $job.endTs ?? $job.ts
       $during = @(& $sampleWindow $system $start $end)
       $near = @(& $sampleWindow $network ($start - 600000) ($end + 600000))
-      @{ jobId = $job.id; tier = $job.tier; model = $job.model; totalMs = $job.totalMs; causes = @(Get-CrewSlowCause $job $median $during $near $cfg) }
+      @{ jobId = $job.id; tier = $job.tier; model = $job.model; totalMs = $job.elapsedMs; causes = @(Get-CrewSlowCause $job $median $during $near $cfg) }
     })
     scorecard = @(foreach ($entry in $scorecard.entries) {
       @{
@@ -307,14 +333,19 @@ function Get-CrewDashboardAnalytics([string]$Since) {
       }
     })
   }
+  $script:CrewDashboardAnalyticsCache[$Since] = $analytics
+  return $analytics
 }
 
 function Get-CrewAnalytics([string]$Since = '7d') {
   $cutoff = Get-CrewAnalyticsCutoff $Since ([DateTimeOffset]::UtcNow)
   $events = @(Read-CrewAnalyticsStream 'events' $cutoff)
   $jobs = @(Get-CrewAnalyticsJob $events | Where-Object { $_.ts -ge $cutoff })
-  $tiers = @{}; $providers = @{}; $models = @{}; $phaseValues = @{}; $phases = @{}
-  foreach ($group in $jobs | Where-Object tier | Group-Object -Property tier) { $tiers[$group.Name] = Get-CrewTiming $group.Group.totalMs }
+  $tiers = @{}; $tierTiming = @{}; $providers = @{}; $models = @{}; $phaseValues = @{}; $phases = @{}
+  foreach ($group in $jobs | Where-Object tier | Group-Object -Property tier) {
+    $tiers[$group.Name] = Get-CrewTiming $group.Group.totalMs
+    $tierTiming[$group.Name] = Get-CrewTiming $group.Group.elapsedMs
+  }
   foreach ($group in $jobs | Where-Object provider | Group-Object -Property provider) { $providers[$group.Name] = Get-CrewTiming $group.Group.totalMs }
   foreach ($group in $jobs | Where-Object model | Group-Object -Property model) { $models[$group.Name] = Get-CrewQuantile $group.Group.tokensPerSec 0.5 }
   foreach ($job in $jobs) {
@@ -326,10 +357,10 @@ function Get-CrewAnalytics([string]$Since = '7d') {
   foreach ($phase in $phaseValues.Keys) { $phases[$phase] = Get-CrewQuantile $phaseValues[$phase] 0.5 }
   $slow = @($jobs | Where-Object {
     if ($_.tier -and $null -ne $_.totalMs) {
-      $timing = $tiers[$_.tier]
-      $_.totalMs -gt $timing.p90 -or $_.totalMs -gt 2 * $timing.median
+      $timing = $tierTiming[$_.tier]
+      $_.elapsedMs -gt $timing.p90 -or $_.elapsedMs -gt 2 * $timing.median
     }
-  } | Sort-Object -Property totalMs -Descending | Select-Object -First 10)
+  } | Sort-Object -Property elapsedMs -Descending | Select-Object -First 10)
   $cfg = Read-CrewConfig
   $slowest = @(if ($slow.Count) {
     $first = ($slow | ForEach-Object { $_.startTs ?? $_.requestedTs ?? $_.ts } | Measure-Object -Minimum).Minimum
@@ -338,7 +369,7 @@ function Get-CrewAnalytics([string]$Since = '7d') {
     foreach ($job in $slow) {
       $modelMedian = if ($job.model) { $models[$job.model] }
       @{
-        id = $job.id; tier = $job.tier; model = $job.model; provider = $job.provider; totalMs = $job.totalMs
+        id = $job.id; tier = $job.tier; model = $job.model; provider = $job.provider; totalMs = $job.elapsedMs
         causes = @(Get-CrewSlowCause $job $modelMedian $system $network $cfg)
       }
     }
@@ -352,7 +383,7 @@ function Get-CrewAnalytics([string]$Since = '7d') {
 }
 
 function Get-CrewJobAnalytics([string]$Id) {
-  $events = @(Read-CrewAnalyticsStream 'events' | Where-Object jobId -eq $Id | Sort-Object -Property ts)
+  $events = @(Read-CrewAnalyticsStream 'events' | Where-Object jobId -eq $Id | Sort-Object -Property ts -Stable)
   $record = Read-CrewJobs | Where-Object id -eq $Id | Select-Object -First 1
   if (-not $record -and -not $events.Count) { throw 'Unknown job ID.' }
   $job = ConvertTo-CrewAnalyticsJob $record $events
@@ -382,7 +413,8 @@ function Get-CrewWeeklyAnalytics($Jobs, $Cfg) {
       tokens = 0 + ($group.Group | Measure-Object -Property tokens -Sum).Sum
     }
   }
-  $local = @($Jobs | Where-Object { $_.tier -in 'local', 'local-plus' })
+  $local = @($Jobs | Where-Object { $_.actualProvider -eq 'ollama' -and $null -ne $_.startTs -and $_.status -in 'done', 'failed', 'timeout' })
+  $localPending = @($Jobs | Where-Object { $_.status -in 'queued', 'refused' -and 'ollama' -in $_.requestedProvider, $_.provider })
   $usage = @{}
   foreach ($provider in 'claude', 'codex') {
     $current = if ($provider -eq 'claude') { Get-ClaudeUsage } else { Get-CodexUsage }
@@ -391,12 +423,12 @@ function Get-CrewWeeklyAnalytics($Jobs, $Cfg) {
   }
   return @{
     jobs = $Jobs.Count; providers = $providers; usage = $usage
-    localJobs = $local.Count; localShare = if ($Jobs.Count) { $local.Count / $Jobs.Count } else { 0 }
+    localJobs = $local.Count; localQueuedOrRefused = $localPending.Count; localShare = if ($Jobs.Count) { $local.Count / $Jobs.Count } else { 0 }
     estimatedCodexTimeSavedMs = 0 + ($local | Measure-Object -Property totalMs -Sum).Sum
   }
 }
 
-function Select-CrewExportFields($InputRow, [string[]]$Metrics, [string[]]$Names) {
+function Select-CrewExportFields($InputRow, [string[]]$Metrics, [string[]]$Names, [string[]]$ModelLabels) {
   $row = [ordered]@{}
   foreach ($key in $Metrics) {
     $value = $InputRow.$key
@@ -404,14 +436,16 @@ function Select-CrewExportFields($InputRow, [string[]]$Metrics, [string[]]$Names
   }
   foreach ($key in $Names) {
     $value = $InputRow.$key
-    if ($value -is [string]) { $row[$key] = $value }
+    if ($value -is [string]) {
+      $row[$key] = if ($key -in 'model', 'name' -and $value -cnotin $ModelLabels) { 'other' } else { $value }
+    }
   }
   return $row
 }
 
-function Select-CrewExportJobFields($InputRow) {
+function Select-CrewExportJobFields($InputRow, [string[]]$ModelLabels) {
   $row = Select-CrewExportFields $InputRow @('ts', 'totalMs', 'queueWaitMs', 'tokens', 'tokensPerSec', 'outOfScope',
-    'bomStripped', 'attempts', 'exitCode', 'filesChanged', 'linesAdded', 'linesRemoved', 'categoryInferred', 'testsPassed') @('id', 'jobId', 'model')
+    'bomStripped', 'attempts', 'exitCode', 'filesChanged', 'linesAdded', 'linesRemoved', 'categoryInferred', 'testsPassed') @('id', 'jobId', 'model') $ModelLabels
   $tiers = @('local', 'local-plus', 'bulk', 'standard', 'review', 'hard')
   $allowed = @{
     tier = $tiers; fallbackFrom = $tiers; provider = @('ollama', 'codex', 'claude')
@@ -425,9 +459,13 @@ function Select-CrewExportJobFields($InputRow) {
 
 function Export-CrewAnalytics([string]$Path, [long]$Cutoff, $Events, $Jobs) {
   $phaseNames = @('lock_wait', 'routing', 'prompt_build', 'worktree_create', 'model_ensure', 'worker_run', 'collect', 'guard_check', 'patch_write')
+  $modelLabels = @(foreach ($tier in (Read-CrewConfig).tiers.PSObject.Properties.Value) {
+    if ($tier.model) { $tier.model }
+    if ($tier.baseModel) { $tier.baseModel }
+  })
   $bundle = @{
     jobs = @(foreach ($job in $Jobs) {
-      $row = Select-CrewExportJobFields $job
+      $row = Select-CrewExportJobFields $job $modelLabels
       $row.phases = Select-CrewExportFields $job.phases $phaseNames @()
       $row.verdict = Select-CrewExportJobFields @{ result = $job.result; testsPassed = $job.testsPassed; ts = $job.verdictTs }
       $row.Remove('result'); $row.Remove('testsPassed')
@@ -435,7 +473,7 @@ function Export-CrewAnalytics([string]$Path, [long]$Cutoff, $Events, $Jobs) {
     })
     events = @(foreach ($event in $Events) {
       if ($event.type -cnotin 'job.requested', 'job.queued', 'job.dispatched', 'job.started', 'job.ended', 'job.reviewed', 'phase.end') { continue }
-      $row = Select-CrewExportJobFields $event
+      $row = Select-CrewExportJobFields $event $modelLabels
       $row.type = $event.type
       if ($event.type -eq 'phase.end' -and $event.name -cin $phaseNames) {
         $row.phase = $event.name
@@ -443,7 +481,7 @@ function Export-CrewAnalytics([string]$Path, [long]$Cutoff, $Events, $Jobs) {
       }
       foreach ($key in 'ollamaPsBefore', 'ollamaPsAfter') {
         if ($null -ne $event.$key) {
-          $row[$key] = @(foreach ($sample in $event.$key) { Select-CrewExportFields $sample @('sizeMB', 'vramMB') @('name') })
+          $row[$key] = @(foreach ($sample in $event.$key) { Select-CrewExportFields $sample @('sizeMB', 'vramMB') @('name') $modelLabels })
         }
       }
       $row
@@ -454,7 +492,7 @@ function Export-CrewAnalytics([string]$Path, [long]$Cutoff, $Events, $Jobs) {
       $row.power = Select-CrewExportFields $sample.power @('onAC', 'batteryPct') @()
       $row.diskFreeGB = Select-CrewExportFields $sample.diskFreeGB @('crew', 'repo') @()
       $row.ollama = (Select-CrewExportFields $sample.ollama @('up') @()) + @{
-        loaded = @(foreach ($model in $sample.ollama.loaded) { Select-CrewExportFields $model @('sizeMB', 'vramMB') @('name') })
+        loaded = @(foreach ($model in $sample.ollama.loaded) { Select-CrewExportFields $model @('sizeMB', 'vramMB') @('name') $modelLabels })
       }
       $row
     })
@@ -522,6 +560,7 @@ function Format-CrewWeeklyAnalytics($Report, [string]$Since) {
   }
   ''
   '## Local Work'
-  "- $($Report.localJobs) of $($Report.jobs) jobs ($(Format-CrewAnalyticsPercent $Report.localShare)) ran on local tiers."
+  "- $($Report.localJobs) of $($Report.jobs) jobs ($(Format-CrewAnalyticsPercent $Report.localShare)) ran on Ollama."
+  "- Queued or refused local requests: $($Report.localQueuedOrRefused)."
   "- Estimated Codex time saved: $($Report.estimatedCodexTimeSavedMs) ms."
 }

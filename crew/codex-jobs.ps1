@@ -216,6 +216,10 @@ switch ($PSCmdlet.ParameterSetName) {
         [Console]::Error.WriteLine('Unknown job ID.')
         exit 4
       }
+      if ($job.status -in 'starting', 'running', 'queued') {
+        [Console]::Error.WriteLine("Cannot record a verdict while the job is $($job.status); wait until it finishes.")
+        exit 4
+      }
       $job.verdict = @{
         result = $Result.ToLowerInvariant(); reason = $Reason; testsPassed = [bool]$TestsPassed
         ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
