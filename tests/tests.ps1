@@ -1,7 +1,7 @@
 # End-to-end tests for the crew scripts. Use run.sh or run.ps1 to set up an isolated home folder.
 param([string]$Pkg)
 $ErrorActionPreference = 'Continue'
-$expectedChecks = if ($IsWindows) { 168 } else { 166 }
+$expectedChecks = if ($IsWindows) { 213 } else { 211 }
 $pass = 0; $fail = 0
 $checksRun = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
