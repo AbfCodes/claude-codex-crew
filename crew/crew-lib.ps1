@@ -45,24 +45,29 @@ function Test-OllamaReady($Cfg, [switch]$LoopbackOnly) {
   return $null
 }
 
-function Invoke-CrewOllama($Cfg, [string[]]$Arguments) {
+function Invoke-CrewOllama($Cfg, [string[]]$Arguments, [int]$TimeoutSeconds = 0) {
   $ollama = Get-Command ollama -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
   if (-not $ollama) { throw 'Ollama CLI not found on PATH.' }
   $previous = $env:OLLAMA_HOST
   try {
     $env:OLLAMA_HOST = Get-CrewOllamaUrl $Cfg
-    $output = & $ollama.Source @Arguments 2>&1
-    if ($LASTEXITCODE -ne 0) { throw "ollama $($Arguments[0]) $($Arguments[1]) failed: $output" }
+    if ($TimeoutSeconds) {
+      $result = Invoke-CrewProbe -Name $ollama.Source -Arguments $Arguments -TimeoutSeconds $TimeoutSeconds
+      if (-not $result.Ok) { throw "ollama $($Arguments[0]) $($Arguments[1]) failed or timed out." }
+    } else {
+      $output = & $ollama.Source @Arguments 2>&1
+      if ($LASTEXITCODE -ne 0) { throw "ollama $($Arguments[0]) $($Arguments[1]) failed: $output" }
+    }
   } finally { $env:OLLAMA_HOST = $previous }
 }
 
-function Initialize-CrewLocalModel($Cfg, $Tier, $Models) {
+function Initialize-CrewLocalModel($Cfg, $Tier, $Models, [int]$TimeoutSeconds = 0) {
   if ($Tier.model -in $Models) { return }
   if ($Tier.baseModel -notin $Models) { throw "Ollama model $($Tier.baseModel) is missing. Run: ollama pull $($Tier.baseModel)" }
   $modelfile = [IO.Path]::GetTempFileName()
   try {
     [IO.File]::WriteAllText($modelfile, "FROM $($Tier.baseModel)`nPARAMETER num_ctx $($Tier.contextTokens)`n")
-    Invoke-CrewOllama $Cfg @('create', $Tier.model, '-f', $modelfile)
+    Invoke-CrewOllama $Cfg @('create', $Tier.model, '-f', $modelfile) -TimeoutSeconds $TimeoutSeconds
   } finally { Remove-Item -LiteralPath $modelfile }
 }
 
@@ -291,10 +296,11 @@ function Enter-CrewLock([string]$Name, [int]$TimeoutMs) {
 
 function Exit-CrewLock($Stream) { $Stream.Dispose() }
 
-function Remove-CrewStaleLock {
+function Get-CrewStaleLock([switch]$Remove) {
   foreach ($file in Get-ChildItem -LiteralPath (Join-Path $script:CrewDir 'locks') -File -Filter '*.lock' -ErrorAction SilentlyContinue) {
     $path = $file.FullName
-    try { $gate = [IO.File]::Open("$path.gate", 'OpenOrCreate', 'ReadWrite', 'None') }
+    $gate = $null
+    try { if ($Remove) { $gate = [IO.File]::Open("$path.gate", 'OpenOrCreate', 'ReadWrite', 'None') } }
     catch [IO.IOException] { continue }
     try {
       try {
@@ -303,11 +309,13 @@ function Remove-CrewStaleLock {
       } catch [IO.IOException] { continue }
       $ownerId = 0
       if ($owner -and (-not [int]::TryParse($owner, [ref]$ownerId) -or $ownerId -le 0 -or (Get-Process -Id $ownerId -ErrorAction SilentlyContinue))) { continue }
-      [IO.File]::Delete($path)
+      if ($Remove) { [IO.File]::Delete($path) }
       $file.Name
-    } finally { $gate.Dispose() }
+    } finally { if ($gate) { $gate.Dispose() } }
   }
 }
+
+function Remove-CrewStaleLock { Get-CrewStaleLock -Remove }
 
 function Test-CrewDispatcherRunning([switch]$ReadOnly) {
   $path = [IO.Path]::Combine($script:CrewDir, 'locks', 'dispatcher.lock')
@@ -326,6 +334,65 @@ function Test-CrewDispatcherRunning([switch]$ReadOnly) {
 function Get-PwshPath {
   if ($IsWindows) { return Join-Path $PSHOME 'pwsh.exe' }
   return Join-Path $PSHOME 'pwsh'
+}
+
+function Invoke-CrewProbe([string]$Name, [string[]]$Arguments, [int]$TimeoutSeconds = 5) {
+  $tool = Get-Command -Name $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($IsWindows -and -not $tool) {
+    $tool = Get-Command -Name $Name -CommandType ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
+  }
+  if (-not $tool) { return @{ Ok = $false; Detail = 'not on PATH'; Output = '' } }
+  $start = [Diagnostics.ProcessStartInfo]::new($tool.Source)
+  if ($IsWindows -and $tool.Source -match '\.(cmd|bat|ps1)$') {
+    $start.FileName = Get-PwshPath
+    $Arguments = @('-NoProfile', '-NonInteractive', '-CommandWithArgs',
+      '$tool = $args[0]; $forward = @($args | Select-Object -Skip 1); & $tool @forward; exit $LASTEXITCODE', $tool.Source) + $Arguments
+  }
+  $start.UseShellExecute = $false
+  $start.CreateNoWindow = $true
+  $start.RedirectStandardInput = $true
+  $start.RedirectStandardOutput = $true
+  $start.RedirectStandardError = $true
+  foreach ($argument in $Arguments) { $start.ArgumentList.Add($argument) }
+  $process = $null
+  try {
+    $process = [Diagnostics.Process]::Start($start)
+    $process.StandardInput.Close()
+    $stdout = $process.StandardOutput.ReadToEndAsync()
+    $stderr = $process.StandardError.ReadToEndAsync()
+    if (-not $process.WaitForExit($TimeoutSeconds * 1000) -or -not [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($stdout, $stderr), 1000)) {
+      Stop-CrewProcessTree $process
+      return @{ Ok = $false; Detail = 'timed out'; Output = '' }
+    }
+    return @{ Ok = $process.ExitCode -eq 0; Detail = "exit $($process.ExitCode)"; Output = "$($stdout.Result)`n$($stderr.Result)" }
+  } catch { return @{ Ok = $false; Detail = 'could not run'; Output = '' } }
+  finally { if ($process) { $process.Dispose() } }
+}
+
+function Get-CrewRulesPattern {
+  '<!-- codex-crew:start -->[\s\S]*?<!-- codex-crew:end -->'
+}
+
+function Set-CrewRulesBlock([string]$Path, [string]$Block) {
+  $current = if (Test-Path -LiteralPath $Path) { Get-Content -LiteralPath $Path -Raw } else { "# Personal instructions (all projects)`n" }
+  $pattern = Get-CrewRulesPattern
+  $updated = if ($current -match $pattern) { [regex]::Replace($current, $pattern, { param($match) $Block }) }
+  else { "$($current.TrimEnd())`n`n$Block`n" }
+  Set-Content -LiteralPath $Path -Value $updated -Encoding utf8NoBOM -NoNewline
+}
+
+function Register-CrewHeartbeat {
+  . (Join-Path $script:CrewDir 'crew-heartbeat-schedule.ps1')
+  $alias = if ($IsWindows -and $env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Microsoft' 'WindowsApps' 'pwsh.exe' }
+  $pwsh = if ($alias -and (Test-Path -LiteralPath $alias)) { $alias } else { Get-PwshPath }
+  Set-CrewHeartbeatSchedule -Pwsh $pwsh -ScriptPath (Join-Path $script:CrewDir 'crew-heartbeat.ps1')
+  Save-CrewDispatcherEnvironment
+  Set-Content -LiteralPath (Join-Path $script:CrewDir 'heartbeat.installed') -Value 'codex-crew-heartbeat' -Encoding utf8NoBOM
+}
+
+function Get-CrewShimText([string]$CrewPath) {
+  $entry = (Join-Path $CrewPath 'crew.ps1').Replace('%', '%%')
+  "@pwsh -NoProfile -File `"$entry`" %*`r`n"
 }
 
 function Save-CrewDispatcherEnvironment {

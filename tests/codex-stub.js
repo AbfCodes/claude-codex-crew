@@ -3,12 +3,14 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 const args = process.argv.slice(2);
-fs.appendFileSync(path.join(process.env.HOME, 'stub-args.log'), args.join('\n') + '\n');
-if (args[0] === 'login') {
+if (args[0] === 'auth' && args[1] === 'status') {
+  console.log(JSON.stringify({ loggedIn: true }));
+} else if (args[0] === 'login' && args[1] === 'status') {
   console.log('Logged in using ChatGPT (stub)');
 } else if (args[0] === '--version') {
   console.log('codex-cli stub');
 } else {
+  fs.appendFileSync(path.join(process.env.HOME, 'stub-args.log'), args.join('\n') + '\n');
   const index = args.slice(0, -1).lastIndexOf('-o');
   fs.readFileSync(0);
   setTimeout(() => {

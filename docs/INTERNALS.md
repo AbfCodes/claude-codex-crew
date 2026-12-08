@@ -308,11 +308,13 @@ Only the runner uses this full exit-code table. The dispatcher exits `0` when an
 | `templates/claude-md-block.md` | Instructions copied into the user's `CLAUDE.md`. |
 | `crew/crew.json` | Shipped defaults; installed copy is user-editable. |
 | `crew/crew-lib.ps1` | Shared state, usage, routing, locking, model and process helpers. |
-| `crew/codex-task.ps1` | Admission, execution and artifact collection. |
+| `crew/crew.ps1` | The `crew` entry point forwards arguments and exit codes to the individual scripts. |
+| `crew/crew-doctor.ps1` | `crew doctor` checks install and runtime state without changing it unless `-Fix` is passed. |
+| `crew/codex-task.ps1` | `crew run`: admission, execution and artifact collection. |
 | `crew/codex-dispatch.ps1` | Background queue polling and runner launch. |
-| `crew/codex-jobs.ps1` | Board, details, worktree cleanup and pruning. |
+| `crew/codex-jobs.ps1` | `crew jobs`, `crew show`, `crew clean` and `crew prune`. |
 | `crew/crew-statusline.ps1` | Terminal usage capture and compact status. |
-| `crew/crew-usage.ps1` | Usage and pace display, desktop readings and handoff management. |
+| `crew/crew-usage.ps1` | `crew status` and `crew usage`: pace, desktop readings and handoffs. |
 | `crew/crew-heartbeat.ps1` | Quiet restart and stale-lock cleanup tick. |
 | `crew/crew-heartbeat-schedule.ps1` | OS command construction and registration/removal. |
 | `claude-usage.json` | Latest Claude reading and reset times. |

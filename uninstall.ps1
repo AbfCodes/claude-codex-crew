@@ -13,6 +13,15 @@ $claudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-
 $crew = Join-Path $claudeDir 'codex-crew'
 $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
 
+if ($IsWindows -and $env:LOCALAPPDATA) {
+  . (Join-Path $PSScriptRoot 'crew' 'crew-lib.ps1')
+  $shim = Join-Path $env:LOCALAPPDATA 'Microsoft' 'WindowsApps' 'crew.cmd'
+  if ((Test-Path -LiteralPath $shim -PathType Leaf) -and [IO.File]::ReadAllText($shim) -ceq (Get-CrewShimText -CrewPath $crew)) {
+    Remove-Item -LiteralPath $shim
+    Write-Host 'Removed the crew command'
+  }
+}
+
 $heartbeatReceipt = Join-Path $crew 'heartbeat.installed'
 if (Test-Path -LiteralPath $heartbeatReceipt) {
   . (Join-Path $PSScriptRoot 'crew' 'crew-heartbeat-schedule.ps1')
@@ -26,7 +35,7 @@ if (Test-Path -LiteralPath $claudeMd) {
   $pattern = '\s*' + [regex]::Escape('<!-- codex-crew:start -->') + '[\s\S]*?' + [regex]::Escape('<!-- codex-crew:end -->')
   if ($text -match $pattern) {
     Copy-Item -LiteralPath $claudeMd "$claudeMd.bak-$stamp"
-    Set-Content -LiteralPath $claudeMd -Value ([regex]::Replace($text, $pattern, '').TrimEnd() + "`n") -Encoding utf8 -NoNewline
+    Set-Content -LiteralPath $claudeMd -Value ([regex]::Replace($text, $pattern, '').TrimEnd() + "`n") -Encoding utf8NoBOM -NoNewline
     Write-Host 'Removed the crew section from CLAUDE.md'
   }
 }
@@ -36,7 +45,7 @@ if (Test-Path -LiteralPath $settingsFile) {
   if ($settings['statusLine'] -and "$($settings['statusLine'].command)" -like '*crew-statusline.ps1*') {
     Copy-Item -LiteralPath $settingsFile "$settingsFile.bak-$stamp"
     $settings.Remove('statusLine')
-    $settings | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $settingsFile -Encoding utf8
+    $settings | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $settingsFile -Encoding utf8NoBOM
     Write-Host 'Removed the crew status line'
   }
 }
