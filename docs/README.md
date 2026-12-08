@@ -8,6 +8,7 @@ Read in this order. The HTML pages are self-contained: open the file in any brow
 | [Master overview](overview.html) | One interactive page with the whole system: who does what, how a job flows, routing and limits. |
 | [Architecture](ARCHITECTURE.md) | Technical reference for the runner, routing, job records, and safety rules. |
 | [Internals](INTERNALS.md) | For nerds: control flow, files and fields, scheduling, and design trade-offs. |
+| [Telemetry and analytics](TELEMETRY.md) | What the crew records locally, how to read it, how to turn it off, and how the model scorecard works. |
 | [Tests](../tests/README.md) | How to run the end-to-end test suite and what it checks. |
 | [Roadmap](../ROADMAP.md) | Milestones from v0.1 to v1.0 with the status of each item; [interactive version](roadmap.html). |
 | [System diagram](architecture.svg) | A standalone picture of how work moves through the crew. |

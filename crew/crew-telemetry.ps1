@@ -346,7 +346,7 @@ function Write-CrewNetworkSnapshot([ValidateSet('codex_start', 'heartbeat')][str
     try {
       $probes = foreach ($endpoint in $endpoints | Select-Object -Unique) {
         $uri = $null
-        $result = @{ host = $null; dnsMs = $null; tcpMs = $null; ttfbMs = $null; ok = $false; error = 'invalid_endpoint' }
+        $result = @{ host = $null; dnsMs = $null; tcpMs = $null; ttfbMs = $null; ok = $false; status = 0; error = 'invalid_endpoint' }
         $probe = @{ result = $result; task = $null; ollama = ($endpoint -eq $ollamaUrl) }
         if ([uri]::TryCreate([string]$endpoint, [UriKind]::Absolute, [ref]$uri) -and $uri.Scheme -in 'http', 'https') {
           $probe.uri = $uri; $result.host = $uri.IdnHost; $result.error = 'dns'
@@ -392,6 +392,7 @@ function Write-CrewNetworkSnapshot([ValidateSet('codex_start', 'heartbeat')][str
                     Start-CrewHttpProbe -Client $client -Probe $probe -Token $cancel.Token -Method ([Net.Http.HttpMethod]::Get)
                   } else {
                     $result.ttfbMs = $probe.timer.ElapsedMilliseconds; $result.ok = $value.IsSuccessStatusCode
+                    $result.status = [int]$value.StatusCode
                     $result.error = if (-not $result.ok) { 'http_status' }
                   }
                 } finally { $value.Dispose() }

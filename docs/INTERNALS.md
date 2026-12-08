@@ -181,6 +181,14 @@ The dispatcher makes a best-effort scheduling pass, not a reservation. The runne
 
 Diff statistics come from bounded `git diff --numstat` calls with external diff and text conversion disabled. Ollama model names other than configured tier models are recorded as `other`. The heartbeat deletes dated files older than `retentionDays` (skipped when the value is not a positive integer). `telemetry.enabled: false` or `CREW_TELEMETRY=0` disables everything; the opt-out is stored on queued jobs as `telemetryOptOut`. `job.json` gains `category`, `categoryInferred` and `telemetry` (`totalMs`, `activeMs`, `queueWaitMs`, `queuedTs`, `phases`).
 
+## Analytics and scorecard
+
+`crew-analyze-lib.ps1` holds the logic; `crew-analyze.ps1` is the CLI (`-Since Nd|Nh`, `-Job`, `-Scorecard`, `-Weekly`, `-Export <.json|.zip>`, `-Json`). Jobs are rebuilt from events plus `job.json`, so pruned records still count. Durations for slow-job selection are end to end (`totalMs + queueWaitMs`); a job is slow above its tier's p90 or twice its tier median. Cause rules: `queue` (wait over half the elapsed time), `gpu-spill` (the job's own model larger than its VRAM share in `/api/ps`, or `model_ensure` over 30 s), `slow-model` (`worker_run` over 60% and tokens/sec under half the model median; adds `throttling` at GPU 83 C or more and `battery` when on battery during the job), `network` (the provider's endpoint failed at DNS, TCP, the HTTP request, a timeout or a 5xx, or TTFB over 1500 ms within 10 minutes), `contention` (`lock_wait` over 20% or 30 s).
+
+`crew verdict` (`codex-jobs.ps1 -Verdict`) writes `verdict {result, reason, testsPassed, ts}` to a finished job's `job.json` and a `job.reviewed` event without the reason. The scorecard groups by model and category over verdicted jobs: acceptance (accepted plus accepted-with-fixes), clean acceptance (accepted), guard violations per job (`outOfScope` plus `bomStripped`), escalation rate (a `fallbackFrom` to a stronger tier), median time and tokens/sec, and a verdict from `scorecard.minJobs`, `reliableCleanPct` and `reviewPct`, compared with integer counts. With `routing.useScorecard`, the runner checks the local tier's model and the job's category at submission; `avoid` routes to `bulk` (from `local`) or `standard` (from `local-plus`) with routing reason `scorecard-avoid`.
+
+The Control Room serves `GET /api/analytics?since=24h|7d|30d` (1 hour to 90 days), cached for 60 seconds per range, with downsampled series, slow jobs and the scorecard; the page draws it as inline SVG. Exports keep numbers, fixed labels and configured model names only.
+
 ## Job states
 
 ```mermaid
