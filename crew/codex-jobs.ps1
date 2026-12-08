@@ -10,6 +10,7 @@
   pwsh -File codex-jobs.ps1 -Clean 1206-1530  # remove a finished write job's worktree and branch
   pwsh -File codex-jobs.ps1 -Clean finished   # the same for every finished write job
   pwsh -File codex-jobs.ps1 -Prune -DryRun    # preview removal of old finished jobs
+  pwsh -File codex-jobs.ps1 -Verdict 1208-000920-a7f8 -Result rejected -Reason 'out-of-scope file and added BOM'
 #>
 [CmdletBinding(DefaultParameterSetName = 'List')]
 param(
@@ -20,7 +21,11 @@ param(
   [Parameter(ParameterSetName = 'Clean', Mandatory)][string]$Clean,
   [Parameter(ParameterSetName = 'Prune', Mandatory)][switch]$Prune,
   [Parameter(ParameterSetName = 'Prune')][int]$OlderThanDays,
-  [Parameter(ParameterSetName = 'Prune')][switch]$DryRun
+  [Parameter(ParameterSetName = 'Prune')][switch]$DryRun,
+  [Parameter(ParameterSetName = 'Verdict', Mandatory)][string]$Verdict,
+  [Parameter(ParameterSetName = 'Verdict', Mandatory)][AllowEmptyString()][string]$Result,
+  [Parameter(ParameterSetName = 'Verdict')][string]$Reason,
+  [Parameter(ParameterSetName = 'Verdict')][switch]$TestsPassed
 )
 
 $ErrorActionPreference = 'Stop'
@@ -187,6 +192,45 @@ function Remove-OldCrewJobs([int]$Days, [switch]$Preview) {
 }
 
 switch ($PSCmdlet.ParameterSetName) {
+  'Verdict' {
+    if ($Result -notin 'accepted', 'accepted-with-fixes', 'rejected') {
+      [Console]::Error.WriteLine('Result must be accepted, accepted-with-fixes, or rejected.')
+      exit 4
+    }
+    if ($Verdict -notmatch '^[a-zA-Z0-9][a-zA-Z0-9_-]*$') {
+      [Console]::Error.WriteLine('Unknown job ID.')
+      exit 4
+    }
+    $lock = Enter-CrewLock 'registry' 30000
+    try {
+      $folder = Get-Item -LiteralPath (Join-Path $script:RunsDir $Verdict) -ErrorAction SilentlyContinue
+      $record = if ($folder.PSIsContainer -and -not ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        Get-Item -LiteralPath (Join-Path $folder.FullName 'job.json') -ErrorAction SilentlyContinue
+      }
+      if (-not $record -or $record.PSIsContainer -or ($record.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        [Console]::Error.WriteLine('Unknown job ID.')
+        exit 4
+      }
+      $job = Get-Content -LiteralPath $record.FullName -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+      if ($job.id -ne $Verdict) {
+        [Console]::Error.WriteLine('Unknown job ID.')
+        exit 4
+      }
+      if ($job.status -in 'starting', 'running', 'queued') {
+        [Console]::Error.WriteLine("Cannot record a verdict while the job is $($job.status); wait until it finishes.")
+        exit 4
+      }
+      $job.verdict = @{
+        result = $Result.ToLowerInvariant(); reason = $Reason; testsPassed = [bool]$TestsPassed
+        ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+      }
+      Write-CrewFileAtomic -Path $record.FullName -Text ($job | ConvertTo-Json -Depth 12)
+      $reasonCode = if ($Reason) { 'provided' } else { 'none' }
+      Write-CrewEvent -JobId $job.id -Type 'job.reviewed' -Fields @{
+        result = $job.verdict.result; testsPassed = $job.verdict.testsPassed; reasonCode = $reasonCode
+      } -Cfg $cfg
+    } finally { Exit-CrewLock $lock }
+  }
   'Show' {
     $j = Find-CrewJob $Show
     $j | Select-Object id, name, session, state, reason, mode, tier, model, effort, timeoutMin, started, ended, durationSec,

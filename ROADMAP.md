@@ -59,9 +59,9 @@ Ready for daily use on real projects.
 - **Not started** · Single crew command
 - **Not started** · Per-project profile (.crew.json) and crew init
 - **Not started** · Patch secret scan
-- **Not started** · Telemetry: job events, system and network snapshots
-- **Not started** · Analytics and the Control Room Analytics tab
-- **Not started** · Model scorecard: which work each local model can be trusted with
+- **Done** · Telemetry: job events, system and network snapshots
+- **Done** · Analytics and the Control Room Analytics tab
+- **Done** · Model scorecard: which work each local model can be trusted with
 - **Not started** · crew bench: run a fixed task set on each local model to seed the scorecard
 
 ## v0.4 · Control plane (next)
@@ -122,7 +122,6 @@ Rough edges found while using the crew are tracked as [issues labelled `gap`](ht
 - [#38](https://github.com/AbfCodes/claude-codex-crew/issues/38) Recognise more Codex usage-limit message formats
 - [#39](https://github.com/AbfCodes/claude-codex-crew/issues/39) Scriptable JSON output for status and jobs
 - [#40](https://github.com/AbfCodes/claude-codex-crew/issues/40) Installer dry run (-WhatIf)
-- [#41](https://github.com/AbfCodes/claude-codex-crew/issues/41) Weekly usage and value report
 - [#42](https://github.com/AbfCodes/claude-codex-crew/issues/42) macOS and Linux hardening after Windows is stable
 - [#51](https://github.com/AbfCodes/claude-codex-crew/issues/51) Local 9B model corrupts non-ASCII text when editing Markdown
 - [#52](https://github.com/AbfCodes/claude-codex-crew/issues/52) Large-deletion guard for write jobs

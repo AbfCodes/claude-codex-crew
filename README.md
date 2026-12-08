@@ -176,6 +176,19 @@ The default URL is `http://127.0.0.1:4777/`; press Ctrl+C in the terminal to sto
 
 The crew keeps a local record of every job (timings for each step, tokens per second, routing, guard results), system snapshots (CPU, RAM, GPU memory, power) and network checks in `<crew>/telemetry/`, so you can see why work is slow. Nothing leaves your computer, and prompts, briefs, code, diffs and results are never stored. Turn it off with `"telemetry": { "enabled": false }` in `crew.json`. Pass `-Category` to the runner (docs, tests, feature, bugfix, refactor, review, summary, research) or let it guess from the brief.
 
+## Analytics and model scorecard
+
+```powershell
+crew analyze -Since 7d          # median and p90 per provider and tier, queue wait, phases, tokens/sec, slowest jobs with a likely cause
+crew analyze -Job <id>          # one job's timeline with system and network state around it
+crew analyze -Scorecard         # model x category: acceptance, clean acceptance, guard violations, escalations, verdict
+crew analyze -Weekly            # jobs by provider, usage against pace, work moved to local models
+crew analyze -Export bundle.zip # redacted bundle for sharing
+crew verdict <id> -Result accepted|accepted-with-fixes|rejected [-Reason "<why>"] [-TestsPassed]
+```
+
+Claude records a verdict after reviewing each job. The scorecard marks each model and category reliable (at least 5 verdicts, 80% or more accepted clean, no guard violations), use with review (50 to 80%), avoid (under 50%) or not enough data; thresholds live under `scorecard` in `crew.json`. With `routing.useScorecard` set to `true` (off by default), local work in an "avoid" category goes to Codex instead. The Control Room shows the same data in its Analytics section. See [docs/TELEMETRY.md](docs/TELEMETRY.md).
+
 ## Customising
 
 Edit `~/.claude/codex-crew/crew.json` to change the defaults:

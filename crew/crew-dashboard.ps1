@@ -23,6 +23,7 @@ param(
 )
 
 . (Join-Path $PSScriptRoot 'crew-lib.ps1')
+. (Join-Path $PSScriptRoot 'crew-analyze-lib.ps1')
 
 $script:DashboardHeartbeat = 'unknown'
 $script:DashboardHeartbeatChecked = $null
@@ -71,9 +72,7 @@ function Get-CrewDashboardState([string]$JobId) {
   $models = Test-OllamaReady -Cfg $cfg -LoopbackOnly
   $tiers = [ordered]@{ local = $cfg.tiers.local.model; 'local-plus' = $cfg.tiers.'local-plus'.model }
   $records = @(Read-CrewJobs)
-  $jobs = @($records | Sort-Object -Property {
-    if ($_.started) { $_.started } elseif ($_.queuedAt) { $_.queuedAt } elseif ($_.ended) { $_.ended } else { $_.id }
-  } -Descending | Select-Object -First 50 | ForEach-Object {
+  $projectJob = {
     $job = $_ | Select-Object -Property id, name, session, status, provider, tier, fallbackFrom, model, effort, mode, reason,
       routingReason, started, ended, durationSec, tokens, filesChanged, patch, worktree, gitTop, cleaned, outOfScope, bomStripped, allowedFiles
     if ($job.status -in 'starting', 'running') {
@@ -85,7 +84,10 @@ function Get-CrewDashboardState([string]$JobId) {
     $needsReview = $job.mode -eq 'write' -and $job.status -eq 'done' -and -not $job.cleaned -and
       $job.patch -eq (Join-Path $_.dir 'changes.patch') -and (Test-Path -LiteralPath $job.patch -PathType Leaf)
     $job | Add-Member -NotePropertyName needsReview -NotePropertyValue $needsReview -PassThru
-  })
+  }
+  $jobs = @($records | Sort-Object -Property {
+    if ($_.started) { $_.started } elseif ($_.queuedAt) { $_.queuedAt } elseif ($_.ended) { $_.ended } else { $_.id }
+  } -Descending | Select-Object -First 50 | ForEach-Object $projectJob)
   $state = [ordered]@{
     generated = $now.ToString('o')
     mode = $mode.mode
@@ -115,6 +117,7 @@ function Get-CrewDashboardState([string]$JobId) {
       if ($run -and $root -and -not (($run.Attributes -bor $root.Attributes) -band [IO.FileAttributes]::ReparsePoint)) {
         $state.detail = @{
           id = $JobId
+          job = $record | ForEach-Object $projectJob
           brief = Read-CrewDashboardText -Path (Join-Path $dir 'brief.md')
           result = Read-CrewDashboardText -Path (Join-Path $dir 'result.md')
         }
@@ -170,12 +173,23 @@ if ($MyInvocation.InvocationName -ne '.') {
   .bar { height:.65rem; position:relative; border-radius:.4rem; background:var(--line); margin:.3rem 0 .75rem; }
   .fill { display:block; height:100%; border-radius:inherit; background:var(--accent); }
   .marker { position:absolute; top:-.15rem; bottom:-.15rem; border-left:2px solid var(--wait); }
+  #analytics article { margin:.7rem 0; }
+  #analytics tbody tr { cursor:auto; }
+  .chart-row { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr); align-items:center; gap:.5rem; margin:.35rem 0; }
+  .chart-row svg,.timeline { display:block; width:100%; }
+  .chart-row svg { height:1rem; }
+  .timeline { height:8rem; }
+  .chart-range,.chart-legend { display:flex; justify-content:space-between; flex-wrap:wrap; gap:.35rem .8rem; }
+  .chart-legend { justify-content:flex-start; margin:.45rem 0; }
+  .swatch { display:inline-block; width:.65rem; height:.65rem; margin-right:.3rem; }
+  .score-reliable { color:var(--good); } .score-use-with-review { color:var(--wait); }
+  .score-avoid { color:var(--bad); } .score-not-enough-data { color:var(--muted); }
 </style>
 </head>
 <body>
 <header><h1>Crew Control Room</h1><span id="connection" role="status" class="muted">Connecting to dashboard...</span></header>
 <div class="layout">
-<nav aria-label="Sections"><a href="#overview">Overview</a> <a href="#jobs">Jobs</a> <a href="#usage">Usage</a> <a href="#workers">Workers</a></nav>
+<nav aria-label="Sections"><a href="#overview">Overview</a> <a href="#jobs">Jobs</a> <a href="#usage">Usage</a> <a href="#workers">Workers</a> <a id="analytics-link" href="#analytics">Analytics</a></nav>
 <main>
   <section id="overview"><h2>Overview</h2><div class="cards">
     <article><h3>What is running</h3><div id="running"></div></article>
@@ -191,6 +205,11 @@ if ($MyInvocation.InvocationName -ne '.') {
   <section id="usage"><h2>Usage</h2><div id="usage-bars"></div><small>The tick marks elapsed weekly time.</small></section>
   <section id="workers"><h2>Workers</h2><p id="ollama"></p><ul id="models"></ul><p id="dispatcher"></p><pre id="log"></pre><p id="heartbeat"></p></section>
   <section><h2>Open handoffs</h2><div id="handoffs"></div></section>
+  <section id="analytics"><h2>Analytics</h2>
+    <label for="analytics-since">Since</label>
+    <select id="analytics-since"><option value="24h">24h</option><option value="7d" selected>7d</option><option value="30d">30d</option></select>
+    <p id="analytics-status" role="status" class="muted"></p><div id="analytics-charts"></div>
+  </section>
 </main>
 <aside aria-labelledby="inspector"><h2 id="inspector">Job inspector</h2><p id="selection">Select a job to inspect it.</p>
   <div id="detail" hidden>
@@ -261,9 +280,9 @@ if ($MyInvocation.InvocationName -ne '.') {
       });
     }
 
-    const job = jobs.find(item => item.id === selected);
+    const job = jobs.find(item => item.id === selected) || state.detail?.job;
     byId('detail').hidden = !job;
-    put('selection', job ? `${label(job)} (${job.id})` : 'Select a job to inspect it.');
+    put('selection', job ? `${label(job)} (${job.id})` : selected ? `${selected}: job record unavailable.` : 'Select a job to inspect it.');
     if (job) {
       put('brief', state.detail?.brief || 'No brief available');
       put('result', state.detail?.result || 'No result available');
@@ -337,6 +356,216 @@ if ($MyInvocation.InvocationName -ne '.') {
       if (request === revision) timer = setTimeout(refresh, 3000);
     }
   }
+  const analytics = byId('analytics');
+  const since = byId('analytics-since');
+  const palette = ['--accent','--good','--timeout','--wait','--bad','--muted',
+    'color-mix(in srgb, var(--accent), var(--good))', 'color-mix(in srgb, var(--bad), var(--timeout))',
+    'color-mix(in srgb, var(--wait), var(--good))'].map(color => color.startsWith('--') ? `var(${color})` : color);
+  const providers = new Map([['codex', palette[0]], ['ollama', palette[1]], ['claude', palette[2]]]);
+  const number = value => Math.round(value * 100) / 100;
+  const maximum = values => values.reduce((max, value) => Math.max(max, value), 1);
+  const svgNode = (parent, tag, attrs, text = '') => {
+    const node = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, value);
+    node.textContent = text;
+    parent.append(node);
+    return node;
+  };
+  const plot = (parent, title, height, className = '') => {
+    const svg = svgNode(parent, 'svg', {viewBox:`0 0 400 ${height}`, preserveAspectRatio:'none', role:'img', 'aria-label':title, class:className});
+    svgNode(svg, 'title', {}, title);
+    return svg;
+  };
+  const panel = title => {
+    const article = add(byId('analytics-charts'), 'article');
+    add(article, 'h3', title);
+    return article;
+  };
+  const empty = parent => add(parent, 'small', 'No data in this period.');
+  const legend = (parent, items) => {
+    const line = add(parent, 'div'); line.className = 'chart-legend';
+    for (const [name, color] of items) {
+      const item = add(line, 'small');
+      const swatch = add(item, 'span'); swatch.className = 'swatch'; swatch.style.backgroundColor = color;
+      add(item, 'span', name);
+    }
+  };
+  const barRow = (parent, label, title) => {
+    const row = add(parent, 'div'); row.className = 'chart-row';
+    add(row, 'small', label);
+    return plot(row, title, 16);
+  };
+  const rectangle = (svg, x, y, width, height, fill, opacity = 1) =>
+    svgNode(svg, 'rect', {x, y, width, height, fill, opacity});
+  const quantile = (values, fraction) => {
+    const index = (values.length - 1) * fraction;
+    const lower = Math.floor(index);
+    return values[lower] + (index - lower) * (values[Math.ceil(index)] - values[lower]);
+  };
+
+  function timeline(title, unit, series, range, markers = [], ceiling) {
+    const article = panel(title);
+    if (!series.some(({points}) => points.some(point => Number.isFinite(point.value) || point.failed)) && !markers.length) return empty(article);
+    const limit = ceiling ?? maximum(series.flatMap(({points}) => points.map(point => point.value).filter(Number.isFinite)));
+    const svg = plot(article, `${title}: 0 to ${number(limit)} ${unit}`, 120, 'timeline');
+    const [start, end] = range;
+    const position = ts => 4 + 392 * Math.max(0, Math.min(1, (ts - start) / (end - start)));
+    const height = value => 114 - 108 * value / limit;
+    for (const value of [0, limit / 2, limit]) {
+      svgNode(svg, 'path', {d:`M4 ${height(value)} H396`, stroke:'var(--line)', 'vector-effect':'non-scaling-stroke'});
+    }
+    for (const marker of markers) {
+      if (marker.endTs < start || marker.startTs > end) continue;
+      const left = Math.min(395, position(marker.startTs));
+      const span = rectangle(svg, left, 6, Math.max(1, position(marker.endTs) - left), 108, providers.get(marker.provider) || palette[5], .22);
+      svgNode(span, 'title', {}, `${marker.jobId} (${marker.provider || 'Unknown'})`);
+    }
+    for (const {points, color, dots} of series) {
+      let path = '', connected = false;
+      for (const {ts, value, failed} of points) {
+        const x = position(ts), valid = Number.isFinite(value), y = height(valid ? value : 0);
+        if (valid && !failed && !dots) path += `${connected ? 'L' : 'M'}${x} ${y}`;
+        connected = valid && !failed;
+        if (valid || failed) {
+          const point = svgNode(svg, 'circle', {cx:x, cy:y, r:dots || failed ? 2.6 : 1.5, fill:failed ? 'var(--bad)' : color});
+          svgNode(point, 'title', {}, `${formatTime(ts)}: ${valid ? `${number(value)} ${unit}` : 'no measurement'}${failed ? ' (failed)' : ''}`);
+        }
+      }
+      if (path) svgNode(svg, 'path', {d:path, fill:'none', stroke:color, 'stroke-width':1.5, 'vector-effect':'non-scaling-stroke'});
+    }
+    const axis = add(article, 'div'); axis.className = 'chart-range';
+    add(axis, 'small', formatTime(start)); add(axis, 'small', `0-${number(limit)} ${unit}`); add(axis, 'small', formatTime(end));
+    const items = series.filter(item => item.name).map(item => [item.name, item.color]);
+    for (const provider of new Set(markers.map(marker => marker.provider))) {
+      items.push([`${provider || 'Unknown'} jobs`, providers.get(provider) || palette[5]]);
+    }
+    if (series.some(item => item.points.some(point => point.failed))) items.push(['Failure (baseline if no TTFB)', 'var(--bad)']);
+    if (items.length) legend(article, items);
+  }
+
+  function analyticsTable(title, columns, rows) {
+    const article = panel(title);
+    if (!rows.length) { empty(article); return; }
+    const wrapper = add(article, 'div'); wrapper.className = 'table';
+    const table = add(wrapper, 'table'); table.setAttribute('aria-label', title);
+    const head = add(add(table, 'thead'), 'tr');
+    columns.forEach(column => { add(head, 'th', column).scope = 'col'; });
+    return add(table, 'tbody');
+  }
+
+  function renderAnalytics(data) {
+    put('analytics-charts', '');
+    const durations = panel('Duration distribution by tier');
+    if (!data.durations.length) empty(durations);
+    const durationMax = maximum(data.durations.map(group => maximum(group.values)));
+    const durationX = value => 6 + 388 * value / durationMax;
+    for (const {tier, provider, values} of data.durations) {
+      const sorted = [...values].sort((left, right) => left - right);
+      const stats = [sorted[0], quantile(sorted, .5), quantile(sorted, .9), sorted.at(-1)];
+      const name = [tier, provider].filter(Boolean).join(' / ');
+      const summary = stats.map((value, index) => `${['min', 'median', 'p90', 'max'][index]} ${number(value)} ms`).join(', ');
+      const svg = barRow(durations, name, `${name}: ${summary}`);
+      svgNode(svg, 'path', {d:`M${durationX(stats[0])} 8 H${durationX(stats[3])}`, stroke:'var(--muted)', 'vector-effect':'non-scaling-stroke'});
+      stats.forEach((value, index) => svgNode(svg, 'path', {d:`M${durationX(value)} 3 V13`, stroke:index === 1 ? palette[0] : index === 2 ? palette[2] : 'var(--ink)', 'vector-effect':'non-scaling-stroke'}));
+      add(durations, 'small', summary);
+    }
+
+    const phases = panel('Recent job phases (ms)');
+    const phaseNames = [...new Set(data.phases.flatMap(job => Object.keys(job.phases)))];
+    const phaseMax = maximum(data.phases.map(job => Object.values(job.phases).reduce((sum, value) => sum + value, 0)));
+    if (!phaseNames.length) empty(phases);
+    else {
+      legend(phases, phaseNames.map((name, index) => [name, palette[index]]));
+      for (const job of data.phases) {
+        const summary = Object.entries(job.phases).map(([name, ms]) => `${name}: ${ms} ms`).join(', ') || 'No phase timings';
+        const svg = barRow(phases, `${job.jobId} (${job.tier || 'unknown'})`, `${job.jobId}: ${summary}`);
+        let offset = 0;
+        phaseNames.forEach((name, index) => {
+          const ms = job.phases[name];
+          if (!ms) return;
+          const width = 400 * ms / phaseMax;
+          svgNode(rectangle(svg, offset, 2, width, 12, palette[index]), 'title', {}, `${name}: ${ms} ms`);
+          offset += width;
+        });
+      }
+    }
+
+    const end = data.generatedTs;
+    const range = [end - parseInt(data.since, 10) * (data.since.endsWith('d') ? 24 : 1) * 3600000, end];
+    const line = (rows, metric, color, name, dots = false) => ({name, color, dots, points:rows.map(row => ({ts:row.ts, value:metric(row), failed:row.ok === false}))});
+    timeline('Queue-wait trend', 'ms', [line(data.queueWait, row => row.ms, palette[0])], range);
+    const tokens = panel('Median tokens/sec by model');
+    const rateMax = maximum(data.tokensPerSec.map(row => row.median));
+    if (!data.tokensPerSec.length) empty(tokens);
+    for (const row of data.tokensPerSec) {
+      const text = `${row.model}: ${row.median} tokens/s (n=${row.samples})`;
+      rectangle(barRow(tokens, text, text), 0, 2, 400 * row.median / rateMax, 12, palette[0]);
+    }
+    const ratio = (used, total) => used != null && total > 0 ? percent(100 * used / total) : null;
+    timeline('System utilization', '%', [line(data.system, row => row.cpuPct, palette[0], 'CPU'),
+      line(data.system, row => row.gpuUtilPct, palette[1], 'GPU'),
+      line(data.system, row => ratio(row.ramUsedMB, row.ramTotalMB), palette[2], 'RAM'),
+      line(data.system, row => ratio(row.vramUsedMB, row.vramTotalMB), palette[3], 'VRAM')], range, data.jobMarkers, 100);
+    timeline('Network latency (TTFB)', 'ms', data.network.map(({host, samples}, index) =>
+      line(samples, row => row.ttfbMs, palette[index % palette.length], host)), range);
+    timeline('Bandwidth', 'Mbps', [line(data.bandwidth, row => row.mbps, palette[0], null, true)], range);
+
+    const slow = analyticsTable('Slow jobs', ['Job', 'Tier / model', 'Duration', 'Causes'], data.slowJobs);
+    for (const job of data.slowJobs) {
+      const row = add(slow, 'tr');
+      const button = add(add(row, 'td'), 'button', job.jobId); button.type = 'button'; button.className = 'job-link';
+      button.onclick = () => {
+        selected = job.jobId; put('copy-status', ''); refresh(); byId('inspector').scrollIntoView();
+      };
+      add(row, 'td', [job.tier, job.model].filter(Boolean).join(' / '));
+      add(row, 'td', `${job.totalMs} ms`);
+      add(row, 'td', job.causes.map(cause => `${cause.rule}: ${cause.detail}`).join('; ') || 'No matching cause');
+    }
+    const categories = [...new Set(data.scorecard.map(row => row.category))].sort();
+    const scorecard = analyticsTable('Model scorecard', ['Model', ...categories], data.scorecard);
+    const scores = new Map();
+    for (const entry of data.scorecard) {
+      if (!scores.has(entry.model)) scores.set(entry.model, new Map());
+      scores.get(entry.model).set(entry.category, entry);
+    }
+    for (const [model, cells] of scores) {
+      const row = add(scorecard, 'tr'); add(row, 'th', model).scope = 'row';
+      for (const category of categories) {
+        const score = cells.get(category), cell = add(row, 'td', score ? '' : '-');
+        if (!score) continue;
+        const verdict = add(cell, 'strong', score.verdict);
+        if (['reliable','use-with-review','avoid','not-enough-data'].includes(score.verdict)) verdict.className = `score-${score.verdict}`;
+        add(cell, 'div', `${score.cleanRate == null ? 'Clean n/a' : `${number(score.cleanRate * 100)}% clean`} (n=${score.jobs})`);
+      }
+    }
+  }
+
+  let analyticsVisible = false, analyticsLast = 0, analyticsRequest = 0, analyticsTimer;
+  async function refreshAnalytics(force = false) {
+    if (!force && (!analyticsVisible || document.hidden || Date.now() - analyticsLast < 60000)) return;
+    analyticsLast = Date.now();
+    const request = ++analyticsRequest;
+    clearTimeout(analyticsTimer);
+    analyticsTimer = setTimeout(() => refreshAnalytics(), 60000);
+    put('analytics-status', 'Loading analytics...');
+    try {
+      const response = await fetch(`/api/analytics?since=${encodeURIComponent(since.value)}`, {cache:'no-store', signal:AbortSignal.timeout(10000)});
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.json();
+      if (request !== analyticsRequest) return;
+      renderAnalytics(data);
+      put('analytics-status', `Last updated: ${formatTime(data.generatedTs)}`);
+    } catch {
+      if (request === analyticsRequest) put('analytics-status', 'Analytics unavailable. Retrying while visible.');
+    }
+  }
+  new IntersectionObserver(([entry]) => {
+    analyticsVisible = entry.isIntersecting;
+    refreshAnalytics();
+  }).observe(analytics);
+  byId('analytics-link').onclick = () => { if (!analyticsLast) refreshAnalytics(true); };
+  since.onchange = () => { put('analytics-charts', ''); refreshAnalytics(true); };
+  document.addEventListener('visibilitychange', () => refreshAnalytics());
   refresh();
 </script>
 </body>
@@ -377,6 +606,22 @@ if ($MyInvocation.InvocationName -ne '.') {
         } elseif ($request.Url.AbsolutePath -ceq '/') {
           $response.ContentType = 'text/html; charset=utf-8'
           $body = $page
+        } elseif ($request.Url.AbsolutePath -ceq '/api/analytics') {
+          $response.Headers['Cache-Control'] = 'no-store'
+          $since = $request.QueryString['since']
+          if ($since -cnotmatch '\A([1-9][0-9]{0,3})([dh])\z' -or
+              ($Matches[2] -eq 'd' -and [int]$Matches[1] -gt 90) -or [int]$Matches[1] -gt 2160) {
+            $response.StatusCode = 400
+            $body = 'Bad since'
+          } else {
+            try {
+              $body = Get-CrewDashboardAnalytics $since | ConvertTo-Json -Depth 8 -Compress -ErrorAction Stop
+              $response.ContentType = 'application/json; charset=utf-8'
+            } catch {
+              $response.StatusCode = 500
+              $body = 'Crew analytics unavailable'
+            }
+          }
         } elseif ($request.Url.AbsolutePath -ceq '/api/state') {
           $response.Headers['Cache-Control'] = 'no-store'
           try {

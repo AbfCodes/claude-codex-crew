@@ -438,6 +438,19 @@ try {
   $Tier = $routing.tier
   $models = $null
   $routingReason = if (-not $routing.localTier) { $routing.reason }
+  if ($RunQueued -and $saved.routingReason -eq 'scorecard-avoid') {
+    $routingReason = 'scorecard-avoid'; $fallbackFrom = $saved.fallbackFrom
+  } elseif ($cfg.routing.useScorecard -eq $true) {
+    $candidate = $routing.localTier ?? $Tier
+    if ((Get-CrewTierProvider $cfg $candidate) -eq 'ollama') {
+      . (Join-Path $PSScriptRoot 'crew-analyze-lib.ps1')
+      if ((Get-CrewRoutingScorecardVerdict $jobs $cfg.tiers.$candidate.model $Category $cfg) -eq 'avoid') {
+        if (-not $routing.localTier) { $fallbackFrom = $Tier }
+        $Tier = if ($candidate -eq 'local') { 'bulk' } else { 'standard' }
+        $routing.localTier = $null; $routingReason = 'scorecard-avoid'
+      }
+    }
+  }
   if ($routing.localTier -or (Get-CrewTierProvider $cfg $Tier) -eq 'ollama') { $models = Test-OllamaReady $cfg }
   if ($routing.localTier -and $null -ne $models) {
     $fallbackFrom = $Tier; $Tier = $routing.localTier; $routingReason = $routing.reason
@@ -453,7 +466,8 @@ try {
     id = $id; name = $Name; session = $Session; repo = $Repo; gitTop = $gitTop
     mode = $Mode; tier = $Tier; provider = $provider; fallbackFrom = $fallbackFrom; model = $model; effort = $effort; timeoutMin = $timeout; timeoutSec = $timeoutSec
     category = $Category; categoryInferred = $categoryInferred
-    timeoutRequested = $TimeoutMin; escalate = [bool]$Escalate; base = $Base; noLocal = [bool]$NoLocal; routingReason = $routingReason; requestedTier = $requestedTier
+    timeoutRequested = $TimeoutMin; escalate = [bool]$Escalate; base = $Base
+    noLocal = [bool]$NoLocal -or $routingReason -eq 'scorecard-avoid'; routingReason = $routingReason; requestedTier = $requestedTier
     status = 'starting'; reason = $null; queuedAt = $queuedAt; started = (Get-Date).ToString('s'); ended = $null; durationSec = $null
     runnerPid = $PID; codexPid = $null; exitCode = $null; tokens = $null; attempts = $attempts
     worktree = $null; branch = $null; baseCommit = $null; repoWasDirty = $null
@@ -560,7 +574,8 @@ Start-CrewSnapshot -Snapshot system -Reason 'job_start' -JobId $id -RepoPath $Re
 if ($provider -eq 'codex') { Start-CrewSnapshot -Snapshot network -Reason 'codex_start' -JobId $id -Cfg $cfg }
 $ollamaPsBefore = if ($provider -eq 'ollama') { Get-CrewOllamaPs $cfg -TimeoutMs 1000 }
 try {
-if ($fallbackFrom) { Write-Output "Fallback: $fallbackFrom -> $Tier (Ollama, $routingReason)." }
+if ($routingReason -eq 'scorecard-avoid') { Write-Output "Scorecard: using Codex $Tier (scorecard-avoid)." }
+elseif ($fallbackFrom) { Write-Output "Fallback: $fallbackFrom -> $Tier (Ollama, $routingReason)." }
 if ($provider -eq 'ollama') {
   $modelTimer = Start-CrewPhase 'model_ensure' $cfg
   try { Initialize-CrewLocalModel $cfg $tierCfg $models }
