@@ -45,7 +45,7 @@ if ($missing) {
   exit 1
 }
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) { Write-Step 'Node.js is only needed for the npm version of Codex.' }
-$login = Invoke-CrewProbe -Name 'codex' -Arguments @('login', 'status')
+$login = Invoke-CrewProbe -Name 'codex' -Arguments @('login', 'status') -TimeoutSeconds 20
 if (-not $login.Ok -or $login.Output -notmatch '(?im)^logged in\b') { Write-Host -Object '  Run "codex login" and sign in with your ChatGPT account, then run this again.' -ForegroundColor Yellow; exit 1 }
 Write-Step -Text 'Codex: signed in'
 if (-not (Get-Command claude -ErrorAction SilentlyContinue)) { Write-Step 'Claude Code CLI not on PATH (fine if you only use the desktop app).' }

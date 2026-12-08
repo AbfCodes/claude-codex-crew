@@ -104,7 +104,7 @@ $checks = @(
     New-DoctorRow -Check 'Git' -Status 'action needed' -Detail $git.Detail -Command $gitInstall
   }
 
-  $codex = Invoke-CrewProbe -Name 'codex' -Arguments @('login', 'status')
+  $codex = Invoke-CrewProbe -Name 'codex' -Arguments @('login', 'status') -TimeoutSeconds 20
   if ($codex.Ok -and $codex.Output -match '(?im)^logged in\b') {
     New-DoctorRow -Check 'Codex' -Status 'OK' -Detail 'Signed in'
     $marker = Get-CodexLimitMarker
@@ -207,7 +207,7 @@ $checks = @(
     New-DoctorRow -Check 'CLAUDE.md block' -Status 'action needed' -Detail 'Could not compare or repair rules; check file access and reinstall if the template is missing.' -Command 'pwsh -NoProfile -File ./install.ps1'
   }
 
-  $claude = Invoke-CrewProbe -Name 'claude' -Arguments @('auth', 'status')
+  $claude = Invoke-CrewProbe -Name 'claude' -Arguments @('auth', 'status') -TimeoutSeconds 20
   if ($claude.Ok) { New-DoctorRow -Check 'Claude CLI' -Status 'OK' -Detail 'Signed in' }
   else {
     $claudeCommand = if ($claude.Detail -eq 'not on PATH') { 'npm install -g @anthropic-ai/claude-code; claude auth login' } else { 'claude auth login' }
