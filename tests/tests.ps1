@@ -120,9 +120,13 @@ Write-Output -InputObject '=== crew commands and doctor ==='
 $version = pwsh -NoProfile -File $cli version
 Check 'crew version prints the config version' ($LASTEXITCODE -eq 0 -and $version -eq '0.3.0-dev')
 $helpText = pwsh -NoProfile -File $cli help | Out-String
-Check 'crew help lists commands' ($LASTEXITCODE -eq 0 -and $helpText -match 'Usage: crew' -and $helpText -match 'doctor') $helpText
+Check 'crew help lists commands' ($LASTEXITCODE -eq 0 -and $helpText -match 'Usage: crew' -and $helpText -match 'doctor' -and $helpText -match 'verdict' -and $helpText -match 'analyze') $helpText
 $unknown = pwsh -NoProfile -File $cli invalid | Out-String
 Check 'unknown crew command prints help and exits 4' ($LASTEXITCODE -eq 4 -and $unknown -match 'Unknown subcommand' -and $unknown -match 'Usage: crew') $unknown
+$verdictOut = pwsh -NoProfile -File $cli verdict no-such-job -Result accepted 2>&1 | Out-String
+Check 'crew verdict forwards to codex-jobs and rejects an unknown job' ($LASTEXITCODE -eq 4 -and $verdictOut -match 'Unknown job ID') $verdictOut
+$analyzeOut = pwsh -NoProfile -File $cli analyze -Since 1h -Json 2>&1 | Out-String
+Check 'crew analyze forwards to the analyzer' ($LASTEXITCODE -eq 0 -and ($analyzeOut | ConvertFrom-Json).since -eq '1h') $analyzeOut
 
 $lockDir = Join-Path $crew 'locks'
 $null = [IO.Directory]::CreateDirectory($lockDir)
