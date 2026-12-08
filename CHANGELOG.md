@@ -7,6 +7,9 @@
 - Add a single `crew` command (reports version `0.3.0-dev` until v0.3 ships) and a read-only installer health check with optional repairs via `crew doctor -Fix`.
 - Scan added lines for secrets after output guards and withhold apply instructions when a secret is found.
 - Fail the test suite when a section stops on an error or the check count differs from the expected count.
+- Treat recently passed Codex reset times as reached, show the day and time remaining for resets, and report limit markers even when session logs are missing.
+- Guard dispatcher startup and stale-lock cleanup, and let doctor stop duplicate dispatchers when it can identify the lock holder.
+- Document desktop resume permission modes and manual heartbeat registration; doctor flags missing or outdated heartbeat tasks.
 
 ## [0.2.0] - 2026-12-08
 

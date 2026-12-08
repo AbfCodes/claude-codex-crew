@@ -40,6 +40,11 @@ share of the week used with the share of time elapsed, plus the configured margi
 
 **Handoff and resume:** In `claude-critical` or `both-low`, or before stopping
 with unfinished work, save a note with `crew usage -Handoff "<done, queued, next>" -Project <name>`.
+Desktop scheduled tasks start in the default permission mode and can stall at
+the first prompt. Ask the user to pick Auto (or their preferred mode) in the app's
+mode menu before creating new tasks so they keep that mode, or edit the task's
+mode in the app. If the mode can't be set, tell the user the reset time instead
+of scheduling a resume.
 In the Claude desktop app, create a one-time scheduled task with `fireAt` set to
 Claude's five-hour reset time plus five minutes. Use this prompt with the actual
 project path: "Open the project folder <path>, run crew status, read the open
@@ -49,6 +54,9 @@ Use `-CloseHandoffs` only if all open notes have been handled; otherwise rename
 only the handled notes to end in `.done.md`. If the reset time is missing, refresh
 the usage reading. If it is still unavailable, tell the user rather than guessing.
 In a terminal-only session, tell the user when the five-hour window resets instead.
+If Claude cannot run `schtasks` to register the Windows heartbeat, ask the user
+to run `pwsh -NoProfile -File ./install.ps1 -Heartbeat` from the repo or
+`crew doctor -Fix` in their own terminal.
 
 ### 2. Who does what
 - **Local models (first for suitable labour):** use `local` or `local-plus` when Ollama is ready. Review their diffs just like Codex diffs.

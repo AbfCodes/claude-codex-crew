@@ -1,7 +1,7 @@
 # End-to-end tests for the crew scripts. Use run.sh or run.ps1 to set up an isolated home folder.
 param([string]$Pkg)
 $ErrorActionPreference = 'Continue'
-$expectedChecks = if ($IsWindows) { 168 } else { 166 }
+$expectedChecks = if ($IsWindows) { 178 } else { 176 }
 $pass = 0; $fail = 0
 $checksRun = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
@@ -164,9 +164,32 @@ Remove-Item Env:OLLAMA_HOST
 }
 
 . Invoke-TestSection -SectionName 'usage' -SectionBody {
+$now = [datetime]'2026-12-07T13:52:00'
+$justPassed = [datetime]'2026-12-07T16:52:39'
+Check 'retry time just passed gets a one-minute grace period' ((ConvertFrom-CodexRetryTime -Text 'try again at 4:52 PM' -Now $justPassed) -eq $justPassed.AddMinutes(1))
+Check 'retry time later today stays today' ((ConvertFrom-CodexRetryTime -Text 'try again at 4:52 PM' -Now $now) -eq $now.AddHours(3))
+Check 'retry time after midnight moves to tomorrow' ((ConvertFrom-CodexRetryTime -Text 'try again at 1:00 AM' -Now ([datetime]'2026-12-07T23:30:00')) -eq [datetime]'2026-12-08T01:00:00')
+Check 'malformed retry time falls back to the usage reading' ($null -eq (ConvertFrom-CodexRetryTime -Text 'try again at 13:75 PM' -Now $now))
+Check 'reset labels distinguish today, tomorrow, and later' ((Format-At -When $now.AddHours(3) -Now $now) -ceq '16:52 (in 3 h)' -and
+  (Format-At -When $now.AddHours(16) -Now $now) -ceq 'tomorrow 05:52 (in 16 h)' -and
+  (Format-At -When $now.AddDays(2).AddHours(3) -Now $now) -ceq 'Wed 16:52 (in 2 d)')
 $u = pwsh -NoProfile -File (Join-Path $crew 'crew-usage.ps1') 2>&1 | Out-String
 Check 'reads Codex usage from session log' ($u -match 'Codex\s+5 h 10%') $u
 Check 'mode normal' ($u -match 'Mode:\s+normal') $u
+$codexHome = $env:CODEX_HOME
+$env:CODEX_HOME = Join-Path $env:HOME 'no-session-logs'
+try {
+  Set-CodexLimited -Until (Get-Date).Date.AddDays(1).AddHours(16) -Reason 'test marker without logs'
+  $markerUsage = pwsh -NoProfile -File (Join-Path $crew 'crew-usage.ps1') | Out-String
+  $markerStatus = '{}' | pwsh -NoProfile -File (Join-Path $crew 'crew-statusline.ps1') | Out-String
+  $markerDoctor = pwsh -NoProfile -File $doctor | Out-String -Width 240
+  Check 'usage without session logs shows the limit marker reason and day' ($markerUsage -match 'Codex limit marker: test marker without logs; until tomorrow 16:00 \(in \d+ h\)') $markerUsage
+  Check 'status line shows the effective Codex reset' ($markerStatus -match 'codex-out until tomorrow 16:00 \(in \d+ h\)') $markerStatus
+  Check 'doctor reports an active limit marker without clearing it' ((Test-Path -LiteralPath $script:CodexLimitFile) -and $markerDoctor -match 'test marker without logs; until tomorrow 16:00') $markerDoctor
+} finally {
+  $env:CODEX_HOME = $codexHome
+  Remove-Item -LiteralPath $script:CodexLimitFile -ErrorAction SilentlyContinue
+}
 
 }
 
@@ -722,6 +745,17 @@ do {
   if (-not $running) { Start-Sleep -Milliseconds 200 }
 } while (-not $running -and (Get-Date) -lt $startedBy)
 Check 'dispatcher running after caller exited' $running
+$dispatcherFile = Join-Path $crew 'codex-dispatch.ps1'
+$processArgs = @{ FilePath = (Get-PwshPath); ArgumentList = @('-NoProfile', '-File', ('"' + $dispatcherFile + '"')); PassThru = $true }
+if ($IsWindows) { $processArgs.WindowStyle = 'Hidden' }
+$duplicate = Start-Process @processArgs
+try {
+  $exited = $duplicate.WaitForExit(5000)
+  Check 'a second dispatcher exits without starting, leaving the first running' ($exited -and $duplicate.ExitCode -eq 0 -and
+    (Test-CrewDispatcherRunning -ReadOnly) -and -not (Select-String -LiteralPath $dispatchLog -SimpleMatch -Pattern "dispatcher started (pid $($duplicate.Id))"))
+  $removed = @(Remove-CrewStaleLock)
+  Check 'stale cleanup leaves the live dispatcher lock intact' ('dispatcher.lock' -notin $removed -and (Test-CrewDispatcherRunning -ReadOnly))
+} finally { if (-not $duplicate.HasExited) { Stop-Process -InputObject $duplicate } }
 $snapshot = Get-Content -LiteralPath (Join-Path $crew 'dispatcher-env.json') -Raw | ConvertFrom-Json -AsHashtable
 $keys = 'PATH', 'HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR'
 Check 'dispatcher saved only its four environment variables' ($snapshot.Count -eq $keys.Count)

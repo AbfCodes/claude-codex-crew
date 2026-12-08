@@ -242,7 +242,7 @@ function Get-EffectivePercent($Percent, $ResetsAt) {
 # Codex writes its exact plan limits into each saved session log after every turn.
 function Get-CodexUsage {
   $result = [ordered]@{ fiveHour = $null; fiveHourResets = $null; weekly = $null; weeklyResets = $null
-                        reached = $null; limitedUntil = $null; asOf = $null }
+                        reached = $null; limitedUntil = $null; limitMarker = $null; asOf = $null }
   $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
   $sessions = Join-Path $codexHome 'sessions'
   # Logs live in sessions/yyyy/MM/dd; look back a week instead of walking every folder.
@@ -273,19 +273,44 @@ function Get-CodexUsage {
       break
     } catch { }
   }
-  if (Test-Path -LiteralPath $script:CodexLimitFile) {
-    try {
-      $mark = Get-Content -LiteralPath $script:CodexLimitFile -Raw | ConvertFrom-Json -DateKind String
-      if ([datetime]$mark.until -gt (Get-Date)) { $result.limitedUntil = [datetime]$mark.until }
-    } catch { }
+  $mark = Get-CodexLimitMarker
+  $result.limitMarker = $mark
+  if ($mark -and $mark.until -gt (Get-Date)) {
+    $result.limitedUntil = $mark.until
   }
   return [pscustomobject]$result
 }
 
+function Get-CodexLimitMarker {
+  if (Test-Path -LiteralPath $script:CodexLimitFile) {
+    try {
+      $mark = Get-Content -LiteralPath $script:CodexLimitFile -Raw | ConvertFrom-Json -DateKind String
+      if ($mark.until) { return @{ until = [datetime]$mark.until; reason = $mark.reason } }
+    } catch { }
+  }
+}
+
 # Called by the runner when Codex reports that a limit was hit.
 function Set-CodexLimited([datetime]$Until, [string]$Reason) {
-  [ordered]@{ until = $Until.ToString('s'); reason = $Reason; at = (Get-Date).ToString('s') } |
-    ConvertTo-Json | Set-Content -LiteralPath $script:CodexLimitFile -Encoding utf8
+  $lock = Enter-CrewLock -Name 'registry' -TimeoutMs 30000
+  try {
+    $marker = [ordered]@{ until = $Until.ToString('s'); reason = $Reason; at = (Get-Date).ToString('s') }
+    Write-CrewFileAtomic -Path $script:CodexLimitFile -Text ($marker | ConvertTo-Json)
+  } finally { Exit-CrewLock -Stream $lock }
+}
+
+function ConvertFrom-CodexRetryTime([string]$Text, [datetime]$Now = (Get-Date)) {
+  $said = [regex]::Match($Text, '(?i)try again at (\d{1,2}:\d{2})\s*([AP]M)\b')
+  if (-not $said.Success) { return }
+  $time = [datetime]::MinValue
+  if (-not [datetime]::TryParseExact("$($said.Groups[1].Value) $($said.Groups[2].Value)", 'h:mm tt',
+      [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$time)) { return }
+  $at = $Now.Date.Add($time.TimeOfDay)
+  if ($at -le $Now) {
+    if (($Now - $at).TotalHours -lt 2) { return $Now.AddMinutes(1) }
+    return $at.AddDays(1)
+  }
+  return $at
 }
 
 # Claude's numbers come from the status line (terminal sessions) or from Claude itself
@@ -388,6 +413,11 @@ function Enter-CrewLock([string]$Name, [int]$TimeoutMs) {
           $stream.SetLength(0)
           $stream.Write($owner, 0, $owner.Length)
           $stream.Flush()
+          if ($Name -eq 'dispatcher') {
+            $gate.SetLength(0)
+            $gate.Write($owner, 0, $owner.Length)
+            $gate.Flush()
+          }
           return $stream
         } catch { $stream.Dispose(); throw }
       } finally { $gate.Dispose() }
@@ -401,7 +431,16 @@ function Enter-CrewLock([string]$Name, [int]$TimeoutMs) {
   throw [TimeoutException]::new("Timed out waiting for the $Name lock: $path")
 }
 
-function Exit-CrewLock($Stream) { $Stream.Dispose() }
+function Exit-CrewLock($Stream) {
+  $path = $Stream.Name
+  try { $gate = [IO.File]::Open("$path.gate", 'Open', 'ReadWrite', 'None') }
+  catch [IO.IOException], [UnauthorizedAccessException] { $Stream.Dispose(); return }
+  try {
+    $Stream.Dispose()
+    [IO.File]::Delete($path)
+  } catch [IO.IOException], [UnauthorizedAccessException] { }
+  finally { $gate.Dispose() }
+}
 
 function Get-CrewStaleLock([switch]$Remove) {
   foreach ($file in Get-ChildItem -LiteralPath (Join-Path $script:CrewDir 'locks') -File -Filter '*.lock' -ErrorAction SilentlyContinue) {
@@ -411,12 +450,14 @@ function Get-CrewStaleLock([switch]$Remove) {
     catch [IO.IOException] { continue }
     try {
       try {
-        $reader = [IO.StreamReader]::new([IO.File]::Open($path, 'Open', 'Read', 'None'))
+        $reader = [IO.StreamReader]::new([IO.File]::Open($path, 'Open', 'ReadWrite', 'None'))
         try { $owner = $reader.ReadToEnd() } finally { $reader.Dispose() }
       } catch [IO.IOException] { continue }
       $ownerId = 0
       if ($owner -and (-not [int]::TryParse($owner, [ref]$ownerId) -or $ownerId -le 0 -or (Get-Process -Id $ownerId -ErrorAction SilentlyContinue))) { continue }
-      if ($Remove) { [IO.File]::Delete($path) }
+      if ($Remove) {
+        try { [IO.File]::Delete($path) } catch [IO.IOException] { continue }
+      }
       $file.Name
     } finally { if ($gate) { $gate.Dispose() } }
   }
@@ -426,15 +467,16 @@ function Remove-CrewStaleLock { Get-CrewStaleLock -Remove }
 
 function Test-CrewDispatcherRunning([switch]$ReadOnly) {
   $path = [IO.Path]::Combine($script:CrewDir, 'locks', 'dispatcher.lock')
+  $gate = $null
   try {
     if (-not [IO.File]::Exists($path) -and -not [IO.File]::Exists("$path.gate")) { return $false }
     if (-not $ReadOnly) { $gate = [IO.File]::Open("$path.gate", 'OpenOrCreate', 'ReadWrite', 'None') }
-    try { [IO.File]::Open($path, 'Open', 'Read', 'None').Dispose() }
-    finally { if (-not $ReadOnly) { $gate.Dispose() } }
+    [IO.File]::Open($path, 'Open', 'ReadWrite', 'None').Dispose()
   }
   catch [IO.FileNotFoundException] { return $false }
   catch [IO.DirectoryNotFoundException] { return $false }
   catch [IO.IOException] { return $true }
+  finally { if ($gate) { $gate.Dispose() } }
   return $false
 }
 
@@ -593,4 +635,20 @@ function Format-CrewWeek($Usage, $Pace) {
   if ($Pace.overPace) { $text += ' over pace' }
   return $text
 }
-function Format-At($When) { if (-not $When) { '?' } elseif (([datetime]$When).Date -eq (Get-Date).Date) { ([datetime]$When).ToString('HH:mm') } else { ([datetime]$When).ToString('ddd HH:mm') } }
+function Format-At($When, [datetime]$Now = (Get-Date), [switch]$ClockOnly) {
+  if (-not $When) { return '?' }
+  $at = [datetime]$When
+  if ($ClockOnly) {
+    if ($at.Date -eq $Now.Date) { return $at.ToString('HH:mm') }
+    return $at.ToString('ddd HH:mm')
+  }
+  $clock = if ($at.Date -eq $Now.Date) { $at.ToString('HH:mm') }
+           elseif ($at.Date -eq $Now.Date.AddDays(1)) { 'tomorrow ' + $at.ToString('HH:mm') }
+           else { $at.ToString('ddd HH:mm', [Globalization.CultureInfo]::InvariantCulture) }
+  $left = $at - $Now
+  $relative = if ($left.TotalSeconds -le 0) { 'passed' }
+              elseif ($left.TotalDays -ge 2) { "in $([math]::Floor($left.TotalDays)) d" }
+              elseif ($left.TotalHours -ge 1) { "in $([math]::Floor($left.TotalHours)) h" }
+              else { "in $([math]::Ceiling($left.TotalMinutes)) min" }
+  return "$clock ($relative)"
+}

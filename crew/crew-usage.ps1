@@ -63,16 +63,19 @@ $localModels = foreach ($tier in $cfg.tiers.PSObject.Properties.Value | Where-Ob
 if ($queued -and -not (Test-CrewDispatcherRunning)) { $null = Start-CrewDispatcher }
 $staleClaude = (-not $claude.asOf) -or (((Get-Date) - [datetime]$claude.asOf).TotalMinutes -gt 30)
 
-Write-Output ("Claude  5 h {0,-4} resets {1,-9}  {2} resets {3,-9}  [{4}{5}]" -f (Format-Pct $claude.fiveHour), (Format-At $claude.fiveHourResets),
-  (Format-CrewWeek $claude $m.claudePace), (Format-At $claude.weeklyResets), $(if ($claude.source) { $claude.source } else { 'no reading yet' }),
-  $(if ($claude.asOf) { ', ' + (Format-At $claude.asOf) } else { '' }))
-Write-Output ("Codex   5 h {0,-4} resets {1,-9}  {2} resets {3,-9}  [Codex log{4}]" -f (Format-Pct $codex.fiveHour), (Format-At $codex.fiveHourResets),
-  (Format-CrewWeek $codex $m.codexPace), (Format-At $codex.weeklyResets), $(if ($codex.asOf) { ', ' + (Format-At $codex.asOf) } else { '' }))
+Write-Output ("Claude  5 h {0,-4} resets {1,-9}  {2} resets {3,-9}  [{4}{5}]" -f (Format-Pct $claude.fiveHour), (Format-At -When $claude.fiveHourResets),
+  (Format-CrewWeek $claude $m.claudePace), (Format-At -When $claude.weeklyResets), $(if ($claude.source) { $claude.source } else { 'no reading yet' }),
+  $(if ($claude.asOf) { ', ' + (Format-At -When $claude.asOf -ClockOnly) } else { '' }))
+Write-Output ("Codex   5 h {0,-4} resets {1,-9}  {2} resets {3,-9}  [Codex log{4}]" -f (Format-Pct $codex.fiveHour), (Format-At -When $codex.fiveHourResets),
+  (Format-CrewWeek $codex $m.codexPace), (Format-At -When $codex.weeklyResets), $(if ($codex.asOf) { ', ' + (Format-At -When $codex.asOf -ClockOnly) } else { '' }))
+if ($codex.limitMarker -and ($null -eq $codex.fiveHour -or $null -eq $codex.weekly)) {
+  Write-Output "Codex limit marker: $($codex.limitMarker.reason); until $(Format-At -When $codex.limitMarker.until)."
+}
 if ($staleClaude) { Write-Output 'Note: Claude''s reading is missing or older than 30 minutes. In the desktop app, read the usage card (get_usage) and save it with -SetClaude5h.' }
 Write-Output "Local   Ollama $localState; $(if ($localModels) { $localModels -join ', ' } else { 'no local tiers configured' })"
 Write-Output "Mode:    $($m.mode)"
 Write-Output "Advice:  Prefer local models for suitable work, then Codex. Claude plans and reviews. $($m.advice)"
-if ($m.codexOut) { Write-Output "Codex is usable again at $(Format-At $m.codexResets). Eligible local jobs can start before then." }
+if ($m.codexOut) { Write-Output "Codex is usable again at $(Format-At -When $m.codexResets). Eligible local jobs can start before then." }
 Write-Output "Queue:   $running Codex running (limit $($cfg.maxConcurrent)), $queued queued"
 $open = @(Get-ChildItem -LiteralPath $handoffDir -Filter '*.md' -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '*.done.md' } | Sort-Object Name)
 if ($open.Count) { Write-Output "Open handoff notes (read them, then -CloseHandoffs):"; $open | ForEach-Object { Write-Output "  $($_.FullName)" } }

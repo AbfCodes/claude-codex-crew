@@ -80,8 +80,9 @@ function Get-Board {
   $queuedN = @($jobs | Where-Object { $_.state -eq 'queued' }).Count
   $claude = Get-ClaudeUsage; $codex = Get-CodexUsage; $mode = Get-CrewMode $claude $codex $cfg
   $lines.Add(("Claude 5 h {0} (resets {1}), {2}    Codex 5 h {3} (resets {4}), {5}    Mode: {6}{7}{8}" -f `
-        (Format-Pct $claude.fiveHour), (Format-At $claude.fiveHourResets), (Format-CrewWeek $claude $mode.claudePace),
-        (Format-Pct $codex.fiveHour), (Format-At $codex.fiveHourResets), (Format-CrewWeek $codex $mode.codexPace), $b, $mode.mode, $r))
+        (Format-Pct $claude.fiveHour), (Format-At -When $claude.fiveHourResets), (Format-CrewWeek $claude $mode.claudePace),
+        (Format-Pct $codex.fiveHour), (Format-At -When $codex.fiveHourResets), (Format-CrewWeek $codex $mode.codexPace), $b, $mode.mode, $r))
+  if ($mode.codexOut) { $lines.Add("Codex limit until $(Format-At -When $mode.codexResets)") }
   $lines.Add("Local: Ollama $localState, $runningLocal/$($cfg.maxLocalConcurrent) running")
   $lines.Add(("Codex running {0}/{1}   Queued {2}   Hard tier today {3}/{4}   Jobs today {5}   Refused today {6}   Codex tokens today {7:N0}" -f `
         ($running.Count - $runningLocal), $cfg.maxConcurrent, $queuedN, $hard.Count, $cfg.hardPerDay, $todays.Count, $refused, [double]$tokens))

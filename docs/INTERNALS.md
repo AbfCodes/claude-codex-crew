@@ -347,7 +347,7 @@ Only the runner uses this full exit-code table. The dispatcher exits `0` when an
 | `codex-limited.json` | Local stop marker derived from a Codex limit failure. |
 | `dispatcher-env.json`, `dispatcher-env.json.<pid>.tmp` | Launcher environment snapshot and its temporary atomic replacement. |
 | `locks/registry.lock`, `locks/dispatcher.lock` | Owner PID plus an exclusive handle for admission and singleton dispatch. |
-| `locks/*.lock.gate` | Stable short-lived open/unlink coordination handles; not stale job locks. |
+| `locks/*.lock.gate` | Stable short-lived open/unlink coordination handles; the dispatcher gate also records the lock holder PID for doctor. |
 | `dispatcher.log`, `dispatcher.log.1` | Launch and queue activity plus the previous log. |
 | `heartbeat.log`, `heartbeat.log.1` | Action-only heartbeat log plus the previous log. |
 | `heartbeat.installed` | Registration receipt; uninstall only touches the OS schedule for an install that opted in. |
