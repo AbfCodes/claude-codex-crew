@@ -6,15 +6,15 @@ thinking tank: it plans, writes briefs, reviews, integrates and decides. Use loc
 `local-plus` first for substantial labour, then Codex `standard`, then Claude
 for integration and tiny edits only. Claude never takes over heavy lifting.
 
-Crew folder: `{{CREW}}` (run its scripts with `pwsh -NoProfile -File` on Windows, macOS and Linux).
+Use `crew help` for commands and `crew doctor` to check the installation. If `crew` is unavailable, replace `crew run` with `pwsh -NoProfile -File "{{CREW}}/codex-task.ps1"`.
 
 ### 1. Check usage first
 At the start of every task, and before each batch of Codex jobs:
 - **Desktop app:** call the `get_usage` tool, then save Claude's numbers:
-  `crew-usage.ps1 -SetClaude5h <percent> -Claude5hResets <resetsAt> -SetClaudeWeekly <percent> -ClaudeWeeklyResets <resetsAt>`
-- **Terminal:** the status line saves Claude's numbers by itself; just run `crew-usage.ps1`.
+  `crew usage -SetClaude5h <percent> -Claude5hResets <resetsAt> -SetClaudeWeekly <percent> -ClaudeWeeklyResets <resetsAt>`
+- **Terminal:** the status line saves Claude's numbers by itself; just run `crew status`.
 
-`crew-usage.ps1` prints both plans' usage, the **mode** and what to do. Follow it:
+`crew status` prints both plans' usage, the **mode** and what to do. Follow it:
 
 | Mode | When | What changes |
 |---|---|---|
@@ -35,10 +35,10 @@ share of the week used with the share of time elapsed, plus the configured margi
 (10 percentage points by default). Follow both plans' saver advice if both apply.
 
 **Handoff and resume:** In `claude-critical` or `both-low`, or before stopping
-with unfinished work, save a note with `crew-usage.ps1 -Handoff "<done, queued, next>" -Project <name>`.
+with unfinished work, save a note with `crew usage -Handoff "<done, queued, next>" -Project <name>`.
 In the Claude desktop app, create a one-time scheduled task with `fireAt` set to
 Claude's five-hour reset time plus five minutes. Use this prompt with the actual
-project path: "Open the project folder <path>, run crew-usage.ps1, read the open
+project path: "Open the project folder <path>, run crew status, read the open
 handoff notes for this project, continue the work, then close the notes. If there
 are no open notes for this project, do nothing." Do not close other projects' notes.
 Use `-CloseHandoffs` only if all open notes have been handled; otherwise rename
@@ -57,7 +57,7 @@ In a terminal-only session, tell the user when the five-hour window resets inste
 ### 3. Always go through the runner, never `codex exec` directly
 
 ```
-pwsh -NoProfile -File "{{CREW}}/codex-task.ps1" -Name "<short task name>" -Repo "<repo or folder>" -Mode <read|review|write|write-inplace> -Tier <local|local-plus|bulk|standard|review|hard> -BriefFile "<scratchpad>/brief-<task>.md" -Session "<project name>" [-Queue] [-NoLocal] [-AllowedFiles "<path1>,<glob2>"]
+crew run -Name "<short task name>" -Repo "<repo or folder>" -Mode <read|review|write|write-inplace> -Tier <local|local-plus|bulk|standard|review|hard> -BriefFile "<scratchpad>/brief-<task>.md" -Session "<project name>" [-Queue] [-NoLocal] [-AllowedFiles "<path1>,<glob2>"]
 ```
 
 The runner picks model and effort from the tier and the sandbox from the mode, enforces
@@ -106,7 +106,7 @@ Exit codes: 0 done, 1 failed, 2 timed out, 3 refused by a limit, 4 bad input,
 4. Read the result and check `outOfScope` and `bomStripped` in `job.json`. For write jobs read the whole diff (`git -C <worktree> diff --cached`),
    run the tests, then `git -C <repo> apply --3way <patch>` or reject it. Never apply unread.
 5. Wrong work: rerun with a sharper brief, at most twice.
-6. Clean up with `codex-jobs.ps1 -Clean <id>`.
+6. Clean up with `crew clean <id>`.
 7. Report a short table: job ID, task, model, outcome (applied, rejected, info), what Claude checked.
 
 ### 5. Definition of done (every change, whoever wrote it)
@@ -130,8 +130,8 @@ Exit codes: 0 done, 1 failed, 2 timed out, 3 refused by a limit, 4 bad input,
 - Never put secrets, `.env` contents or keys in a brief.
 
 ### 7. Visibility
-- Live board, all sessions, with usage and mode: `codex-jobs.ps1 -Watch`
-- One job's brief, result and diff: `codex-jobs.ps1 -Show <id>`
-- Usage and mode: `crew-usage.ps1`. Queue log: `dispatcher.log` in the crew folder.
+- Live board, all sessions, with usage and mode: `crew jobs -Watch`
+- One job's brief, result and diff: `crew show <id>`
+- Usage and mode: `crew status`. Queue log: `dispatcher.log` in `{{CREW}}`.
 - When I ask what Codex is doing, show me the board.
 <!-- codex-crew:end -->
