@@ -420,7 +420,7 @@ function Complete-CrewJobTelemetry([switch]$Started) {
 $decision = 'run'; $why = $null
 $queueReason = $null
 $lockTimer = Start-CrewPhase 'lock_wait' $cfg
-$lock = Enter-CrewLock 'registry' 30000
+$lock = Enter-CrewLock -Name 'registry' -TimeoutMs 30000
 try {
   if ($lockTimer) { $lockTimer.Stop() }
   $routingTimer = Start-CrewPhase 'routing' $cfg
@@ -485,7 +485,7 @@ try {
   }
   elseif ($codexOut) {
     $resetAt = Get-CodexResetTime $codex $cfg
-    $decision = 'wait'; $queueReason = 'codex_limit'; $why = "Codex is at its usage limit until $(Format-At $resetAt)."
+    $decision = 'wait'; $queueReason = 'codex_limit'; $why = "Codex is at its usage limit until $(Format-At -When $resetAt)."
   }
   elseif ($runningCodex -ge [int]$cfg.maxConcurrent) {
     $decision = 'wait'; $queueReason = 'codex_slots'; $why = "$runningCodex Codex jobs are already running (limit $($cfg.maxConcurrent))."
@@ -552,7 +552,7 @@ try {
     Save-CrewJob
   }
 }
-finally { Exit-CrewLock $lock }
+finally { Exit-CrewLock -Stream $lock }
 Stop-CrewPhase -Name 'lock_wait' -Timer $lockTimer -JobId $id -Cfg $cfg
 Stop-CrewPhase -Name 'routing' -Timer $routingTimer -JobId $id -Cfg $cfg
 
@@ -769,24 +769,19 @@ if ($m.Count -gt 0) { $job.tokens = [int]($m[$m.Count - 1].Groups[1].Value -repl
 $codexAfter = if ($provider -eq 'codex') { Get-CodexUsage }
 $hitLimit = ($provider -eq 'codex') -and ($job.status -eq 'failed') -and (($allLog -match '(?i)(usage limit|rate limit|hit your limit|limit reached|try again (at|in))') -or $codexAfter.reached)
 if ($hitLimit) {
-  $until = Get-CodexResetTime $codexAfter $cfg
   # Codex states the reset in its error, e.g. "try again at 4:24 AM". Trust that over a stale log.
-  $said = [regex]::Match($allLog, '(?i)try again at (\d{1,2}:\d{2}\s*[AP]M)')
-  if ($said.Success) {
-    $t = [datetime]::ParseExact(($said.Groups[1].Value -replace '\s+', ' ').ToUpper(), 'h:mm tt', [Globalization.CultureInfo]::InvariantCulture)
-    $at = (Get-Date).Date.Add($t.TimeOfDay)
-    if ($at -lt (Get-Date)) { $at = $at.AddDays(1) }
-    $until = $at
-  }
-  if (-not $until -or $until -lt (Get-Date)) { $until = (Get-Date).AddMinutes(30) }
-  Set-CodexLimited $until 'Codex reported a usage limit'
+  $now = Get-Date
+  $until = ConvertFrom-CodexRetryTime -Text $allLog -Now $now
+  if (-not $until) { $until = Get-CodexResetTime -Codex $codexAfter -Cfg $cfg }
+  if (-not $until -or $until -le $now) { $until = $now.AddMinutes(30) }
+  Set-CodexLimited -Until $until -Reason 'Codex reported a usage limit'
   if ($job.attempts -lt [int]$cfg.maxLimitRetries) {
     if ($job.worktree) {
       & git -C $gitTop worktree remove --force $job.worktree 2>&1 | Out-Null
       & git -C $gitTop branch -D $job.branch 2>&1 | Out-Null
       $job.worktree = $null; $job.branch = $null
     }
-    $job.status = 'queued'; $job.reason = "Codex hit its usage limit (reset at $(Format-At $until)); requeued"
+    $job.status = 'queued'; $job.reason = "Codex hit its usage limit (reset: $(Format-At -When $until)); requeued"
     $job.runnerPid = $null; $job.started = $null; $job.ended = $null
     Stop-CrewPhase -Name 'collect' -Timer $collectTimer -JobId $id -Cfg $cfg
     if ($telemetryEnabled) {
@@ -797,7 +792,7 @@ if ($hitLimit) {
     Write-CrewEvent -JobId $id -Type 'job.queued' -Fields @{ reason = 'codex_limit' } -Cfg $cfg
     Save-CrewJob
     $d = Start-CrewDispatcher
-    Exit-Crew 6 "job $id hit Codex's usage limit and was requeued. It restarts when an eligible worker is available (dispatcher $d)."
+    Exit-Crew 6 "job $id hit Codex's usage limit (reset: $(Format-At -When $until)) and was requeued. It restarts when an eligible worker is available (dispatcher $d)."
   }
   $job.reason = "Codex hit its usage limit $($job.attempts) times; giving up"
 }
@@ -939,7 +934,7 @@ $worker = if ($provider -eq 'ollama') { 'Local' } else { 'Codex' }
 Write-Output "=== $worker job $id '$Name': $($job.status.ToUpper()) | $model @ $effort | $Mode | $dur | tokens: $($job.tokens) ==="
 if ($job.reason) { Write-Output "Reason: $($job.reason)" }
 if ($provider -eq 'codex') {
-  Write-Output ("Codex usage now: 5 h {0} (resets {1}), week {2}" -f (Format-Pct $codexAfter.fiveHour), (Format-At $codexAfter.fiveHourResets), (Format-Pct $codexAfter.weekly))
+  Write-Output ("Codex usage now: 5 h {0} (resets {1}), week {2}" -f (Format-Pct $codexAfter.fiveHour), (Format-At -When $codexAfter.fiveHourResets), (Format-Pct $codexAfter.weekly))
 }
 if ($job.repoWasDirty -and $Mode -eq 'write') {
   Write-Output 'Note: the repo had uncommitted changes. Codex worked from the last commit and did not see them.'

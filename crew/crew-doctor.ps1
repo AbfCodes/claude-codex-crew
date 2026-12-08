@@ -25,11 +25,16 @@ function Get-DoctorHeartbeat {
     $schedule = Get-CrewHeartbeatSchedule -Platform 'Windows'
     $query = Invoke-CrewProbe -Name 'schtasks.exe' -Arguments ($schedule.query + '/XML')
     if ($query.Output -match '(?i)access is denied|0x80070005') { return 'schtasks denied access; run install.ps1 -Heartbeat yourself, see issue #37' }
-    if (-not $query.Ok) { return "Could not read heartbeat registration ($($query.Detail))." }
+    if (-not $query.Ok) { return "Heartbeat missing or registration unreadable ($($query.Detail))." }
     try {
       $action = ([xml]$query.Output.Trim()).Task.Actions.Exec
-      if ($action.Command -match '(?i)(^|[\/])conhost\.exe$' -and $action.Arguments -match '^--headless\s' -and
-        $action.Arguments.Contains($heartbeatScript, [StringComparison]::OrdinalIgnoreCase)) { return }
+      if ($action.Command -notmatch '(^|[\\/])conhost\.exe$' -or $action.Arguments -notmatch '^--headless\s') {
+        return 'Heartbeat must run through conhost.exe --headless.'
+      }
+      $fileArg = [regex]::Match($action.Arguments, '(?i)(?:^|\s)-File\s+(?:"([^"]+)"|(\S+))')
+      $path = $fileArg.Groups[1].Value + $fileArg.Groups[2].Value
+      if ($path.Replace('/', '\') -eq $heartbeatScript) { return }
+      return "Heartbeat points to an outdated script; expected $heartbeatScript."
     } catch { }
     return 'Heartbeat must run this installation through conhost.exe --headless.'
   }
@@ -47,6 +52,49 @@ function Get-DoctorHeartbeat {
   return "Heartbeat not registered for this installation ($($query.Detail))."
 }
 
+function Get-DoctorDispatcherProcess {
+  $path = [regex]::Escape((Join-Path $PSScriptRoot 'codex-dispatch.ps1'))
+  $pattern = '(?:^|\s)-File\s+(?:"{0}"|{0})(?=\s|$)' -f $path
+  if ($IsWindows) {
+    Get-CimInstance -ClassName Win32_Process -Filter "Name = 'pwsh.exe'" | Where-Object { $_.CommandLine -match $pattern } |
+      ForEach-Object { [int]$_.ProcessId }
+  } else {
+    $processes = & ps -ww -eo pid=,args=
+    if ($LASTEXITCODE -ne 0) { throw 'Could not list dispatcher processes.' }
+    foreach ($line in $processes) {
+      if ($line -cmatch '^\s*(\d+)\s+(.*)$') {
+        $processId = [int]$Matches[1]
+        $command = $Matches[2]
+        if ($command -cmatch $pattern -and (Get-Process -Id $processId -ErrorAction SilentlyContinue).ProcessName -ceq 'pwsh') { $processId }
+      }
+    }
+  }
+}
+
+function Repair-DoctorDispatcher {
+  $path = Join-Path $PSScriptRoot 'locks/dispatcher.lock.gate'
+  try { $gate = [IO.File]::Open($path, 'Open', 'ReadWrite', 'None') }
+  catch [IO.IOException] { return }
+  try {
+    $ownerBytes = [byte[]]::new(16)
+    $length = $gate.Read($ownerBytes, 0, $ownerBytes.Length)
+    $ownerId = 0
+    if (-not [int]::TryParse([Text.Encoding]::ASCII.GetString($ownerBytes, 0, $length), [ref]$ownerId) -or
+        -not (Test-CrewDispatcherRunning -ReadOnly)) { return }
+    $dispatchers = @(Get-DoctorDispatcherProcess)
+    if ($ownerId -notin $dispatchers) { return }
+    foreach ($processId in $dispatchers) {
+      if ($processId -ne $ownerId) {
+        $process = Get-Process -Id $processId -ErrorAction SilentlyContinue
+        if ($process) {
+          Stop-Process -InputObject $process
+          if ($process.WaitForExit(5000)) { $processId }
+        }
+      }
+    }
+  } finally { $gate.Dispose() }
+}
+
 $checks = @(
   New-DoctorRow -Check 'PowerShell' -Status 'OK' -Detail "$($PSVersionTable.PSVersion)"
   $git = Invoke-CrewProbe -Name 'git' -Arguments @('--version')
@@ -56,8 +104,27 @@ $checks = @(
     New-DoctorRow -Check 'Git' -Status 'action needed' -Detail $git.Detail -Command $gitInstall
   }
 
-  $codex = Invoke-CrewProbe -Name 'codex' -Arguments @('login', 'status')
-  if ($codex.Ok -and $codex.Output -match '(?im)^logged in\b') { New-DoctorRow -Check 'Codex' -Status 'OK' -Detail 'Signed in' }
+  $codex = Invoke-CrewProbe -Name 'codex' -Arguments @('login', 'status') -TimeoutSeconds 20
+  if ($codex.Ok -and $codex.Output -match '(?im)^logged in\b') {
+    New-DoctorRow -Check 'Codex' -Status 'OK' -Detail 'Signed in'
+    $marker = Get-CodexLimitMarker
+    if ($marker) {
+      $detail = "$($marker.reason); until $(Format-At -When $marker.until)."
+      if ($marker.until -gt (Get-Date)) { New-DoctorRow -Check 'Codex limit' -Status 'OK' -Detail $detail }
+      elseif ($Fix) {
+        try {
+          $lock = Enter-CrewLock -Name 'registry' -TimeoutMs 1000
+          try {
+            $current = Get-CodexLimitMarker
+            if ($current -and $current.until -le (Get-Date)) { Remove-Item -LiteralPath $script:CodexLimitFile }
+          } finally { Exit-CrewLock -Stream $lock }
+          if ($current -and $current.until -gt (Get-Date)) {
+            New-DoctorRow -Check 'Codex limit' -Status 'OK' -Detail "$($current.reason); until $(Format-At -When $current.until)."
+          } else { New-DoctorRow -Check 'Codex limit' -Status 'fixed' -Detail "Cleared expired marker: $detail" }
+        } catch { New-DoctorRow -Check 'Codex limit' -Status 'action needed' -Detail "Could not clear expired marker: $detail" -Command 'crew doctor -Fix' }
+      } else { New-DoctorRow -Check 'Codex limit' -Status 'action needed' -Detail $detail -Command 'crew doctor -Fix' }
+    }
+  }
   elseif ($codex.Detail -eq 'not on PATH') {
     New-DoctorRow -Check 'Codex' -Status 'action needed' -Detail 'Not on PATH; install, then sign in.' -Command 'npm install -g @openai/codex; codex login'
   } else { New-DoctorRow -Check 'Codex' -Status 'action needed' -Detail "Sign-in not confirmed ($($codex.Detail))." -Command 'codex login' }
@@ -140,7 +207,7 @@ $checks = @(
     New-DoctorRow -Check 'CLAUDE.md block' -Status 'action needed' -Detail 'Could not compare or repair rules; check file access and reinstall if the template is missing.' -Command 'pwsh -NoProfile -File ./install.ps1'
   }
 
-  $claude = Invoke-CrewProbe -Name 'claude' -Arguments @('auth', 'status')
+  $claude = Invoke-CrewProbe -Name 'claude' -Arguments @('auth', 'status') -TimeoutSeconds 20
   if ($claude.Ok) { New-DoctorRow -Check 'Claude CLI' -Status 'OK' -Detail 'Signed in' }
   else {
     $claudeCommand = if ($claude.Detail -eq 'not on PATH') { 'npm install -g @anthropic-ai/claude-code; claude auth login' } else { 'claude auth login' }
@@ -148,10 +215,25 @@ $checks = @(
     New-DoctorRow -Check 'Claude CLI' -Status 'action needed' -Detail "Terminal sign-in not confirmed ($($claude.Detail)) $claudeOutput; desktop sessions do not need it." -Command $claudeCommand
   }
 
-  if (Test-CrewDispatcherRunning -ReadOnly) { New-DoctorRow -Check 'Dispatcher' -Status 'OK' -Detail 'Running' }
-  elseif (Read-CrewJobs | Where-Object { $_.status -eq 'queued' } | Select-Object -First 1) {
-    New-DoctorRow -Check 'Dispatcher' -Status 'action needed' -Detail 'Stopped with jobs queued.' -Command 'crew status'
-  } else { New-DoctorRow -Check 'Dispatcher' -Status 'OK' -Detail 'Idle; no queued jobs' }
+  try {
+    $dispatchers = @(Get-DoctorDispatcherProcess)
+    if ($dispatchers.Count -gt 1) {
+      $stopped = @()
+      if ($Fix) { $stopped = @(Repair-DoctorDispatcher); $dispatchers = @(Get-DoctorDispatcherProcess) }
+      if ($dispatchers.Count -gt 1) {
+        $detail = "Multiple dispatcher processes: $($dispatchers -join ', ')."
+        if ($Fix -and -not $stopped) { $detail += ' Could not safely identify the lock holder; no processes stopped.' }
+        New-DoctorRow -Check 'Dispatcher' -Status 'action needed' -Detail $detail -Command 'crew doctor -Fix'
+      } elseif ($dispatchers.Count -eq 1 -and $stopped.Count) {
+        New-DoctorRow -Check 'Dispatcher' -Status 'fixed' -Detail "Stopped duplicate PIDs $($stopped -join ', '); kept PID $dispatchers."
+      } elseif ($dispatchers.Count -eq 1) { New-DoctorRow -Check 'Dispatcher' -Status 'OK' -Detail "Running (PID $dispatchers)" }
+      else { New-DoctorRow -Check 'Dispatcher' -Status 'action needed' -Detail 'Dispatcher stopped during repair.' -Command 'crew status' }
+    } elseif (Test-CrewDispatcherRunning -ReadOnly) {
+      New-DoctorRow -Check 'Dispatcher' -Status 'OK' -Detail "Running$(if ($dispatchers) { " (PID $dispatchers)" })"
+    } elseif (Read-CrewJobs | Where-Object { $_.status -eq 'queued' } | Select-Object -First 1) {
+      New-DoctorRow -Check 'Dispatcher' -Status 'action needed' -Detail 'Stopped with jobs queued.' -Command 'crew status'
+    } else { New-DoctorRow -Check 'Dispatcher' -Status 'OK' -Detail 'Idle; no queued jobs' }
+  } catch { New-DoctorRow -Check 'Dispatcher' -Status 'action needed' -Detail 'Could not inspect or stop dispatcher processes.' -Command 'crew doctor -Fix' }
 
   try {
     $stale = @(Get-CrewStaleLock)
@@ -174,6 +256,6 @@ $checks = @(
   } catch { New-DoctorRow -Check 'Disk space' -Status 'action needed' -Detail 'Could not read free disk space.' -Command 'Get-PSDrive -PSProvider FileSystem' }
 )
 
-$checks | Format-Table -AutoSize -Wrap | Out-String -Width 140 | Write-Output
+$checks | Format-Table -AutoSize -Wrap | Out-String -Width 260 | Write-Output
 if ($checks.Status -contains 'action needed') { exit 1 }
 exit 0

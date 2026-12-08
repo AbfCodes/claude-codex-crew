@@ -174,7 +174,7 @@ The mode tells Claude who should do the work. The percentages below are defaults
 - Claude can put jobs in a queue, a waiting line, by using `-Queue`. A background script starts them when their provider is ready and a slot opens. Local jobs do not wait for Codex to reset. Keep the computer running; closing Claude does not stop the background script.
 - If Codex hits its limit during a job, the runner puts it back in line when it still has attempts left. The job starts over rather than continuing from where it stopped.
 - Run `pwsh -NoProfile -File ./install.ps1 -Heartbeat` to check the queue every ten minutes. It restarts a stopped dispatcher, clears stale locks, and logs its actions to `heartbeat.log` without making model requests itself. Uninstall removes the schedule.
-- At its steering reserve or before stopping with work left, Claude saves a handoff with `crew usage -Handoff`. In the desktop app it schedules a single resume for five minutes after the five-hour reset. The resumed session reads and continues the open notes, then closes them; with no open notes it does nothing. In the terminal, Claude tells you when to return instead.
+- At its steering reserve or before stopping with work left, Claude saves a handoff with `crew usage -Handoff`. In the desktop app it can schedule a single resume for five minutes after the five-hour reset if the task's permission mode allows it to proceed. The resumed session reads and continues the open notes, then closes them; with no open notes it does nothing. If the mode can't be set, or in the terminal, Claude tells you when to return instead.
 
 ## What keeps your files safe
 
@@ -191,6 +191,8 @@ The mode tells Claude who should do the work. The percentages below are defaults
 | `pwsh` is missing | Reinstall PowerShell 7.5 or newer, then open a new window and try the version check in step 1. Windows PowerShell 5.1 is not enough. |
 | The status line is missing | The crew status line only appears in terminal sessions. In the desktop app, ask Claude to check its usage card or run the usage command above. The installer also keeps any other status line you already set. |
 | A job stays queued | Check the usage and jobs board first. If Codex has reset and a slot is free, read the dispatcher log with the command below. |
+| A desktop resume stalls at its first permission prompt | Scheduled tasks start in the default permission mode. Pick Auto (or your preferred mode) in the app's mode menu before creating new tasks so they keep that mode, or edit the scheduled task's mode in the app. If the mode can't be set, have Claude tell you the reset time instead of scheduling a resume. |
+| Claude can't register the Windows heartbeat with `schtasks` | Run `pwsh -NoProfile -File ./install.ps1 -Heartbeat` from the repo yourself, or run `crew doctor -Fix` in your terminal. |
 
 ```powershell
 Get-Content "$HOME/.claude/codex-crew/dispatcher.log" -Tail 30

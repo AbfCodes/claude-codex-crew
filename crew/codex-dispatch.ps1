@@ -7,22 +7,22 @@
   Its log is dispatcher.log next to this script.
 #>
 $ErrorActionPreference = 'Stop'
-$envFile = Join-Path $PSScriptRoot 'dispatcher-env.json'
-if (Test-Path -LiteralPath $envFile) {
-  $snapshot = Get-Content -LiteralPath $envFile -Raw | ConvertFrom-Json -AsHashtable -DateKind String
-  foreach ($key in 'PATH', 'HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'OLLAMA_HOST') {
-    if ($snapshot.Contains($key)) { [Environment]::SetEnvironmentVariable($key, $snapshot[$key]) }
-  }
-}
 . (Join-Path $PSScriptRoot 'crew-lib.ps1')
+try { $lock = Enter-CrewLock -Name 'dispatcher' -TimeoutMs 0 }
+catch [TimeoutException] { exit 0 }   # another dispatcher is already running
 $logFile = Join-Path $PSScriptRoot 'dispatcher.log'
 function Write-DispatchLog([string]$Text) {
   Write-CrewLog $logFile $Text
 }
 
-try { $lock = Enter-CrewLock 'dispatcher' 0 }
-catch [TimeoutException] { exit 0 }   # another dispatcher is already running
 try {
+  $envFile = Join-Path $PSScriptRoot 'dispatcher-env.json'
+  if (Test-Path -LiteralPath $envFile) {
+    $snapshot = Get-Content -LiteralPath $envFile -Raw | ConvertFrom-Json -AsHashtable -DateKind String
+    foreach ($key in 'PATH', 'HOME', 'CODEX_HOME', 'CLAUDE_CONFIG_DIR', 'OLLAMA_HOST') {
+      if ($snapshot.Contains($key)) { [Environment]::SetEnvironmentVariable($key, $snapshot[$key]) }
+    }
+  }
   Write-DispatchLog "dispatcher started (pid $PID)"
   $runner = Join-Path $PSScriptRoot 'codex-task.ps1'
   $pwsh = Get-PwshPath
@@ -68,11 +68,14 @@ try {
       $lastNote = ''
     }
     if ($codexOut) {
-      $note = "waiting on Codex jobs: usage limit until $(Format-At (Get-CodexResetTime $codex $cfg))"
-      if ($note -ne $lastNote) { Write-DispatchLog $note; $lastNote = $note }
+      $resetAt = Get-CodexResetTime -Codex $codex -Cfg $cfg
+      if ($resetAt -ne $lastNote) {
+        Write-DispatchLog -Text "waiting on Codex jobs: usage limit until $(Format-At -When $resetAt)"
+        $lastNote = $resetAt
+      }
     }
     $pollSeconds = if ($codexOut) { $cfg.dispatcherLimitedPollSeconds } else { $cfg.dispatcherPollSeconds }
     Start-Sleep -Seconds $pollSeconds
   }
 }
-finally { Exit-CrewLock $lock }
+finally { Exit-CrewLock -Stream $lock }
