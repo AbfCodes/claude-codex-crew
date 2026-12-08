@@ -18,8 +18,10 @@ Windows, with PowerShell 7.5+, Git and Node.js installed:
 pwsh -NoProfile -File tests/run.ps1
 ```
 
-On Linux or macOS, set `PWSH=/path/to/pwsh` to use a specific PowerShell. The last line reads
-`RESULT: N passed, M failed`, and the script exits with a non-zero code if anything failed.
+On Linux or macOS, set `PWSH=/path/to/pwsh` to use a specific PowerShell. The suite prints
+`CHECKS: <ran> of <expected>` and `RESULT: N passed, M failed`. It exits non-zero if a check fails,
+a section stops on a terminating error, or the check count differs from the expected count.
+Update `$expectedChecks` in `tests/tests.ps1` when you add or remove checks.
 A full run takes about two minutes, mostly waiting for a simulated limit to reset.
 
 CI lints all PowerShell scripts on Ubuntu and runs the suite on Ubuntu, macOS and Windows.
