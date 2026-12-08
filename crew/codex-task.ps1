@@ -298,7 +298,7 @@ if ($RunQueued) {
   $gitTop = $saved.gitTop
   $attempts = [int]$saved.attempts
   $queuedAt = $saved.queuedAt
-  $Category = $saved.category
+  if ($saved.category) { $Category = $saved.category }
   if ($saved.requestedTier) { $Tier = $saved.requestedTier }
   elseif ($saved.fallbackFrom) { $Tier = $saved.fallbackFrom }
   $NoLocal = [bool]$saved.noLocal
