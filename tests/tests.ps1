@@ -1,9 +1,19 @@
 # End-to-end tests for the crew scripts. Use run.sh or run.ps1 to set up an isolated home folder.
 param([string]$Pkg)
 $ErrorActionPreference = 'Continue'
+$expectedChecks = if ($IsWindows) { 168 } else { 166 }
 $pass = 0; $fail = 0
+$checksRun = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
+  $script:checksRun++
   if ($Ok) { $script:pass++; Write-Output "PASS  $Name" } else { $script:fail++; Write-Output "FAIL  $Name  $Detail" }
+}
+function Invoke-TestSection([string]$SectionName, [scriptblock]$SectionBody) {
+  Write-Output "=== $SectionName ==="
+  try { . $SectionBody } catch {
+    $script:fail++
+    Write-Output "FAIL  section '$SectionName' stopped: $($_.Exception.Message)"
+  }
 }
 function Stop-TestDispatcher {
   if (-not (Test-CrewDispatcherRunning)) { return }
@@ -85,7 +95,7 @@ $reset = [DateTimeOffset]::Now.AddHours(1).ToUnixTimeSeconds(); $wreset = [DateT
 '{"timestamp":"' + (Get-Date).ToUniversalTime().ToString('o') + '","type":"event_msg","payload":{"type":"token_count","rate_limits":{"primary":{"used_percent":10.0,"window_minutes":300,"resets_at":' + $reset + '},"secondary":{"used_percent":4.0,"window_minutes":10080,"resets_at":' + $wreset + '},"rate_limit_reached_type":null}}}' |
   Set-Content (Join-Path $day 'rollout-test.jsonl')
 
-Write-Output '=== install ==='
+. Invoke-TestSection -SectionName 'install' -SectionBody {
 $out = pwsh -NoProfile -File (Join-Path $Pkg 'install.ps1') -SetCodexModel 2>&1 | Out-String
 Check 'installer finishes' ($out -match 'Done') $out
 Check 'installer prints the doctor table' ($out -match 'Fix command' -and $out -match 'Disk space') $out
@@ -116,7 +126,9 @@ $cfg.PSObject.Properties.Remove('dispatcherLimitedPollSeconds')
 $cfg | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configFile
 . (Join-Path $crew 'crew-lib.ps1')
 $cfg = Read-CrewConfig
-Write-Output -InputObject '=== crew commands and doctor ==='
+}
+
+. Invoke-TestSection -SectionName 'crew commands and doctor' -SectionBody {
 $version = pwsh -NoProfile -File $cli version
 Check 'crew version prints the config version' ($LASTEXITCODE -eq 0 -and $version -eq '0.3.0-dev')
 $helpText = pwsh -NoProfile -File $cli help | Out-String
@@ -150,15 +162,25 @@ Remove-Item -LiteralPath $staleLock
 Check 'older crew config gets default dispatcher polls' ($cfg.dispatcherPollSeconds -eq 30 -and $cfg.dispatcherLimitedPollSeconds -eq 60)
 $cfg.dispatcherPollSeconds = 1
 $cfg.dispatcherLimitedPollSeconds = 1
-$cfg | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configFile
+Write-CrewFileAtomic -Path $configFile -Text ($cfg | ConvertTo-Json -Depth 6)
 Remove-Item Env:OLLAMA_HOST
 
-Write-Output '=== usage ==='
+}
+
+. Invoke-TestSection -SectionName 'usage' -SectionBody {
 $u = pwsh -NoProfile -File (Join-Path $crew 'crew-usage.ps1') 2>&1 | Out-String
 Check 'reads Codex usage from session log' ($u -match 'Codex\s+5 h 10%') $u
 Check 'mode normal' ($u -match 'Mode:\s+normal') $u
 
-Write-Output '=== read job ==='
+}
+
+if ($IsWindows) {
+  $stub = Join-Path (Split-Path $env:HOME) 'bin/node_modules/@openai/codex/bin/codex.js'
+  $entryPoint = (Get-CodexLaunch).PrefixArgs | Select-Object -First 1
+  if ($entryPoint -ne $stub) { throw 'Refusing to run jobs without the test Codex entry point.' }
+}
+
+. Invoke-TestSection -SectionName 'read job' -SectionBody {
 . (Join-Path $crew 'crew-heartbeat-schedule.ps1')
 $weekReset = [datetime]::UtcNow.AddDays(5.32).ToLocalTime()
 Save-ClaudeUsage 10 ((Get-Date).AddHours(1)) 49 $weekReset 'test'
@@ -189,10 +211,6 @@ Check 'macOS heartbeat builds a user LaunchAgent with escaped arguments and a 60
 $linuxSchedule = Get-CrewHeartbeatSchedule 'Linux' '/opt/bin/pwsh' '/home/test/A 100%/crew-heartbeat.ps1'
 Check 'Linux heartbeat quotes the command and tags the ten-minute entry' ($linuxSchedule.line -ceq "*/10 * * * * '/opt/bin/pwsh' -NoProfile -File '/home/test/A 100\%/crew-heartbeat.ps1' # codex-crew-heartbeat")
 
-if ($IsWindows) {
-  $stub = Join-Path (Split-Path $env:HOME) 'bin/node_modules/@openai/codex/bin/codex.js'
-  if ((Get-CodexLaunch).PrefixArgs[0] -ne $stub) { throw 'Refusing to run jobs without the test Codex entry point.' }
-}
 $work = Join-Path $env:HOME 'work'; New-Item -ItemType Directory -Force $work | Out-Null
 'Summarise the folder.' | Set-Content (Join-Path $env:HOME 'brief.md')
 $r = pwsh -NoProfile -File $cli run -Name 'read test' -Repo $work -Mode read -Tier bulk -BriefFile (Join-Path $env:HOME 'brief.md') -Session t 2>&1 | Out-String
@@ -201,14 +219,18 @@ Check 'tokens parsed' ($r -match 'tokens: 1234') $r
 $readJob = Read-CrewJobs | Where-Object { $_.name -eq 'read test' }
 Check 'default job records the tier timeout in minutes and seconds' ($readJob.timeoutMin -eq 10 -and $readJob.timeoutSec -eq 600)
 
-Write-Output '=== write job in a git worktree ==='
+}
+
+. Invoke-TestSection -SectionName 'write job in a git worktree' -SectionBody {
 $repo = Join-Path $env:HOME 'repo'; New-Item -ItemType Directory -Force $repo | Out-Null
 'print(1)' | Set-Content (Join-Path $repo 'a.py'); git -C $repo init -q -b main; git -C $repo add -A; git -C $repo commit -q -m init
 $w = pwsh -NoProfile -File $task -Name 'write test' -Repo $repo -Mode write -Tier standard -BriefFile (Join-Path $env:HOME 'brief.md') -Session t 2>&1 | Out-String
 Check 'write job done' ($w -match 'DONE') $w
 Check 'worktree created' ((git -C $repo worktree list | Measure-Object).Count -ge 2)
 
-Write-Output '=== output guards ==='
+}
+
+. Invoke-TestSection -SectionName 'output guards' -SectionBody {
 $guardRepo = Join-Path $env:HOME 'guard-repo'
 New-Item -ItemType Directory -Path $guardRepo | Out-Null
 Set-Content -LiteralPath (Join-Path $guardRepo 'a.py') -Value 'print(1)' -Encoding utf8NoBOM
@@ -216,6 +238,10 @@ Set-Content -LiteralPath (Join-Path $guardRepo 'keep.txt') -Value 'original' -En
 $bigBytes = [Text.Encoding]::UTF8.GetBytes("caf`u{E9}`n`u{1F642}`r`n" * 7000)
 [IO.File]::WriteAllBytes((Join-Path $guardRepo 'big.txt'), $bigBytes)
 [IO.File]::WriteAllBytes((Join-Path $guardRepo 'binary.dat'), [byte[]](0x80, 0xFF, 0x41))
+[IO.File]::WriteAllText((Join-Path $guardRepo 'unicode.txt'), "· → é`n")
+[IO.File]::WriteAllText((Join-Path $guardRepo 'sections.md'), "# Keep`nfirst`n## Remove`nsecond`nthird`n")
+[IO.File]::WriteAllText((Join-Path $guardRepo 'large-edit.txt'), ('x' * 25KB))
+[IO.File]::WriteAllText((Join-Path $guardRepo 'small-edit.txt'), ('x' * 5KB))
 New-Item -ItemType Directory -Path (Join-Path $guardRepo 'app') | Out-Null
 Set-Content -LiteralPath (Join-Path $guardRepo 'app/placeholder.txt') -Value 'placeholder'
 Set-Content -LiteralPath (Join-Path $guardRepo '.gitignore') -Value 'old.log'
@@ -286,6 +312,35 @@ try {
   Check 'invalid UTF-8 is left untouched' ($LASTEXITCODE -eq 0 -and $binaryJob.bomStripped.Count -eq 0 -and [Convert]::ToHexString([IO.File]::ReadAllBytes((Join-Path $binaryJob.worktree 'binary.dat'))) -ceq 'EFBBBF80FF41') $report
 
   Remove-Item -LiteralPath Env:STUB_BOM_FROM
+  $env:STUB_MOJIBAKE = 'unicode.txt'
+  $report = & $task @guardArgs -Mode write -Name 'guard mojibake' -AllowedFiles 'unicode.txt' 2>&1 | Out-String
+  $encodingExit = $LASTEXITCODE
+  $encodingJob = Read-CrewJobs | Where-Object { $_.name -eq 'guard mojibake' }
+  Check 'mojibake is restored from HEAD and reported' ($encodingExit -eq 0 -and $encodingJob.encodingBroken -ccontains 'unicode.txt' -and -not $encodingJob.patch -and [IO.File]::ReadAllText((Join-Path $encodingJob.worktree 'unicode.txt')) -ceq "· → é`n" -and $report -match '(?m)^Encoding broken, restored: unicode\.txt') $report
+  Remove-Item -LiteralPath Env:STUB_MOJIBAKE
+
+  $dirtyUnicode = Join-Path $guardRepo 'unicode.txt'
+  [IO.File]::WriteAllText($dirtyUnicode, "dirty · → é`r`n")
+  $env:STUB_INVALID_UTF8 = 'unicode.txt'
+  $report = & $task @guardArgs -Mode write-inplace -Name 'guard dirty encoding' -AllowedFiles 'unicode.txt' 2>&1 | Out-String
+  $encodingExit = $LASTEXITCODE
+  $encodingJob = Read-CrewJobs | Where-Object { $_.name -eq 'guard dirty encoding' }
+  Check 'invalid UTF-8 restores dirty pre-job bytes' ($encodingExit -eq 0 -and $encodingJob.encodingBroken -ccontains 'unicode.txt' -and [IO.File]::ReadAllText($dirtyUnicode) -ceq "dirty · → é`r`n") $report
+  Remove-Item -LiteralPath Env:STUB_INVALID_UTF8
+  [IO.File]::WriteAllText($dirtyUnicode, "· → é`n")
+
+  $env:STUB_DELETE_LINES = 'sections.md'
+  $report = & $task @guardArgs -Mode write -Name 'guard deletion' -AllowedFiles 'sections.md' 2>&1 | Out-String
+  $deleteExit = $LASTEXITCODE
+  $deleteJob = Read-CrewJobs | Where-Object { $_.name -eq 'guard deletion' }
+  $deletion = $deleteJob.largeDeletes | Select-Object -First 1
+  Check 'large Markdown deletion is reported and kept' ($deleteExit -eq 0 -and $deletion.file -ceq 'sections.md' -and $deletion.deletedPct -eq 80 -and $deletion.headingsRemoved -ccontains '## Remove' -and $deleteJob.patch -and [IO.File]::ReadAllText((Join-Path $deleteJob.worktree 'sections.md')) -ceq "# Keep`n" -and $report -match '(?m)^Large deletions \(review before applying\): sections\.md') $report
+  $report = & $task @guardArgs -Mode write -Name 'guard allowed deletion' -AllowedFiles 'sections.md' -AllowLargeDeletes 2>&1 | Out-String
+  $deleteExit = $LASTEXITCODE
+  $deleteJob = Read-CrewJobs | Where-Object { $_.name -eq 'guard allowed deletion' }
+  Check 'AllowLargeDeletes suppresses the warning and keeps the patch' ($deleteExit -eq 0 -and $deleteJob.allowLargeDeletes -and -not $deleteJob.largeDeletes.Count -and $deleteJob.patch -and $report -notmatch 'Large deletions') $report
+  Remove-Item -LiteralPath Env:STUB_DELETE_LINES
+
   $env:STUB_WRITE_BOM = 'app/[id].tsx'
   $report = & $task @guardArgs -Mode write -Name 'guard literal brackets' -AllowedFiles 'app/[id].tsx' 2>&1 | Out-String
   $bracketJob = Read-CrewJobs | Where-Object { $_.name -eq 'guard literal brackets' }
@@ -373,10 +428,12 @@ try {
   $report = & $task @readArgs -Mode read -Name 'invalid profile' 2>&1 | Out-String
   Check 'invalid .crew.json exits 4 with a clear message' ($LASTEXITCODE -eq 4 -and $report -match 'Invalid \.crew\.json') $report
 } finally {
-  Remove-Item -LiteralPath Env:STUB_WRITE_BOM, Env:STUB_EXTRA, Env:STUB_BOM_FROM, Env:STUB_FORCE_ADD, Env:STUB_SECRET, Env:STUB_SLEEP -ErrorAction SilentlyContinue
+  Remove-Item -LiteralPath Env:STUB_WRITE_BOM, Env:STUB_EXTRA, Env:STUB_BOM_FROM, Env:STUB_FORCE_ADD, Env:STUB_SECRET, Env:STUB_SLEEP, Env:STUB_MOJIBAKE, Env:STUB_INVALID_UTF8, Env:STUB_DELETE_LINES -ErrorAction SilentlyContinue
 }
 
-Write-Output '=== project profile init ==='
+}
+
+. Invoke-TestSection -SectionName 'project profile init' -SectionBody {
 $nodeRepo = Join-Path $env:HOME 'node-repo'
 $pythonRepo = Join-Path $env:HOME 'python-repo'
 $nodeSubdir = Join-Path $nodeRepo 'src'
@@ -405,7 +462,9 @@ $initExit = $LASTEXITCODE
 $pythonProfileFile = Join-Path $pythonRepo '.crew.json'
 $pythonProfile = if (Test-Path -LiteralPath $pythonProfileFile) { Get-Content -LiteralPath $pythonProfileFile -Raw | ConvertFrom-Json }
 Check 'crew init detects Python and configured checks' ($initExit -eq 0 -and $report -match 'Detected: Python' -and $pythonProfile.test -ceq 'pytest' -and $pythonProfile.lint -ceq 'ruff check .' -and $pythonProfile.typecheck -ceq 'mypy .' -and -not $pythonProfile.build) $report
-Write-Output '=== local telemetry ==='
+}
+
+. Invoke-TestSection -SectionName 'local telemetry' -SectionBody {
 $telemetryDir = Join-Path $crew 'telemetry'
 Check 'environment override disables telemetry' (-not (Test-Path -LiteralPath $telemetryDir))
 $telemetryConfig = Get-Content -LiteralPath $configFile -Raw
@@ -413,7 +472,7 @@ $cfg.telemetry.endpoints = @("$ollamaUrl/sample?endpoint=private")
 $cfg.telemetry.bandwidthUrl = "$ollamaUrl/sample?bandwidth=private"
 $cfg.telemetry.probeTimeoutSec = 1
 $cfg.telemetry.enabled = $false
-$cfg | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configFile -Encoding utf8NoBOM
+Write-CrewFileAtomic -Path $configFile -Text ($cfg | ConvertTo-Json -Depth 6)
 $env:CREW_TELEMETRY = '1'
 $marker = 'unique-telemetry-private-brief-43'
 $telemetryBrief = Join-Path $env:HOME 'telemetry-brief.md'
@@ -438,7 +497,7 @@ try {
   Check 'enabled false disables all telemetry streams' (-not (Test-Path -LiteralPath $telemetryDir))
   Check 'missing telemetry config is safe under strict mode' (& { Set-StrictMode -Version Latest; Test-CrewTelemetry ([pscustomobject]@{}) })
   $cfg.telemetry.enabled = $true
-  $cfg | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configFile -Encoding utf8NoBOM
+  Write-CrewFileAtomic -Path $configFile -Text ($cfg | ConvertTo-Json -Depth 6)
   $out = pwsh -NoProfile -File $task -Name 'telemetry Codex' -Repo $work -Mode read -Tier bulk -NoLocal -BriefFile $telemetryBrief 2>&1 | Out-String
   Check 'telemetry Codex stub succeeds' ($LASTEXITCODE -eq 0) $out
   $inferred = Read-CrewJobs | Where-Object name -eq 'telemetry Codex'
@@ -543,11 +602,13 @@ try {
 } finally {
   Remove-Job $server -Force
   $env:CREW_TELEMETRY = '0'
-  Set-Content -LiteralPath $configFile -Value $telemetryConfig -NoNewline -Encoding utf8NoBOM
+  Write-CrewFileAtomic -Path $configFile -Text $telemetryConfig
   $cfg = Read-CrewConfig
 }
 
-Write-Output '=== two jobs at once (locking) ==='
+}
+
+. Invoke-TestSection -SectionName 'two jobs at once (locking)' -SectionBody {
 $env:STUB_SLEEP = '2'
 $window = @{}
 if ($IsWindows) { $window.WindowStyle = 'Hidden' }
@@ -558,7 +619,9 @@ $p1.WaitForExit(60000) | Out-Null; $p2.WaitForExit(60000) | Out-Null
 Check 'parallel jobs both done' (((Get-Content (Join-Path $env:HOME 'p1.txt') -Raw) -match 'DONE') -and ((Get-Content (Join-Path $env:HOME 'p2.txt') -Raw) -match 'DONE'))
 $env:STUB_SLEEP = '0'
 
-Write-Output '=== local jobs ==='
+}
+
+. Invoke-TestSection -SectionName 'local jobs' -SectionBody {
 $server = Start-TestOllama
 try {
   $localDoctor = pwsh -NoProfile -File $doctor | Out-String
@@ -568,6 +631,12 @@ try {
   $localJob = Read-CrewJobs | Where-Object { $_.name -eq 'local-first bulk' }
   Check 'ready Ollama gets bulk by default and records local-first' ($LASTEXITCODE -eq 0 -and $localJob.tier -eq 'local' -and $localJob.fallbackFrom -eq 'bulk' -and $localJob.reason -eq 'local-first') $firstLocal
   Check 'standard prefers local-plus and hard never maps' ((Get-CrewWorkerTier $cfg 'standard' 'read' $false $false $false).localTier -eq 'local-plus' -and -not (Get-CrewWorkerTier $cfg 'hard' 'read' $false $true $true).localTier)
+  $largeRoute = Get-CrewWorkerTier $cfg 'standard' 'write' $false $false $false -GitTop $guardRepo -AllowedPatterns 'large-*.txt'
+  $smallRoute = Get-CrewWorkerTier $cfg 'standard' 'write' $false $false $false -GitTop $guardRepo -AllowedPatterns 'small-edit.txt'
+  $explicitRoute = Get-CrewWorkerTier $cfg 'local' 'write-inplace' $false $false $false -GitTop $guardRepo -AllowedPatterns 'large-edit.txt'
+  $explicitPlusRoute = Get-CrewWorkerTier $cfg 'local-plus' 'write' $false $false $false -GitTop $guardRepo -AllowedPatterns 'large-edit.txt'
+  Check '25 KB tracked glob stays on Codex and 5 KB literal may route locally' ($largeRoute.tier -eq 'standard' -and -not $largeRoute.localTier -and $largeRoute.reason -eq 'file too large for local' -and $smallRoute.localTier -eq 'local-plus')
+  Check 'large files override explicit local and local-plus requests' ($explicitRoute.tier -eq 'bulk' -and $explicitPlusRoute.tier -eq 'standard' -and $explicitRoute.reason -eq 'file too large for local' -and $explicitPlusRoute.reason -eq 'file too large for local')
   $cfg.routing.localFirst = $false
   Check 'Codex saver maps both bulk and standard with local-first off' ((Get-CrewWorkerTier $cfg 'standard' 'read' $false $true $false).localTier -eq 'local-plus' -and (Get-CrewWorkerTier $cfg 'bulk' 'read' $false $true $false).localTier -eq 'local')
   $cfg.routing.localFirst = $true
@@ -625,7 +694,9 @@ try {
 } finally { Remove-Job $server -Force }
 Remove-Item -LiteralPath (Join-Path $crew 'codex-limited.json')
 
-Write-Output '=== limit hit mid-run is requeued ==='
+}
+
+. Invoke-TestSection -SectionName 'limit hit mid-run is requeued' -SectionBody {
 $env:CREW_TELEMETRY = '1'
 Set-Content (Join-Path $env:HOME 'stub-limit') 'on'
 $l = pwsh -NoProfile -File $task -Name 'limit test' -Repo $work -Mode read -Tier bulk -BriefFile (Join-Path $env:HOME 'brief.md') -Session t 2>&1 | Out-String
@@ -636,7 +707,9 @@ Check 'limit marker written' (Test-Path (Join-Path $crew 'codex-limited.json'))
 $firstAttempt = Read-CrewJobs | Where-Object name -eq 'limit test'
 Check 'requeue records active time and a UTC epoch timestamp' ($firstAttempt.telemetry.activeMs -gt 0 -and $firstAttempt.telemetry.requeuedTs -is [long])
 
-Write-Output '=== queue + dispatcher resume after reset ==='
+}
+
+. Invoke-TestSection -SectionName 'queue + dispatcher resume after reset' -SectionBody {
 $env:CREW_TELEMETRY = '0'
 $q = pwsh -NoProfile -File $task -Name 'queued test' -Repo $work -Mode read -Tier bulk -BriefFile (Join-Path $env:HOME 'brief.md') -Session t -Queue -NoLocal -AllowedFiles 'a.py' 2>&1 | Out-String
 Check 'queued (exit 6)' ($LASTEXITCODE -eq 6) $q
@@ -681,16 +754,18 @@ Check 'queued retry honors saved opt-out after telemetry is re-enabled' ($resume
 $env:CREW_TELEMETRY = '0'
 Stop-TestDispatcher
 
-Write-Output '=== timeout kills the process tree ==='
+}
+
+. Invoke-TestSection -SectionName 'timeout kills the process tree' -SectionBody {
 $cfg | Add-Member -NotePropertyName timeoutSeconds -NotePropertyValue 5
-$cfg | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configFile
+Write-CrewFileAtomic -Path $configFile -Text ($cfg | ConvertTo-Json -Depth 6)
 $env:STUB_SLEEP = '300'
 $t = pwsh -NoProfile -File $task -Name 'timeout test' -Repo $work -Mode read -Tier bulk -BriefFile (Join-Path $env:HOME 'brief.md') -Session t 2>&1 | Out-String
 Check 'timed out (exit 2)' ($LASTEXITCODE -eq 2) $t
 $timeoutJob = Read-CrewJobs | Where-Object { $_.name -eq 'timeout test' }
 Check 'job records the seconds override and reports the effective limit' ($timeoutJob.timeoutMin -eq 10 -and $timeoutJob.timeoutSec -eq 5 -and $t -match '5-second limit') $t
 $cfg.PSObject.Properties.Remove('timeoutSeconds')
-$cfg | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configFile
+Write-CrewFileAtomic -Path $configFile -Text ($cfg | ConvertTo-Json -Depth 6)
 $deadline = (Get-Date).AddSeconds(5)
 do {
   if ($IsWindows) {
@@ -705,7 +780,9 @@ if (-not $IsWindows) { Check 'can inspect running processes' ($LASTEXITCODE -eq 
 Check 'no stray codex process left' ($left.Count -eq 0) "$($left.Count) left"
 $env:STUB_SLEEP = '0'
 
-Write-Output '=== board and status line ==='
+}
+
+. Invoke-TestSection -SectionName 'board and status line' -SectionBody {
 $b = pwsh -NoProfile -File (Join-Path $crew 'codex-jobs.ps1') -Last 100 2>&1 | Out-String
 $b = pwsh -NoProfile -File (Join-Path $crew 'codex-jobs.ps1') -Last 60 2>&1 | Out-String
 Check 'board renders provider and local slot status' ($b -match 'Codex crew' -and $b -match 'read test' -and $b -match 'Local: Ollama down, 0/1 running' -and $b -match 'local\s+local\s+crew-qwen') $b
@@ -713,7 +790,9 @@ $e5 = [DateTimeOffset]::Now.AddHours(2).ToUnixTimeSeconds()
 $s = '{"rate_limits":{"five_hour":{"used_percentage":64,"resets_at":' + $e5 + '},"seven_day":{"used_percentage":30,"resets_at":' + $e5 + '}}}' | pwsh -NoProfile -File (Join-Path $crew 'crew-statusline.ps1') 2>&1 | Out-String
 Check 'status line saves Claude usage and shows mode' ($s -match 'Claude 5h 64%' -and $s -match 'claude-saver') $s
 
-Write-Output '=== log rotation ==='
+}
+
+. Invoke-TestSection -SectionName 'log rotation' -SectionBody {
 & {
   $logFile = Join-Path $work 'dispatcher.log'
   $oversized = 'x' * (257 * 1KB)
@@ -727,7 +806,9 @@ Write-Output '=== log rotation ==='
   Check 'new dispatcher log is small and contains the new entry' ((Get-Item -LiteralPath $logFile).Length -lt 1KB -and (Get-Content -LiteralPath $logFile -Raw) -match 'rotation test')
 }
 
-Write-Output '=== prune ==='
+}
+
+. Invoke-TestSection -SectionName 'prune' -SectionBody {
 $oldEnd = (Get-Date).AddDays(-10).ToString('s')
 $recentEnd = (Get-Date).AddDays(-1).ToString('s')
 foreach ($record in @(
@@ -756,7 +837,9 @@ foreach ($id in 'prune-recent', 'prune-queued', 'prune-starting', 'prune-running
   Check "prune keeps $id" (Test-Path (Join-Path $RunsDir $id)) $pruned
 }
 
-Write-Output '=== control room ==='
+}
+
+. Invoke-TestSection -SectionName 'control room' -SectionBody {
 $dashboard = Join-Path $crew 'crew-dashboard.ps1'
 . $dashboard
 $stateTimer = [Diagnostics.Stopwatch]::StartNew()
@@ -887,7 +970,9 @@ try {
   $server.Dispose()
 }
 
-Write-Output '=== verdicts and analytics ==='
+}
+
+. Invoke-TestSection -SectionName 'verdicts and analytics' -SectionBody {
 $analyze = Join-Path $crew 'crew-analyze.ps1'
 $fixtureTime = [DateTimeOffset]::UtcNow.AddHours(-14)
 $privateName = 'fixture-private-name-724'; $privateReason = 'fixture-private-verdict-724'
@@ -1091,10 +1176,19 @@ Check 'scorecard avoidance uses the pruned job to route a local job to Codex bul
   -not (Test-Path -LiteralPath (Join-Path $script:RunsDir "$prunedId/job.json")) -and
   (Test-Path -LiteralPath (Join-Path $telemetryDir 'state-scorecard.json'))) $out
 
-Write-Output '=== uninstall ==='
+}
+
+. Invoke-TestSection -SectionName 'uninstall' -SectionBody {
 $un = pwsh -NoProfile -File (Join-Path $Pkg 'uninstall.ps1') -RemoveFiles 2>&1 | Out-String
 Check 'uninstall removes rules and files' (((Get-Content (Join-Path $claudeDir 'CLAUDE.md') -Raw) -notmatch 'codex-crew:start') -and -not (Test-Path $crew)) $un
 if ($IsWindows) { Check 'uninstall removes the installed crew command' (-not (Test-Path -LiteralPath $shim)) $un }
 
+}
+
+Write-Output "CHECKS: $checksRun of $expectedChecks"
+if ($checksRun -ne $expectedChecks) {
+  $fail++
+  Write-Output 'FAIL  check count mismatch: investigate skipped or extra checks; update $expectedChecks in tests/tests.ps1 when you add or remove checks.'
+}
 Write-Output "RESULT: $pass passed, $fail failed"
 exit ([int]($fail -gt 0))

@@ -84,6 +84,8 @@ The `local` and `local-plus` tiers use provider `ollama`; tiers without a provid
 
 Local jobs do not use the Codex plan or set a Codex limit marker. When `routing.localFirst` is enabled and Ollama responds, `bulk` maps to `local` and `standard` maps to `local-plus`. If local-first is off but `routing.localFallback` is enabled, both mappings still apply when Codex enters saver mode or reaches its limit. `-NoLocal` bypasses local routing, including on queued retries. Reviews and the `hard` tier stay on Codex. The record keeps the original tier and routing reason.
 
+For writes, a file over `local.maxEditFileKB` (20 KiB by default) in the effective allowlist keeps the job on Codex. Literal paths can name any existing file; globs expand to tracked files. This also overrides explicit `local` and `local-plus` with `bulk` and `standard`, respectively, and records `file too large for local` as the routing reason.
+
 `Get-CrewMode` takes the higher known usage reading across each plan's five-hour and weekly windows. A reading whose reset has passed counts as zero; a missing reading does not trigger a threshold. For each active weekly window, pace is the percentage of the seven days before reset that has elapsed. Usage above that pace plus `weeklyPaceMargin` (10 points) triggers the plan's saver rule. Codex is out when either window reaches 98%, a log reports a limit that has not cleared, or a local limit marker is active. The first match below is shown; Claude saver advice still applies if both plans qualify.
 
 ```mermaid
@@ -136,6 +138,7 @@ These are defaults. Claude reads the mode before tasks and batches. The last 15%
 | `worktree`, `branch`, `baseCommit`, `repoWasDirty` | Worktree location and branch, starting commit, and whether the project had uncommitted changes. |
 | `filesChanged`, `patch`, `cleaned` | Changed paths, patch path if produced, and cleanup flag. |
 | `allowedFiles`, `outOfScope`, `bomStripped` | Repo-relative patterns from `-AllowedFiles`, changed paths outside the scope (including pre-existing dirty in-place paths left alone), and text paths whose newly introduced UTF-8 BOM was stripped. Each is an array. |
+| `encodingBroken`, `largeDeletes`, `allowLargeDeletes` | Paths flagged for encoding damage; deletion warnings with `file`, `deletedPct` and `headingsRemoved`; and the saved `-AllowLargeDeletes` switch. |
 | `blockedSecrets` | Secret findings on added diff lines after output guards. Each finding records a repo-relative `file`, a `line` in the new file, a `rule`, and a masked `preview`. Empty when clean. |
 
 The board adds `state` when displaying jobs. The shared reader adds `dir` in memory. Neither is a stored job field.

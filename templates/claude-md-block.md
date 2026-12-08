@@ -61,7 +61,7 @@ In a terminal-only session, tell the user when the five-hour window resets inste
 ### 3. Always go through the runner, never `codex exec` directly
 
 ```
-crew run -Name "<short task name>" -Repo "<repo or folder>" -Mode <read|review|write|write-inplace> -Tier <local|local-plus|bulk|standard|review|hard> -BriefFile "<scratchpad>/brief-<task>.md" -Session "<project name>" [-Category docs|tests|feature|bugfix|refactor|review|summary|research] [-Queue] [-NoLocal] [-AllowedFiles "<path1>,<glob2>"]
+crew run -Name "<short task name>" -Repo "<repo or folder>" -Mode <read|review|write|write-inplace> -Tier <local|local-plus|bulk|standard|review|hard> -BriefFile "<scratchpad>/brief-<task>.md" -Session "<project name>" [-Category docs|tests|feature|bugfix|refactor|review|summary|research] [-Queue] [-NoLocal] [-AllowedFiles "<path1>,<glob2>"] [-AllowLargeDeletes]
 ```
 
 The runner picks model and effort from the tier and the sandbox from the mode, enforces
@@ -79,6 +79,10 @@ For write jobs on `local` or `local-plus`, and on `standard` or `bulk` when they
 route to Ollama, always pass `-AllowedFiles` with the exact repo-relative paths from
 the brief. The runner discards out-of-scope changes (leaving previously dirty paths
 alone in-place) and automatically strips newly introduced UTF-8 BOMs from text files.
+Allowed files over 20 KiB by default send write jobs to Codex even with an explicit
+local tier. The runner restores encoding damage when the original is known and warns
+about large deletions without reverting them. Use `-AllowLargeDeletes` only when the
+brief calls for substantial deletion.
 
 | Tier | Model @ effort | Use for | Time limit |
 |---|---|---|---|
@@ -107,7 +111,7 @@ Exit codes: 0 done, 1 failed, 2 timed out, 3 refused by a limit, 4 bad input,
 2. Add it to the task list as "Codex: <task>".
 3. Run the runner in the background; up to 3 jobs at once when they touch different
    files. Meanwhile write the next brief or review a finished job.
-4. Read the result and check `outOfScope` and `bomStripped` in `job.json`. For write jobs read the whole diff (`git -C <worktree> diff --cached`),
+4. Read the result and check `outOfScope`, `bomStripped`, `encodingBroken` and `largeDeletes` in `job.json`. For write jobs read the whole diff (`git -C <worktree> diff --cached`),
    run the tests, then `git -C <repo> apply --3way <patch>` or reject it. Never apply unread.
 5. Record a verdict for every reviewed job, including read and review jobs:
    `crew verdict <id> -Result accepted|accepted-with-fixes|rejected [-Reason "<why>"] [-TestsPassed]`.

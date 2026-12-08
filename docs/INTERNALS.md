@@ -212,6 +212,10 @@ stateDiagram-v2
 
 Fallback is a routing choice, not a separate stored state. When Codex hits a plan limit mid-run, the runner records the reset, keeps the job ID and brief, and removes the interrupted worktree. A later attempt may choose Ollama or Codex. A timed-out or lost job is not automatically requeued. Done means the worker finished, not that Claude applied the patch.
 
+The encoding guard checks existing UTF-8 text for invalid UTF-8 and newly introduced mojibake. It restores the job's starting HEAD bytes or, for dirty in-place files, the captured pre-job bytes. Findings without a known original are reported without restoration. Local workers run with `PYTHONUTF8=1`.
+
+The deletion guard compares against the same baseline and warns when the share of deleted lines exceeds `guards.maxDeletePct` or a Markdown heading disappears. It leaves the edits in place; `-AllowLargeDeletes` suppresses the check, including on queued runs.
+
 After output guards, the runner checks added lines in the saved patch or the diffs for files changed by an in-place job. Briefs and patches share the same secret patterns; entropy checks only apply to added assignments in `.env`, `*.env`, or `.env.*` files. A finding keeps the worker status and patch unchanged, but the report lists the rule and location with a masked preview instead of offering an apply command. In-place edits are already on disk and are not reverted by this scan.
 
 ## Data model
@@ -320,6 +324,8 @@ Only the runner uses this full exit-code table. The dispatcher exits `0` when an
 | `routing.weeklyPaceMargin` | `10`: cushion in percentage points; defaults to 10 for older configurations. |
 | `routing.localFirst` | `true`: prefer ready Ollama for bulk and standard; also the default in older configurations. |
 | `routing.localFallback` | `true`: allow the same local mappings in Codex saver/out when local-first is disabled. |
+| `local.maxEditFileKB` | `20`: route writes to Codex when an allowed file exceeds this size in KiB. |
+| `guards.maxDeletePct` | `30`: warn when a write deletes more than this percentage of an existing text file's original lines. |
 | `tiers` | Defines `local`, `local-plus`, `bulk`, `standard`, `review`, and `hard`. |
 | `tiers.*.provider` | Omitted for Codex; `ollama` for the two local tiers. |
 | `tiers.*.model` | Hosted model ID or tagged crew model passed to the CLI. |
