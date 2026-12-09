@@ -1,0 +1,277 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Codex Crew Handbook</title>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&family=Spectral:wght@500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE a field manual you keep open next to the terminal: practical, calm, exact
+   IDEA a pilot's checklist binder: tabs for setup, daily flight, commands and emergencies
+   PICTURE the command builder: answer three questions and the exact crew run command appears, with why
+   COLOUR white ground, ink; Claude ultramarine, local burnt orange, Codex ink, warnings signal red
+   TYPE Spectral 500 headings + Inter, monospace commands
+   LAYOUT sticky tab row; one section per tab; builder large at the top of its tab */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0d0e18);--ink:light-dark(#14110f,#ecebf3);--muted:light-dark(#5b5f6b,#a3a6b8);--line:light-dark(#d9dbe2,#2a2d40);--panel:light-dark(#f3f4f8,#151728);--claude:light-dark(#1d2bd8,#7c87ff);--local:light-dark(#b45309,#f59e4b);--codex:light-dark(#14110f,#d9d8e4);--warn:light-dark(#d93a1f,#ff6e52);--term:#10121c;--term-ink:#e6e7ef}
+:root[data-theme=light]{color-scheme:light}
+:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+.wrap{max-width:1100px;margin:0 auto;padding:0 max(4vw,16px)}
+header{padding:clamp(24px,4vw,44px) 0 10px}
+h1,h2,h3{font-family:Spectral,Georgia,serif;font-weight:500;line-height:1.1;letter-spacing:-.02em;margin:0}
+h1{font-size:clamp(32px,4.4vw,46px)}
+h2{font-size:clamp(24px,2.8vw,30px);margin:0 0 10px}
+h3{font-size:19px;margin:0 0 6px}
+p{margin:0 0 10px;max-width:70ch}
+.lede{color:var(--muted);font-size:17px;margin-top:10px}
+nav.tabs{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--line);display:flex;gap:4px;overflow-x:auto;padding:8px 0}
+nav.tabs button{flex:none;font:600 14.5px Inter,sans-serif;min-height:42px;padding:0 14px;border-radius:10px;border:0;background:none;color:var(--muted);cursor:pointer}
+nav.tabs button[aria-selected=true]{background:var(--ink);color:var(--bg)}
+nav.tabs button:focus-visible,button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--claude);outline-offset:2px}
+section.tab{display:none;padding:26px 0 48px}
+section.tab.on{display:block}
+.card{background:var(--panel);border-radius:14px;padding:18px 20px;margin-bottom:14px}
+.grid2{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px}
+.cmd{position:relative;background:var(--term);color:var(--term-ink);border-radius:10px;padding:11px 74px 11px 14px;margin:8px 0;font:14px/1.5 ui-monospace,Consolas,monospace;overflow-wrap:anywhere}
+.copy{position:absolute;top:6px;right:6px;min-height:34px;min-width:60px;border:1px solid #3a3e55;border-radius:8px;background:#1d2030;color:#e6e7ef;font:600 12.5px Inter,sans-serif;cursor:pointer}
+code{font:14px ui-monospace,Consolas,monospace;background:var(--panel);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+.card code{background:var(--bg)}
+.check{display:grid;grid-template-columns:30px minmax(0,1fr);gap:10px;align-items:start;padding:14px 0;border-bottom:1px solid var(--line)}
+.check:last-child{border-bottom:0}
+.check input{width:22px;height:22px;margin-top:3px;accent-color:var(--claude)}
+.check.done h3{text-decoration:line-through;color:var(--muted)}
+.progress{height:8px;background:var(--line);border-radius:4px;overflow:hidden;margin:6px 0 4px}
+.progress i{display:block;height:100%;background:var(--claude);transition:width .3s}
+.q{margin:14px 0}
+.q b{display:block;font-size:14px;color:var(--muted);margin-bottom:6px}
+.opts{display:flex;flex-wrap:wrap;gap:6px}
+.opts button{font:600 14px Inter,sans-serif;min-height:40px;padding:0 14px;border-radius:999px;border:1.5px solid var(--line);background:var(--bg);color:var(--ink);cursor:pointer}
+.opts button[aria-pressed=true]{background:var(--ink);color:var(--bg);border-color:var(--ink)}
+input[type=text]{width:100%;font:16px Inter,sans-serif;min-height:44px;padding:8px 12px;border-radius:10px;border:1.5px solid var(--line);background:var(--bg);color:var(--ink)}
+.out{border-left:4px solid var(--claude);padding:4px 0 4px 14px;margin-top:16px}
+.who{display:inline-block;font-size:13px;font-weight:700;padding:3px 10px;border-radius:999px;margin-bottom:6px}
+.w-local{background:color-mix(in srgb,var(--local) 18%,transparent);color:var(--local)}
+.w-codex{background:color-mix(in srgb,var(--codex) 12%,transparent);color:var(--codex)}
+.w-claude{background:color-mix(in srgb,var(--claude) 15%,transparent);color:var(--claude)}
+.ref{display:grid;gap:10px}
+.ref .card{margin:0}
+.ref .card.hide{display:none}
+.tag{font-size:12px;font-weight:600;color:var(--muted)}
+.steps{counter-reset:s;list-style:none;padding:0;margin:0}
+.steps li{counter-increment:s;position:relative;padding:0 0 16px 46px}
+.steps li::before{content:counter(s);position:absolute;left:0;top:0;width:32px;height:32px;border-radius:50%;background:var(--claude);color:#fff;font-weight:700;display:grid;place-items:center}
+select{width:100%;font:16px Inter,sans-serif;min-height:44px;padding:8px 12px;border-radius:10px;border:1.5px solid var(--line);background:var(--bg);color:var(--ink)}
+table{width:100%;border-collapse:collapse;font-size:15px}
+th{text-align:left;border-bottom:2px solid var(--ink);padding:8px 10px 8px 0}
+td{border-bottom:1px solid var(--line);padding:8px 10px 8px 0;vertical-align:top}
+.scroll{overflow-x:auto}
+.note{font-size:13.5px;color:var(--muted)}
+.links{display:flex;flex-wrap:wrap;gap:10px;margin-top:10px}
+.links a{display:inline-flex;align-items:center;min-height:42px;padding:0 16px;border-radius:10px;border:1.5px solid var(--ink);color:var(--ink);font-weight:600;text-decoration:none}
+@media(max-width:820px){.grid2,.grid3{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:600px){table{font-size:13px}th,td{padding:6px 4px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+ <header>
+  <h1>Codex Crew Handbook</h1>
+  <p class="lede">Everything you need to run the crew day to day: setup, starting a project, building the right command, every command explained, and what to do when something goes wrong. For v0.3.</p>
+ </header>
+ <nav class="tabs" role="tablist" id="tabs"></nav>
+
+ <section class="tab" id="t-start" role="tabpanel">
+  <h2>Quick start</h2>
+  <p>Three things to remember. You ask Claude for work in plain words. Claude plans and reviews. Local models and Codex do the labour, and nothing touches your files until Claude has read the change.</p>
+  <div class="grid3">
+   <div class="card"><span class="who w-claude">Claude</span><h3>Thinks</h3><p>Plans, writes briefs, reviews every change, applies or rejects, reports to you.</p></div>
+   <div class="card"><span class="who w-local">Local models</span><h3>Labour first</h3><p>Free, on your GPU. Docs, tests, summaries, small features in small files.</p></div>
+   <div class="card"><span class="who w-codex">Codex</span><h3>Harder labour</h3><p>Multi-file code, tricky bugs and every code review. Paced across the week.</p></div>
+  </div>
+  <h2 style="margin-top:24px">Your first project in four steps</h2>
+  <ol class="steps">
+   <li><h3>Open a Claude session in the project folder</h3><p>In the Claude desktop app, start a Code session and choose the project's folder. Pick <b>Auto</b> in the mode menu so long work and resumes don't stop at prompts.</p></li>
+   <li><h3>Create the project profile</h3><p>It detects your stack and writes <code>.crew.json</code> with your test, lint and build commands and the folders workers may touch. Review it once.</p><div class="cmd"><button class="copy">Copy</button>crew init</div></li>
+   <li><h3>Check everything is healthy</h3><div class="cmd"><button class="copy">Copy</button>crew doctor</div><p>Every line should say OK. Anything else comes with the exact fix command.</p></li>
+   <li><h3>Ask for work, then watch it</h3><p>Tell Claude what you want, for example "add input validation to the signup form and tests for it". Watch the crew live:</p><div class="cmd"><button class="copy">Copy</button>crew dashboard -Open</div></li>
+  </ol>
+ </section>
+
+ <section class="tab" id="t-setup" role="tabpanel">
+  <h2>Setup checklist</h2>
+  <p>Tick each step as you finish it; your progress is remembered in this browser. Done once per computer.</p>
+  <div class="progress"><i id="pbar"></i></div><p class="note" id="ptext"></p>
+  <div class="card" id="checks"></div>
+ </section>
+
+ <section class="tab" id="t-build" role="tabpanel">
+  <h2>Command builder</h2>
+  <p>Claude normally writes these for you. Use the builder to understand what it will do, or to run a job yourself.</p>
+  <div class="card">
+   <div class="q"><b>1. What kind of work?</b><div class="opts" id="o-cat"></div></div>
+   <div class="q"><b>2. How big?</b><div class="opts" id="o-size"></div></div>
+   <div class="q"><b>3. Should it change files?</b><div class="opts" id="o-mode"></div></div>
+   <div class="grid2">
+    <div class="q"><b>Files it may change (comma separated)</b><input type="text" id="i-files" value="src/signup.ts,tests/signup.test.ts"></div>
+    <div class="q"><b>Short task name</b><input type="text" id="i-name" value="signup validation"></div>
+   </div>
+   <div class="out" id="build-out" aria-live="polite"></div>
+  </div>
+ </section>
+
+ <section class="tab" id="t-cmds" role="tabpanel">
+  <h2>Every command</h2>
+  <div class="q"><input type="text" id="search" placeholder="Search commands, for example: queue, scorecard, slow"></div>
+  <div class="ref" id="ref"></div>
+ </section>
+
+ <section class="tab" id="t-help" role="tabpanel">
+  <h2>When something goes wrong</h2>
+  <div class="q"><b>What's happening?</b><select id="sym"></select></div>
+  <div class="card" id="fix" aria-live="polite"></div>
+ </section>
+
+ <section class="tab" id="t-read" role="tabpanel">
+  <h2>Reading the crew</h2>
+  <h3>Modes (shown by <code>crew status</code>)</h3>
+  <div class="scroll"><table><thead><tr><th>Mode</th><th>When</th><th>What changes</th></tr></thead><tbody id="modes"></tbody></table></div>
+  <h3 style="margin-top:22px">Tiers</h3>
+  <div class="scroll"><table><thead><tr><th>Tier</th><th>Worker</th><th>Use for</th><th>Limit</th></tr></thead><tbody id="tiers"></tbody></table></div>
+  <h3 style="margin-top:22px">Safety guards on every change</h3>
+  <div class="grid2" id="guards"></div>
+  <h3 style="margin-top:22px">Model scorecard verdicts</h3>
+  <div class="scroll"><table><thead><tr><th>Verdict</th><th>Meaning</th></tr></thead><tbody>
+   <tr><td><b>Reliable</b></td><td>At least 5 jobs of this kind, 80% or more accepted without fixes, no guard violations. Safe to rely on.</td></tr>
+   <tr><td><b>Use with review</b></td><td>50 to 80% clean. Fine, but read the diff carefully.</td></tr>
+   <tr><td><b>Avoid</b></td><td>Under 50%. Send this kind of work to Codex.</td></tr>
+   <tr><td><b>Not enough data</b></td><td>Fewer than 5 jobs so far. Keep recording verdicts.</td></tr>
+  </tbody></table></div>
+  <h3 style="margin-top:22px">More pages</h3>
+  <div class="links"><a href="https://claude.ai/artifact/TaSygN8f3uEF7ef5XEurBv">Master overview</a><a href="https://claude.ai/artifact/8qgbiNh5sbUUttGNd9xyVu">Roadmap</a><a href="https://claude.ai/artifact/2XzFGm3HDgnjERysjM2WpA">Internals</a><a href="https://github.com/AbfCodes/claude-codex-crew">Repository</a></div>
+ </section>
+</div>
+
+<script>
+{
+const esc = t => String(t).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const cmd = c => `<div class="cmd"><button class="copy" type="button">Copy</button>${esc(c)}</div>`;
+const TABS = [['t-start','Quick start'],['t-setup','Setup'],['t-build','Command builder'],['t-cmds','Commands'],['t-help','Troubleshoot'],['t-read','Reading the crew']];
+const tabs = document.getElementById('tabs');
+tabs.innerHTML = TABS.map(t => `<button role="tab" type="button" data-t="${t[0]}" aria-selected="false">${t[1]}</button>`).join('');
+const show = id => { document.querySelectorAll('section.tab').forEach(s => s.classList.toggle('on', s.id === id)); tabs.querySelectorAll('button').forEach(b => b.setAttribute('aria-selected', b.dataset.t === id)); try { history.replaceState(null, '', '#' + id.slice(2)); } catch (e) {} };
+tabs.addEventListener('click', e => { const b = e.target.closest('button'); if (b) show(b.dataset.t); });
+const start = 't-' + (location.hash.slice(1) || 'start');
+show(document.getElementById(start) ? start : 't-start');
+
+// Setup checklist
+const SETUP = [
+ ['Install PowerShell 7, git and Node.js', 'Windows: these three commands. macOS and Linux: see the guide in the repo.', ['winget install Microsoft.PowerShell', 'winget install Git.Git', 'winget install OpenJS.NodeJS.LTS']],
+ ['Install Codex and sign in with ChatGPT', 'The sign-in opens your browser. Use the ChatGPT account with your Plus plan.', ['npm install -g @openai/codex', 'codex login']],
+ ['Install Ollama and the two local models', 'Get Ollama from ollama.com, then pull the models. About 10 GB in total.', ['ollama pull qwen3.5:4b', 'ollama pull qwen3.5:9b']],
+ ['Get the crew and install it', 'Clones the repo and installs the rules, the status line, the local models and the heartbeat.', ['git clone https://github.com/AbfCodes/claude-codex-crew.git', 'cd claude-codex-crew', 'pwsh -NoProfile -File .\\install.ps1 -SetCodexModel -Heartbeat']],
+ ['Sign in Claude Code in the terminal', 'Needed for terminal sessions and the usage status line.', ['claude auth login']],
+ ['Pick Auto in the app\'s mode menu', 'In each Claude session, open the mode picker in the message box and choose Auto. Scheduled resumes then keep that mode and don\'t stall.', []],
+ ['Run the health check', 'Every line should say OK.', ['crew doctor']]
+];
+let done = {}; try { done = JSON.parse(localStorage.getItem('crew-setup') || '{}'); } catch (e) {}
+function renderSetup() {
+ document.getElementById('checks').innerHTML = SETUP.map((s, i) => `<div class="check${done[i] ? ' done' : ''}"><input type="checkbox" id="c${i}" ${done[i] ? 'checked' : ''} aria-label="${esc(s[0])}"><div><h3><label for="c${i}">${i + 1}. ${esc(s[0])}</label></h3><p>${esc(s[1])}</p>${s[2].map(cmd).join('')}</div></div>`).join('');
+ const n = Object.values(done).filter(Boolean).length;
+ document.getElementById('pbar').style.width = (n / SETUP.length * 100) + '%';
+ document.getElementById('ptext').textContent = `${n} of ${SETUP.length} done`;
+}
+document.getElementById('checks').addEventListener('change', e => { const i = e.target.id.slice(1); done[i] = e.target.checked; try { localStorage.setItem('crew-setup', JSON.stringify(done)); } catch (x) {} renderSetup(); });
+renderSetup();
+
+// Command builder
+const CATS = [['docs','Docs'],['tests','Tests'],['feature','Feature'],['bugfix','Bug fix'],['refactor','Refactor'],['summary','Summary'],['research','Research'],['review','Code review']];
+const SIZES = [['small','One small file'],['few','A few files'],['big','Many files or tricky']];
+const MODES = [['write','Yes, change files'],['read','No, just read']];
+let st = {cat:'feature', size:'few', mode:'write'};
+function opts(id, list, key) {
+ const el = document.getElementById(id);
+ el.innerHTML = list.map(o => `<button type="button" data-v="${o[0]}" aria-pressed="${st[key] === o[0]}">${o[1]}</button>`).join('');
+ el.addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; st[key] = b.dataset.v; el.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', x.dataset.v === st[key])); build(); });
+}
+opts('o-cat', CATS, 'cat'); opts('o-size', SIZES, 'size'); opts('o-mode', MODES, 'mode');
+['i-files','i-name'].forEach(id => document.getElementById(id).addEventListener('input', build));
+function build() {
+ const review = st.cat === 'review';
+ const mode = review ? 'review' : st.mode;
+ let tier, who, why;
+ if (review) { tier = 'review'; who = 'codex'; why = 'Reviews always go to Codex Sol at high effort; local models never review.'; }
+ else if (st.size === 'big') { tier = st.cat === 'bugfix' ? 'hard' : 'standard'; who = 'codex'; why = st.cat === 'bugfix' ? 'Hard, multi-file bugs go to Codex Astra (at most 5 a day; blocked when Codex is in saver mode).' : 'Many files or tricky work goes to Codex Sol. -NoLocal keeps it off the local models.'; }
+ else if (['summary','research'].includes(st.cat) || st.size === 'small') { tier = 'bulk'; who = 'local'; why = 'Routes to the local 4B model (free). If Ollama is off, it falls back to Codex Luna.'; }
+ else { tier = 'standard'; who = 'local'; why = 'Routes to the local 9B model first (free). Files over 20 KB, or two rejections, send it to Codex Sol.'; }
+ if (who === 'local' && ['summary','research'].includes(st.cat) === false && st.size !== 'small' && st.cat === 'refactor') { why += ' Refactors touch structure: read the diff carefully.'; }
+ const files = document.getElementById('i-files').value.split(',').map(s => s.trim()).filter(Boolean);
+ const name = document.getElementById('i-name').value.trim() || 'my task';
+ const parts = ['crew run', `-Name "${name}"`, '-Repo .', `-Mode ${mode}`, `-Tier ${tier}`, `-Category ${st.cat}`, `-BriefFile brief.md`, `-Session my-project`];
+ if (who === 'codex' && tier === 'standard') parts.push('-NoLocal');
+ if (mode === 'write' && files.length) parts.push(`-AllowedFiles "${files.join(',')}"`);
+ parts.push('-Queue');
+ const label = {local: 'Local model first', codex: 'Codex'}[who];
+ document.getElementById('build-out').innerHTML = `<span class="who w-${who}">${label}</span><p><b>${esc(why)}</b></p>${cmd(parts.join(' '))}<p class="note">brief.md holds the goal, the files, the constraints and how to verify. -Queue makes it wait instead of failing when a worker is busy or at its limit. ${mode === 'write' ? 'Workers edit a private copy; you get a patch to review.' : 'Nothing is changed.'} After reviewing, record the outcome: <code>crew verdict &lt;id&gt; -Result accepted</code></p>`;
+}
+build();
+
+// Command reference
+const REF = [
+ ['crew status','Usage for Claude and Codex, weekly pace, routing mode, local models and the queue. Start here.','daily',['crew status']],
+ ['crew jobs','The jobs board: who is doing what, time, tokens, files. -Watch refreshes it live.','daily',['crew jobs -Watch']],
+ ['crew dashboard','The Control Room in your browser (localhost:4777): live jobs, inspector, usage bars and the Analytics tab.','daily',['crew dashboard -Open']],
+ ['crew show','One job in full: brief, result, changed files, guard notes and the patch path.','daily',['crew show <job-id>']],
+ ['crew run','Start or queue a job. Claude normally runs this for you; use the Command builder tab to compose one.','work',['crew run -Name "fix login" -Repo . -Mode write -Tier standard -BriefFile brief.md -AllowedFiles "src/login.ts" -Queue']],
+ ['crew verdict','Record your review of a job so the scorecard learns what each model is good at.','work',['crew verdict <job-id> -Result accepted','crew verdict <job-id> -Result rejected -Reason "edited the wrong file"']],
+ ['crew clean','Remove a finished write job\'s private copy and branch (keeps its patch and logs).','work',['crew clean <job-id>','crew clean finished']],
+ ['crew init','Create .crew.json for a project: test, lint, build commands and allowed or forbidden paths.','project',['crew init','crew init -Path D:\\projects\\my-app']],
+ ['crew analyze','Analytics from telemetry: timings, slow jobs with likely causes, one job\'s timeline, the model scorecard, the weekly value report, a redacted export.','insight',['crew analyze -Since 7d','crew analyze -Job <job-id>','crew analyze -Scorecard','crew analyze -Weekly','crew analyze -Export crew-report.json']],
+ ['crew usage','Usage readings and handoff notes. Claude saves its desktop usage here.','insight',['crew usage','crew usage -Handoff "done X, queued Y, next Z" -Project my-app']],
+ ['crew doctor','Health check of the whole install, with fix commands. -Fix applies the safe fixes.','maintain',['crew doctor','crew doctor -Fix']],
+ ['crew prune','Delete finished job folders older than 14 days. -DryRun shows what would go.','maintain',['crew prune -DryRun','crew prune']],
+ ['crew version','The installed crew version.','maintain',['crew version']],
+ ['Update the crew','Pull the latest release and reinstall; your settings in crew.json are kept.','maintain',['cd claude-codex-crew','git pull','pwsh -NoProfile -File .\\install.ps1']]
+];
+const ref = document.getElementById('ref');
+ref.innerHTML = REF.map(r => `<div class="card" data-s="${esc((r[0] + ' ' + r[1] + ' ' + r[2] + ' ' + r[3].join(' ')).toLowerCase())}"><span class="tag">${esc(r[2])}</span><h3>${esc(r[0])}</h3><p>${esc(r[1])}</p>${r[3].map(cmd).join('')}</div>`).join('');
+document.getElementById('search').addEventListener('input', e => { const q = e.target.value.trim().toLowerCase(); ref.querySelectorAll('.card').forEach(c => c.classList.toggle('hide', q && !c.dataset.s.includes(q))); });
+
+// Troubleshooter
+const FIX = [
+ ['A job is stuck in "queued"', ['Run crew status. If the mode says codex-out, Codex is at its limit; queued Codex jobs start by themselves at the reset time shown.', 'If the reset time has already passed, run crew doctor; it reports the dispatcher and stale locks and can fix them with -Fix.', 'Check the queue log for "waiting" lines.'], ['crew status','crew doctor -Fix','Get-Content "$HOME\\.claude\\codex-crew\\dispatcher.log" -Tail 20']],
+ ['Jobs are slow', ['Ask the analytics why: it names the likely cause for each slow job (waiting for a slot or limit, the model spilling out of GPU memory, a slow model or battery throttling, the network, or lock contention).', 'Open one slow job\'s timeline to see the computer and network state around it.'], ['crew analyze -Since 7d','crew analyze -Job <job-id>']],
+ ['A local model\'s change was wrong', ['Record it so the scorecard learns: rejected, with the reason.', 'Ask Claude to rerun it with a sharper brief; after two rejections it moves the job to Codex with -NoLocal.', 'Check the scorecard before relying on local models for that kind of work.'], ['crew verdict <job-id> -Result rejected -Reason "<why>"','crew analyze -Scorecard']],
+ ['Codex says it hit its usage limit', ['Nothing to do: the job goes back in the queue and restarts after Codex\'s reset. Local models keep working meanwhile.', 'crew status shows the reset day and time.'], ['crew status']],
+ ['Empty terminal windows keep opening', ['Reinstall so every background launch uses the hidden console, then re-register the heartbeat.'], ['pwsh -NoProfile -File .\\install.ps1 -Heartbeat','crew doctor']],
+ ['An overnight resume didn\'t run', ['Scheduled runs start in your default permission mode and can stop at the first prompt. Pick Auto in the mode menu of the session before Claude schedules a resume.', 'Open the task under Scheduled in the sidebar, set its mode, and click Run now once to approve its tools.'], []],
+ ['The dashboard won\'t open', ['Start it again; it listens only on this computer. If port 4777 is busy, pick another.'], ['crew dashboard -Open','crew dashboard -Port 4790 -Open']],
+ ['The usage status line is missing', ['The status line only appears in terminal Claude sessions. In the desktop app, Claude saves its usage itself. Check the setup with doctor.'], ['crew doctor']],
+ ['A change contains a secret', ['The runner blocks the patch and shows the file and line with the value masked. Remove the secret from the source, rotate the key if it was real, and rerun the job.'], ['crew show <job-id>']],
+ ['Something else', ['Run the health check first. If it\'s a real gap, file it so it gets fixed: Claude does this automatically with the gap label.'], ['crew doctor','gh issue create -R AbfCodes/claude-codex-crew --label gap']]
+];
+const sym = document.getElementById('sym');
+sym.innerHTML = FIX.map((f, i) => `<option value="${i}">${esc(f[0])}</option>`).join('');
+const renderFix = () => { const f = FIX[sym.value]; document.getElementById('fix').innerHTML = `<h3>${esc(f[0])}</h3><ol>${f[1].map(x => `<li>${esc(x)}</li>`).join('')}</ol>${f[2].map(cmd).join('')}`; };
+sym.addEventListener('change', renderFix); renderFix();
+
+// Reading tables
+const MODES_T = [['normal','Both have room','Local models first, then Codex.'],['claude-saver','Claude at 60%, or over weekly pace','Claude only plans and reviews; everything else is delegated.'],['claude-critical','Claude at 85%','Claude only steers, saves a handoff note and schedules its resume.'],['codex-saver','Codex at 80%, or over weekly pace','More work to local models; hard tier blocked.'],['codex-out','Codex at its limit','Local models keep working; Codex jobs wait for the reset.'],['both-low','Both low','Finish, queue the rest, wait for the resets.']];
+document.getElementById('modes').innerHTML = MODES_T.map(m => `<tr><td><code>${m[0]}</code></td><td>${esc(m[1])}</td><td>${esc(m[2])}</td></tr>`).join('');
+const TIERS_T = [['local','Local 4B','Summaries, renames, boilerplate, small single-file edits','15 min'],['local-plus','Local 9B','Small features, tests, docs in one or two small files','25 min'],['bulk','Codex Luna (or local 4B)','Simple work when local is busy or off','10 min'],['standard','Codex Sol (or local 9B)','Everyday features, fixes and tests','20 min'],['review','Codex Sol, high effort','Code reviews and second opinions','15 min'],['hard','Codex Astra','Hard multi-file bugs and security, 5 a day','30 min']];
+document.getElementById('tiers').innerHTML = TIERS_T.map(t => `<tr><td><code>${t[0]}</code></td><td>${esc(t[1])}</td><td>${esc(t[2])}</td><td style="white-space:nowrap">${t[3]}</td></tr>`).join('');
+const GUARDS = [['Private copy','Write jobs edit a git worktree, never your files, and return a patch.'],['Allowed files','Changes outside -AllowedFiles or the project profile are discarded and listed.'],['Secret scan','Patches with keys or tokens are blocked before you can apply them.'],['Encoding','Added byte-order marks are stripped and garbled text is restored from the original.'],['Large deletions','Deleting more than 30% of a file or removing headings is flagged for review.'],['Big files','Files over 20 KB go to Codex, not the local models.']];
+document.getElementById('guards').innerHTML = GUARDS.map(g => `<div class="card"><h3>${esc(g[0])}</h3><p style="margin:0">${esc(g[1])}</p></div>`).join('');
+
+// Copy buttons
+document.addEventListener('click', async e => {
+ const b = e.target.closest('.copy'); if (!b) return;
+ const text = b.parentElement.textContent.replace(/^Copy|Copied|Select/, '').trim();
+ try { await navigator.clipboard.writeText(text); b.textContent = 'Copied'; } catch (x) { b.textContent = 'Select'; }
+ setTimeout(() => { b.textContent = 'Copy'; }, 1500);
+});
+}
+</script>
+</body>
+</html>
