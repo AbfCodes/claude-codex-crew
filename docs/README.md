@@ -5,6 +5,7 @@ Read in this order. The HTML pages are self-contained: open the file in any brow
 | Document | What it covers |
 |---|---|
 | [Guide](GUIDE.md) | Start here. Set up the crew on Windows, macOS or Linux, use it day to day, and fix common problems. |
+| [Handbook](handbook.html) | Interactive how-to: setup checklist, command builder, every command with examples, and troubleshooting. |
 | [Master overview](overview.html) | One interactive page with the whole system: who does what, how a job flows, routing and limits. |
 | [Architecture](ARCHITECTURE.md) | Technical reference for the runner, routing, job records, and safety rules. |
 | [Internals](INTERNALS.md) | For nerds: control flow, files and fields, scheduling, and design trade-offs. |

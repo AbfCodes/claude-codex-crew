@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/AbfCodes/claude-codex-crew/actions/workflows/ci.yml/badge.svg)](https://github.com/AbfCodes/claude-codex-crew/actions/workflows/ci.yml)
 
-**[Master overview (interactive)](docs/overview.html)** · **[Roadmap](ROADMAP.md)** ([interactive](docs/roadmap.html))
+**[Handbook (interactive)](docs/handbook.html)** · **[Master overview (interactive)](docs/overview.html)** · **[Roadmap](ROADMAP.md)** ([interactive](docs/roadmap.html))
 
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [Changelog](CHANGELOG.md) · [MIT License](LICENSE)
 
@@ -13,6 +13,7 @@ Claude Code plans the work, writes briefs, reviews and tests changes, and applie
 Read in this order (the [documentation index](docs/README.md) has the full list):
 
 - [Guide: start here](docs/GUIDE.md)
+- [Handbook](docs/handbook.html): interactive how-to with setup checklist, command builder, every command and troubleshooting (open the file in a browser)
 - [Master overview](docs/overview.html): one interactive page with the whole system (open the file in a browser)
 - [Architecture and technical reference](docs/ARCHITECTURE.md)
 - [Internals: for nerds](docs/INTERNALS.md)
