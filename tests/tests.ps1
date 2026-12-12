@@ -1,7 +1,7 @@
 # End-to-end tests for the crew scripts. Use run.sh or run.ps1 to set up an isolated home folder.
 param([string]$Pkg)
 $ErrorActionPreference = 'Continue'
-$expectedChecks = if ($IsWindows) { 223 } else { 221 }
+$expectedChecks = if ($IsWindows) { 245 } else { 242 }
 $pass = 0; $fail = 0
 $checksRun = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
@@ -30,6 +30,7 @@ $doctor = Join-Path $crew 'crew-doctor.ps1'
 $testBin = Split-Path -Parent (Get-Command -Name codex -CommandType Application | Select-Object -First 1).Source
 if ($IsWindows) {
   $env:LOCALAPPDATA = Join-Path $env:HOME 'AppData' 'Local'
+  $env:APPDATA = Join-Path $env:HOME 'AppData' 'Roaming'
   $shimDir = Join-Path $env:LOCALAPPDATA 'Microsoft' 'WindowsApps'
   $shim = Join-Path $shimDir 'crew.cmd'
   Copy-Item -LiteralPath (Join-Path $testBin 'codex.cmd') -Destination (Join-Path $testBin 'claude.cmd')
@@ -101,6 +102,10 @@ Check 'installer finishes' ($out -match 'Done') $out
 Check 'installer prints the doctor table' ($out -match 'Fix command' -and $out -match 'Disk space') $out
 if ($IsWindows) { Check 'installer adds the crew command' ((Test-Path -LiteralPath $shim) -and (crew version) -eq '0.3.0') }
 else { Check 'installer prints the crew alias' ($out -match "alias crew='pwsh -NoProfile -File .*crew.ps1'") $out }
+if ($IsWindows) {
+  $link = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $env:APPDATA 'Microsoft/Windows/Start Menu/Programs/Crew Control Room.lnk'))
+  Check 'installer adds a Start menu shortcut to the installed app' ($link.Arguments.Contains((Join-Path $crew 'crew-app.ps1')) -and $link.IconLocation -match 'icon\.ico')
+}
 Check 'scripts copied' (Test-Path (Join-Path $crew 'crew-lib.ps1'))
 $md = Get-Content (Join-Path $claudeDir 'CLAUDE.md') -Raw
 Check 'rules added once' (([regex]::Matches($md, 'codex-crew:start')).Count -eq 1)
@@ -126,6 +131,11 @@ $cfg.PSObject.Properties.Remove('dispatcherLimitedPollSeconds')
 $cfg | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $configFile
 . (Join-Path $crew 'crew-lib.ps1')
 $cfg = Read-CrewConfig
+$usageLog = Join-Path $day 'rollout-test.jsonl'
+$usageText = [IO.File]::ReadAllText($usageLog)
+Add-Content -LiteralPath $usageLog -Value '{"timestamp":"2026-01-01T00:00:00Z","payload":{"rate_limits":{"primary":null,"secondary":null}}}'
+Check 'an empty limit reading keeps the last known Codex usage' ((Get-CodexUsage).fiveHour -eq 10)
+[IO.File]::WriteAllText($usageLog, $usageText)
 }
 
 . Invoke-TestSection -SectionName 'crew commands and doctor' -SectionBody {
@@ -876,6 +886,65 @@ foreach ($id in 'prune-recent', 'prune-queued', 'prune-starting', 'prune-running
 . Invoke-TestSection -SectionName 'control room' -SectionBody {
 $dashboard = Join-Path $crew 'crew-dashboard.ps1'
 . $dashboard
+$appDir = Join-Path $crew 'app'
+$index = Join-Path $appDir 'index.html'
+if (-not (Test-Path -LiteralPath $index)) {
+  $null = [IO.Directory]::CreateDirectory($appDir)
+  [IO.File]::WriteAllText($index, '<!doctype html><title>Crew Control Room</title>')
+}
+Check 'remote identity removes user information and normalizes SSH and HTTPS' (
+  (ConvertTo-CrewRemote 'https://example-user@example.invalid/Team/Demo.git?ignored=yes') -ceq 'example.invalid/Team/Demo' -and
+  (ConvertTo-CrewRemote 'git@example.invalid:Team/Demo.git') -ceq 'example.invalid/Team/Demo')
+$originA = Join-Path $work 'project-a' 'demo'
+$originB = Join-Path $work 'project-b' 'demo'
+$otherA = Join-Path $work 'project-c' 'demo'
+$otherB = Join-Path $work 'project-d' 'demo'
+foreach ($folder in $originA, $originB, $otherA, $otherB) { $null = [IO.Directory]::CreateDirectory($folder) }
+foreach ($folder in $originA, $originB) { git -C $folder init -q; git -C $folder config remote.origin.url 'git@example.invalid:Team/Demo.git' }
+foreach ($name in 'package.json', '.crew.json') { [IO.File]::WriteAllText((Join-Path $otherA $name), '{broken') }
+$projectJobs = @(
+  @{ id = 'project-1'; repo = $originA; session = 'one' }, @{ id = 'project-2'; repo = $originB; session = 'one' },
+  @{ id = 'project-3'; repo = $otherA; session = 'two' }, @{ id = 'project-4'; repo = $otherB; session = 'two' },
+  @{ id = 'project-5'; repo = (Join-Path $work 'deleted-a' 'demo'); session = 'one' },
+  @{ id = 'project-6'; repo = (Join-Path $work 'deleted-b' 'demo'); session = 'two' },
+  @{ id = 'project-7'; repo = (Join-Path $work 'deleted-c' 'demo'); session = 'One' }
+)
+$originalCrewDir = $script:CrewDir
+$alertConfig = Read-CrewConfig
+try {
+  $script:CrewDir = Join-Path $work 'project-registry-test'
+  $null = [IO.Directory]::CreateDirectory($script:CrewDir)
+  $registryPath = Join-Path $script:CrewDir 'projects.json'
+  [IO.File]::WriteAllText($registryPath, '{broken')
+  $model = Get-CrewProjectModel $projectJobs
+  $projectId = $model.jobs['project-1']
+  Check 'corrupt project registry is backed up and rebuilt' (@(Get-ChildItem -LiteralPath $script:CrewDir -Filter 'projects.json.bak-*').Count -eq 1 -and (Get-Content -LiteralPath $registryPath -Raw | ConvertFrom-Json).version -eq 1)
+  Check 'a project with malformed settings files still loads' (($model.projects | Where-Object id -eq $model.jobs['project-3']).name -eq 'Demo')
+  Check 'clones with the same remote join one project' ($projectId -eq $model.jobs['project-2'])
+  Check 'same-named folders with no remote stay separate' ($model.jobs['project-3'] -ne $model.jobs['project-4'])
+  Check 'a deleted folder needs an exact and unique match' ($projectId -eq $model.jobs['project-5'] -and $model.jobs['project-6'] -notin $model.jobs['project-3'], $model.jobs['project-4'] -and $projectId -ne $model.jobs['project-7'])
+  $edited = (Get-CrewProjectModel $projectJobs -UpdateId $projectId -Overrides @{ name = '  Edited  '; pinned = $true }).projects | Where-Object id -eq $projectId
+  $reset = (Get-CrewProjectModel $projectJobs -UpdateId $projectId -Overrides @{ name = $null }).projects | Where-Object id -eq $projectId
+  $rejected = $false
+  try { $null = Get-CrewProjectModel $projectJobs -UpdateId $projectId -Overrides @{ dependsOn = @($projectId) } } catch [ArgumentException] { $rejected = $true }
+  Check 'project overrides trim text, reset to defaults, and reject invalid dependencies' ($edited.name -ceq 'Edited' -and $edited.pinned -and $reset.name -ceq $reset.defaults.name -and 'name' -notin $reset.overridden -and $rejected)
+  $now = [DateTimeOffset]::Now; $stamp = $now.ToUnixTimeMilliseconds()
+  $rows = @(
+    @{ id = 'failed'; name = 'Repeat'; projectId = $projectId; status = 'failed'; endTs = $stamp - 1000 },
+    @{ id = 'refusal-a'; name = 'First'; projectId = $projectId; status = 'refused'; endTs = $stamp; reason = 'Missing worker. Run: ollama pull sample' },
+    @{ id = 'refusal-b'; name = 'Second'; projectId = $projectId; status = 'refused'; endTs = $stamp - 1000; reason = 'missing  worker. run: ollama pull sample' }
+  )
+  $alerts = @(Get-CrewAlert $rows @($edited) @{} @{} $alertConfig @{} $now)
+  $group = $alerts | Where-Object kind -eq 'tasks-refused'
+  Check 'alerts group tasks that could not start and offer the command' ($group.count -eq 2 -and $group.action.command -ceq 'ollama pull sample')
+  $failed = $alerts | Where-Object kind -eq 'task-failed'
+  $dismissed = Get-CrewProjectModel $projectJobs -AlertId $failed.id -Dismissed $true -Now $now
+  $alerts = @(Get-CrewAlert $rows @($edited) @{} @{} $alertConfig @{} $now $dismissed.dismissed)
+  $health = Get-CrewProjectHealth $edited $rows $alerts ($stamp - 30 * 86400000L)
+  Check 'dismissed alerts remain visible but do not count toward project health' (($alerts | Where-Object id -eq $failed.id).dismissed -and $health.openAlerts.critical -eq 0 -and $health.health -eq 'problem' -and $health.healthReason -match 'latest tasks')
+  $rows += @{ id = 'success'; name = 'Repeat'; projectId = $projectId; status = 'done'; endTs = $stamp }
+  Check 'a newer successful run clears task failure alerts' ('task-failed' -notin @(Get-CrewAlert $rows @($edited) @{} @{} $alertConfig @{} $now).kind)
+} finally { $script:CrewDir = $originalCrewDir }
 $stateTimer = [Diagnostics.Stopwatch]::StartNew()
 $dashboardState = Get-CrewDashboardState
 Write-Output "dashboard state built in $($stateTimer.ElapsedMilliseconds) ms"
@@ -916,7 +985,7 @@ $analyticsEvents = @(
 $analyticsSystem = @(0..300 | ForEach-Object { @{ ts = $analyticsTs + $_; cpuPct = 24; ramUsedMB = 128; ramTotalMB = 512;
   gpu = @{ utilPct = 12; vramUsedMB = 64; vramTotalMB = 256 }; name = $marker } })
 $analyticsNetwork = @(0..300 | ForEach-Object { @{ ts = $analyticsTs + $_;
-  endpoints = @(@{ host = 'dashboard.invalid'; ok = ($_ -ne 299); ttfbMs = 120; error = $marker }); bandwidth = @{ mbps = 50 } } })
+  endpoints = @(@{ host = 'dashboard.invalid'; ok = ($_ -lt 299); status = $(if ($_ -lt 299) { 200 } else { 404 }); ttfbMs = 120; error = $marker }); bandwidth = @{ mbps = 50 } } })
 foreach ($stream in @{ events = $analyticsEvents; system = $analyticsSystem; network = $analyticsNetwork }.GetEnumerator()) {
   $lines = $stream.Value | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 5 }
   [IO.File]::AppendAllLines((Join-Path $telemetryDir "$($stream.Key)-$analyticsDay.jsonl"), [string[]]$lines)
@@ -947,16 +1016,44 @@ try {
     Check 'dashboard returns 403 for a rejected Host header' ($badHost.StatusCode -eq 403) "$($badHost.StatusCode)"
     $foreignHost = Invoke-WebRequest -Uri "$dashboardUrl/api/state" -Headers @{ Host = "other.invalid:$dashboardPort" } -SkipHttpErrorCheck @dashboardWeb
     Check 'a foreign Host cannot read dashboard state' ($foreignHost.StatusCode -in 400, 403, 404) "$($foreignHost.StatusCode)"
-    Check 'dashboard page contains the Analytics section' ($html.Content -match 'id="analytics"')
+    Check 'dashboard serves a strict content security policy' (($html.Headers['Content-Security-Policy'] -join '') -ceq "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
+    $unlisted = Invoke-WebRequest -Uri "$dashboardUrl/app/unknown.js" -SkipHttpErrorCheck @dashboardWeb
+    Check 'dashboard rejects unlisted assets' ($unlisted.StatusCode -eq 404)
+    $postUri = "$dashboardUrl/api/alerts/dismiss"
+    $appHeaders = @{ 'X-Crew-App' = '1'; Origin = $dashboardUrl }
+    $noHeader = Invoke-WebRequest -Uri $postUri -Method Post -ContentType application/json -Headers @{ Origin = $dashboardUrl } -Body '{}' -SkipHttpErrorCheck @dashboardWeb
+    $foreign = Invoke-WebRequest -Uri $postUri -Method Post -ContentType application/json -Headers @{ 'X-Crew-App' = '1'; Origin = 'http://other.invalid' } -Body '{}' -SkipHttpErrorCheck @dashboardWeb
+    $wrongType = Invoke-WebRequest -Uri $postUri -Method Post -ContentType text/plain -Headers $appHeaders -Body '{}' -SkipHttpErrorCheck @dashboardWeb
+    $oversized = Invoke-WebRequest -Uri $postUri -Method Post -ContentType application/json -Headers $appHeaders -Body ('x' * (16KB + 1)) -SkipHttpErrorCheck @dashboardWeb
+    Check 'project writes require both application and matching origin headers' ($noHeader.StatusCode -eq 403 -and $foreign.StatusCode -eq 403)
+    Check 'project writes reject wrong media types and oversized bodies' ($wrongType.StatusCode -eq 415 -and $oversized.StatusCode -eq 413)
+    $handler = [Net.Http.HttpClientHandler]::new(); $handler.UseProxy = $false
+    $client = [Net.Http.HttpClient]::new($handler); $client.Timeout = [TimeSpan]::FromSeconds(5)
+    $chunked = [Net.Http.HttpRequestMessage]::new([Net.Http.HttpMethod]::Post, $postUri)
+    try {
+      $chunked.Headers.TransferEncodingChunked = $true
+      foreach ($key in $appHeaders.Keys) { $null = $chunked.Headers.TryAddWithoutValidation($key, $appHeaders[$key]) }
+      $chunked.Content = [Net.Http.StringContent]::new(('x' * (16KB + 1)), [Text.Encoding]::UTF8, 'application/json')
+      $reply = $client.Send($chunked)
+      try { Check 'project writes enforce the limit while reading a chunked body' ([int]$reply.StatusCode -eq 413) }
+      finally { $reply.Dispose() }
+    } finally { $chunked.Dispose(); $client.Dispose() }
+    $projectUri = "$dashboardUrl/api/projects/$($dashboardJob.projectId)"
+    $edit = Invoke-RestMethod -Uri $projectUri -Method Post -ContentType application/json -Headers $appHeaders -Body '{"name":"  Control Room test  "}' @dashboardWeb
+    $resetView = Invoke-RestMethod -Uri $projectUri -Method Post -ContentType application/json -Headers $appHeaders -Body '{"name":null}' @dashboardWeb
+    Check 'project writes return the updated project and reset to its default' ($edit.name -ceq 'Control Room test' -and 'name' -in $edit.overridden -and $resetView.name -ceq $resetView.defaults.name)
+    $jobView = Invoke-RestMethod -Uri "$dashboardUrl/api/job?id=$($dashboardJob.id)" @dashboardWeb
+    Check 'job API returns detail and analysis without a duplicate job' ($jobView.job.projectId -eq $dashboardJob.projectId -and $jobView.brief -and -not $jobView.analysis.PSObject.Properties['job'])
     $analyticsResponse = Invoke-WebRequest -Uri "$dashboardUrl/api/analytics?since=7d" @dashboardWeb
     $analytics = ConvertFrom-Json -InputObject $analyticsResponse.Content -AsHashtable
-    $keys = 'since', 'generatedTs', 'durations', 'phases', 'queueWait', 'tokensPerSec', 'system', 'jobMarkers', 'network', 'bandwidth', 'slowJobs', 'scorecard'
+    $keys = 'since', 'generatedTs', 'project', 'daily', 'durations', 'phases', 'queueWait', 'tokensPerSec', 'system', 'jobMarkers', 'network', 'bandwidth', 'slowJobs', 'scorecard'
     Check 'dashboard analytics serves the complete JSON shape without caching or private text' (
       $analyticsResponse.StatusCode -eq 200 -and $analyticsResponse.Headers['Content-Type'] -match '^application/json' -and
       $analyticsResponse.Headers['Cache-Control'] -contains 'no-store' -and $analytics.Keys.Count -eq $keys.Count -and
       @($keys | Where-Object { -not $analytics.Contains($_) }).Count -eq 0 -and $analytics.since -eq '7d' -and
       $analytics.generatedTs -gt $analyticsTs -and $analyticsResponse.Content -notmatch [regex]::Escape($marker))
     $samples = ($analytics.network | Where-Object host -eq 'dashboard.invalid').samples
+    Check 'network analytics mark an HTTP 404 reachable' (-not $samples[-1].ok -and $samples[-1].reachable)
     $analyticsChecks = @(
       [bool](@($analytics.durations | Where-Object { $_.tier -eq 'hard' -and $_.provider -eq 'codex' -and 1000 -in $_.values }).Count -eq 1)
       [bool]($analytics.phases.Count -le 30 -and ($analytics.phases.Count -eq 30 -or @($analytics.phases | Where-Object { $_.jobId -eq $analyticsId -and $_.phases.worker_run -eq 500 }).Count -eq 1))
@@ -974,6 +1071,10 @@ try {
     Check 'dashboard reuses analytics for the same time window' ($cachedAnalytics.Content -ceq $analyticsResponse.Content)
     $short = Invoke-RestMethod -Uri "$dashboardUrl/api/analytics?since=24h" @dashboardWeb
     Check 'dashboard analytics time window excludes older samples' ($analyticsId -notin $short.jobMarkers.jobId -and 'dashboard.invalid' -notin $short.network.host)
+    $scoped = Invoke-RestMethod -Uri "$dashboardUrl/api/analytics?since=7d&project=$($dashboardJob.projectId)" @dashboardWeb
+    Check 'project analytics exclude jobs outside the project but retain computer data' ($scoped.project -eq $dashboardJob.projectId -and $analyticsId -notin $scoped.jobMarkers.jobId -and 'dashboard.invalid' -in $scoped.network.host)
+    $events = Invoke-RestMethod -Uri "$dashboardUrl/api/events?since=7d&project=unassigned&job=$analyticsId&limit=1" @dashboardWeb
+    Check 'events filter by project and job and return the newest first' ($events.total -eq 3 -and $events.truncated -and $events.events.Count -eq 1 -and $events.events[0].projectId -eq 'unassigned' -and $events.events[0].type -eq 'job.ended')
     foreach ($badSince in 'bogus', '0h', '91d', '2161h') {
       $badAnalytics = Invoke-WebRequest -Uri "$dashboardUrl/api/analytics?since=$badSince" -SkipHttpErrorCheck @dashboardWeb
       Check "dashboard analytics rejects since=$badSince" ($badAnalytics.StatusCode -eq 400 -and $badAnalytics.Content -eq 'Bad since')
@@ -989,6 +1090,12 @@ try {
   if (-not $server.HasExited) { $server.Kill(); $server.WaitForExit() }
   $server.Dispose()
 }
+$takenPort = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
+try {
+  $takenPort.Start()
+  $appOutput = & (Get-PwshPath) -NoProfile -File (Join-Path $crew 'crew.ps1') app -Port $takenPort.LocalEndpoint.Port -NoWindow 2>&1 | Out-String
+  Check 'crew app reports an occupied port without starting another process' ($LASTEXITCODE -eq 1 -and $appOutput -match 'already in use') $appOutput
+} finally { $takenPort.Stop() }
 $dashboardProcess.ArgumentList += @('-BindAddress', '0.0.0.0')
 $server = Start-Process @dashboardProcess
 try {

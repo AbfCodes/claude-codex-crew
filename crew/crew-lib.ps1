@@ -254,7 +254,8 @@ function Get-CodexUsage {
   }
   $files = $files | Sort-Object LastWriteTime -Descending | Select-Object -First 5
   foreach ($f in $files) {
-    $hit = Select-String -LiteralPath $f.FullName -Pattern '"rate_limits":{' -SimpleMatch | Select-Object -Last 1
+    # Once the limit is reached Codex logs rate_limits without numbers; keep the last real reading.
+    $hit = Select-String -LiteralPath $f.FullName -Pattern '"rate_limits":\{.*"used_percent":' | Select-Object -Last 1
     if (-not $hit) { continue }
     try {
       $evt = $hit.Line | ConvertFrom-Json -DateKind String
@@ -485,6 +486,13 @@ function Get-PwshPath {
   return Join-Path $PSHOME 'pwsh'
 }
 
+# Store installs move on every update; the WindowsApps alias keeps saved commands working.
+function Get-CrewStablePwshPath {
+  $alias = if ($IsWindows -and $env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Microsoft' 'WindowsApps' 'pwsh.exe' }
+  if ($alias -and (Test-Path -LiteralPath $alias)) { return $alias }
+  return Get-PwshPath
+}
+
 function Invoke-CrewProbe([string]$Name, [string[]]$Arguments, [int]$TimeoutSeconds = 5) {
   $tool = Get-Command -Name $Name -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($IsWindows -and -not $tool) {
@@ -532,8 +540,7 @@ function Set-CrewRulesBlock([string]$Path, [string]$Block) {
 
 function Register-CrewHeartbeat {
   . (Join-Path $script:CrewDir 'crew-heartbeat-schedule.ps1')
-  $alias = if ($IsWindows -and $env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA 'Microsoft' 'WindowsApps' 'pwsh.exe' }
-  $pwsh = if ($alias -and (Test-Path -LiteralPath $alias)) { $alias } else { Get-PwshPath }
+  $pwsh = Get-CrewStablePwshPath
   Set-CrewHeartbeatSchedule -Pwsh $pwsh -ScriptPath (Join-Path $script:CrewDir 'crew-heartbeat.ps1')
   Save-CrewDispatcherEnvironment
   Set-Content -LiteralPath (Join-Path $script:CrewDir 'heartbeat.installed') -Value 'codex-crew-heartbeat' -Encoding utf8NoBOM
@@ -565,24 +572,57 @@ function Get-CrewHeadlessLaunch([string]$Pwsh, [string]$ScriptPath, [string[]]$S
   return @{ FilePath = 'conhost.exe'; ArgumentList = $arguments; CommandLine = 'conhost.exe ' + ($arguments -join ' ') }
 }
 
-# Detach the dispatcher so it can outlive the session that queued the job.
+# Start a windowless background script that outlives the session that started it.
+function Start-CrewDetachedScript([string]$ScriptPath, [string[]]$ScriptArgs = @()) {
+  $pwsh = Get-PwshPath
+  if ($IsWindows) {
+    $cmd = (Get-CrewHeadlessLaunch -Pwsh $pwsh -ScriptPath $ScriptPath -ScriptArgs $ScriptArgs).CommandLine
+    $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = $script:CrewDir } -ErrorAction Stop
+    if ($result.ReturnValue -ne 0) { throw "Could not start the background process (WMI code $($result.ReturnValue))." }
+    return [int]$result.ProcessId
+  }
+  if ($IsLinux -and (Get-Command setsid -CommandType Application -ErrorAction SilentlyContinue)) {
+    $launcher = 'setsid "$@" </dev/null >/dev/null 2>&1 & printf "%s\n" "$!"'
+  } else {
+    $launcher = 'nohup "$@" </dev/null >/dev/null 2>&1 & printf "%s\n" "$!"'
+  }
+  return [int](& /bin/sh -c $launcher sh $pwsh -NoProfile -File $ScriptPath @ScriptArgs)
+}
+
 function Start-CrewDispatcher([switch]$KeepEnvironment) {
   if (Test-CrewDispatcherRunning) { return 'running' }
   if (-not $KeepEnvironment) { Save-CrewDispatcherEnvironment }
-  $pwsh = Get-PwshPath
-  $script = Join-Path $script:CrewDir 'codex-dispatch.ps1'
-  if ($IsWindows) {
-    $cmd = (Get-CrewHeadlessLaunch -Pwsh $pwsh -ScriptPath $script).CommandLine
-    $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = $script:CrewDir } -ErrorAction Stop
-    if ($result.ReturnValue -ne 0) { throw "Could not start dispatcher (WMI code $($result.ReturnValue))." }
-  }
-  elseif ($IsLinux -and (Get-Command setsid -CommandType Application -ErrorAction SilentlyContinue)) {
-    & /bin/sh -c 'setsid -f "$1" -NoProfile -File "$2" </dev/null >/dev/null 2>&1' sh $pwsh $script
-  }
-  else {
-    & /bin/sh -c 'nohup "$1" -NoProfile -File "$2" </dev/null >/dev/null 2>&1 &' sh $pwsh $script
-  }
+  $null = Start-CrewDetachedScript (Join-Path $script:CrewDir 'codex-dispatch.ps1')
   return 'started'
+}
+
+function Get-CrewControlRoomShortcut {
+  if ($IsWindows -and $env:APPDATA) { Join-Path $env:APPDATA 'Microsoft' 'Windows' 'Start Menu' 'Programs' 'Crew Control Room.lnk' }
+}
+
+function Install-CrewControlRoomShortcut([string]$CrewPath) {
+  $path = Get-CrewControlRoomShortcut
+  if (-not $path) { return }
+  $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $path))
+  $shell = New-Object -ComObject WScript.Shell
+  $link = $shell.CreateShortcut($path)
+  $launch = Get-CrewHeadlessLaunch -Pwsh (Get-CrewStablePwshPath) -ScriptPath (Join-Path $CrewPath 'crew-app.ps1') -ScriptArgs '-Shortcut'
+  $link.TargetPath = Join-Path $env:SystemRoot 'System32' $launch.FilePath
+  $link.Arguments = $launch.ArgumentList -join ' '
+  $link.WorkingDirectory = $CrewPath
+  $link.Description = 'Open the Crew Control Room'
+  $icon = Join-Path $CrewPath 'app' 'icon.ico'
+  if (Test-Path -LiteralPath $icon -PathType Leaf) { $link.IconLocation = "$icon,0" }
+  $link.Save()
+}
+
+function Uninstall-CrewControlRoomShortcut([string]$CrewPath) {
+  $path = Get-CrewControlRoomShortcut
+  if (-not $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
+  $shell = New-Object -ComObject WScript.Shell
+  $link = $shell.CreateShortcut($path)
+  $scriptPath = [regex]::Escape('"' + (Join-Path $CrewPath 'crew-app.ps1') + '"')
+  if ([IO.Path]::GetFileName($link.TargetPath) -eq 'conhost.exe' -and $link.Arguments -match "\s-File\s+$scriptPath\s+-Shortcut\s*$") { Remove-Item -LiteralPath $path }
 }
 
 function Write-CrewLog([string]$Path, [string]$Text) {

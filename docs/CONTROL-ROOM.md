@@ -58,7 +58,7 @@ All responses are JSON with `Cache-Control: no-store`. Timestamps named `*Ts` or
 Everything the first version returned, with these changes: `jobs` holds up to 200 newest jobs; each job also has `projectId` (never null), `category`, `verdict` (`{result, reason, testsPassed, ts}`), `queuedAt`, `exitCode`, `branch`, `startTs`, `endTs`, `queuedTs`, `linesAdded`, `linesRemoved`. New top-level fields:
 
 ```
-version            "0.3.1"
+version            "0.3.0"
 computer           latest system snapshot: {ts, cpuPct, ramUsedMB, ramTotalMB, gpuUtilPct, vramUsedMB, vramTotalMB, gpuTempC, diskFreeGB, onAC, batteryPct}
 limits             {maxConcurrent, maxLocalConcurrent, hardPerDay, hardToday, claudeSaverAt, claudeCriticalAt, codexSaverAt, codexStopAt}
 typicalMs          {"<tier>": median duration of done jobs, ...}

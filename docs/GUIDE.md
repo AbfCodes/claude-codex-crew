@@ -120,7 +120,7 @@ The crew keeps a private record of how each job went, on your computer only. It 
 - **One job in detail:** add `-Job <id>` to see its timeline next to the computer's CPU, GPU and network state at the time.
 - **Weekly report:** add `-Weekly` for jobs per worker, usage against pace, and how much work local models took on.
 - **What can local models be trusted with?** After Claude reviews a job it records a verdict (accepted, accepted with fixes, or rejected). `-Scorecard` turns those verdicts into a grid of model and kind of work (docs, tests, bugfix and so on) marked reliable, use with review, avoid, or not enough data yet. Set `"useScorecard": true` under `routing` in `crew.json` to send work a local model should avoid straight to Codex.
-- **Charts:** the Control Room has an Analytics section with the same information as charts.
+- **Charts:** the Control Room's Insights page shows the same information as charts, for all projects or one.
 - **Turn it off:** set `"telemetry": { "enabled": false }` in `crew.json`.
 
 ## Project profiles
@@ -146,11 +146,30 @@ Read and write jobs receive the configured commands and notes in their prompts; 
 
 ## Open the Control Room
 
-Run `crew dashboard -Open`. Without `-Open`, paste the printed URL into your browser. If port 4777 is already in use, add `-Port 4780`.
+Run `crew app`, or open **Crew Control Room** from the Windows Start menu. It starts a small local server in the background if none is running and opens the app in its own window. If port 4777 is already in use, add `-Port 4780`. Stop it with `crew app -Stop`. `crew dashboard` still runs the server in the current terminal.
+
+- **Simple or Advanced:** the switch is at the top right. It keeps your page, project and open task.
+- **Projects:** pick one at the top of the sidebar, or stay in **All projects**. Inside a project, everything you see belongs to it, and the app takes on its colour.
+- **Project details:** open a project and choose **Edit details**. Empty overrides fall back to what the repository says. To share defaults with a team, add a `project` block to `.crew.json`:
+
+```json
+{
+  "project": {
+    "name": "Storefront",
+    "description": "The public shop and its admin area",
+    "owner": "Web team",
+    "environment": "production",
+    "priority": "high",
+    "dependsOn": ["payments-api"]
+  }
+}
+```
+
+- **Find anything:** press Ctrl+K. Press ? for all shortcuts.
 
 If Windows reports `Access is denied` when starting the listener, ask an administrator to reserve the exact loopback URL for your account. The dashboard does not change HTTP permissions.
 
-The page refreshes automatically. Choose a job to see its brief, result, changed files, and patch command. Copying the command does not apply the patch. Press Ctrl+C in the dashboard terminal to stop it.
+The app refreshes by itself. Open a task to see what was asked, what happened and what to do next. Copying a command does not run it.
 
 ## What the mode means
 

@@ -4,6 +4,7 @@ if (-not (Get-Command Read-CrewConfig -CommandType Function -ErrorAction Silentl
 
 $script:CrewTierRanks = @{ local = 1; 'local-plus' = 2; bulk = 3; standard = 4; review = 5; hard = 6 }
 $script:CrewDashboardAnalyticsCache = @{}
+. (Join-Path $PSScriptRoot 'crew-projects-lib.ps1')
 
 function ConvertTo-CrewAnalyticsTimestamp($Value) {
   if ($Value -is [ValueType] -and $Value -isnot [datetime] -and $Value -isnot [DateTimeOffset]) { return [long]$Value }
@@ -229,18 +230,23 @@ function Get-CrewSlowCause($Job, $ModelMedian, $System, $Network, $Cfg) {
 #            escalationRate, medianMs, medianTokensPerSec, verdict}].
 function Get-CrewDashboardAnalytics {
   [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseSingularNouns', '', Justification = 'Preserves the function name used by crew-dashboard.ps1.')]
-  param([string]$Since)
+  param([string]$Since, [string]$ProjectId)
   $now = [DateTimeOffset]::UtcNow
   $cutoff = Get-CrewAnalyticsCutoff $Since $now
   $cacheCutoff = $now.AddSeconds(-60).ToUnixTimeMilliseconds()
-  $cached = $script:CrewDashboardAnalyticsCache[$Since]
+  $cacheKey = "$Since/$ProjectId"
+  $cached = $script:CrewDashboardAnalyticsCache[$cacheKey]
   if ($cached.generatedTs -gt $cacheCutoff) { return $cached }
   foreach ($key in @($script:CrewDashboardAnalyticsCache.Keys)) {
     if ($script:CrewDashboardAnalyticsCache[$key].generatedTs -le $cacheCutoff) { $script:CrewDashboardAnalyticsCache.Remove($key) }
   }
   $historyCutoff = [math]::Min($cutoff, $now.AddDays(-30).ToUnixTimeMilliseconds())
   $events = @(Read-CrewAnalyticsStream 'events' $historyCutoff)
-  $history = @(Get-CrewAnalyticsJob $events | Where-Object ts -ge $historyCutoff)
+  $records = @(Read-CrewJobs)
+  $projectModel = Get-CrewProjectModel $records
+  $history = @(Get-CrewAnalyticsJob $events $records | Where-Object {
+    $_.ts -ge $historyCutoff -and (-not $ProjectId -or ($projectModel.jobs[$_.id] ?? 'unassigned') -ceq $ProjectId)
+  })
   $jobs = @($history | Where-Object ts -ge $cutoff | Sort-Object -Property ts)
   $cfg = Read-CrewConfig
   $scorecard = Get-CrewScorecard -Jobs $jobs -History $history -Cfg $cfg
@@ -270,7 +276,7 @@ function Get-CrewDashboardAnalytics {
       $index = if ($sample -eq 299) { $end - 1 } else { $first }
       if ($PreferFailures) {
         for ($candidate = $first; $candidate -lt $end; $candidate++) {
-          if ($false -eq $Rows[$candidate].ok) { $index = $candidate; break }
+          if (-not $Rows[$candidate].reachable) { $index = $candidate; break }
         }
       }
       $Rows[$index]
@@ -291,14 +297,23 @@ function Get-CrewDashboardAnalytics {
     foreach ($endpoint in $snapshot.endpoints) {
       if (-not $endpoint.host) { continue }
       if (-not $endpoints.ContainsKey($endpoint.host)) { $endpoints[$endpoint.host] = [Collections.Generic.List[object]]::new() }
-      $endpoints[$endpoint.host].Add(@{ ts = $snapshot.ts; ttfbMs = $endpoint.ttfbMs; ok = $endpoint.ok })
+      $endpoints[$endpoint.host].Add(@{ ts = $snapshot.ts; ttfbMs = $endpoint.ttfbMs; ok = $endpoint.ok; reachable = Test-CrewEndpointReachable $endpoint })
     }
     if ($null -ne $snapshot.bandwidth.mbps) { @{ ts = $snapshot.ts; mbps = $snapshot.bandwidth.mbps } }
   })
   $phaseNames = 'lock_wait', 'routing', 'model_ensure', 'prompt_build', 'worktree_create', 'worker_run', 'collect', 'guard_check', 'patch_write'
+  $days = @{}
+  foreach ($job in $jobs) {
+    $day = [DateTimeOffset]::FromUnixTimeMilliseconds($job.ts).ToLocalTime().ToString('yyyy-MM-dd')
+    $id = $projectModel.jobs[$job.id] ?? 'unassigned'; $key = "$day/$id"
+    if (-not $days.ContainsKey($key)) { $days[$key] = @{ day = $day; projectId = $id; done = 0; failed = 0; refused = 0; other = 0; tokens = 0 } }
+    $bucket = if ($job.status -in 'failed', 'timeout', 'lost') { 'failed' } elseif ($job.status -in 'done', 'refused') { $job.status } else { 'other' }
+    $days[$key][$bucket]++; $days[$key].tokens += $job.tokens
+  }
   $analytics = [ordered]@{
-    since = $Since; generatedTs = $now.ToUnixTimeMilliseconds()
-    durations = @(foreach ($group in $timed | Group-Object -Property tier, provider) {
+    since = $Since; generatedTs = $now.ToUnixTimeMilliseconds(); project = $(if ($ProjectId) { $ProjectId })
+    daily = @(foreach ($key in $days.Keys | Sort-Object) { $days[$key] })
+    durations = @(foreach ($group in $timed | Group-Object -Property tier, { $_.provider ?? 'codex' }) {
       @{ tier = $group.Values[0]; provider = $group.Values[1]; values = @($group.Group.totalMs) }
     })
     phases = @(foreach ($job in $jobs | Where-Object startTs | Sort-Object -Property startTs -Descending | Select-Object -First 30) {
@@ -335,7 +350,11 @@ function Get-CrewDashboardAnalytics {
       }
     })
   }
-  $script:CrewDashboardAnalyticsCache[$Since] = $analytics
+  if ($script:CrewDashboardAnalyticsCache.Count -ge 24) {
+    $oldest = $script:CrewDashboardAnalyticsCache.Keys | Sort-Object { $script:CrewDashboardAnalyticsCache[$_].generatedTs } | Select-Object -First 1
+    $script:CrewDashboardAnalyticsCache.Remove($oldest)
+  }
+  $script:CrewDashboardAnalyticsCache[$cacheKey] = $analytics
   return $analytics
 }
 

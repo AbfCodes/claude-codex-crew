@@ -24,7 +24,11 @@ cleanup() {
 trap cleanup EXIT
 
 mkdir -p "$T/bin" "$T/home"
-cp -R "$REPO" "$T/pkg"
+git -C "$REPO" ls-files -z -co --exclude-standard | while IFS= read -r -d '' file; do
+  [ -f "$REPO/$file" ] || continue
+  mkdir -p "$T/pkg/$(dirname "$file")"
+  cp "$REPO/$file" "$T/pkg/$file"
+done
 cp "$HERE/codex-stub.sh" "$T/bin/codex"
 chmod +x "$T/bin/codex"
 ln -s "$PWSH_BIN" "$T/bin/pwsh"

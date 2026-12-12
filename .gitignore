@@ -5,6 +5,7 @@ locks/
 claude-usage.json
 codex-limited.json
 handoffs/
+projects.json
 crew/telemetry/
 *.bak-*
 

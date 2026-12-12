@@ -165,13 +165,13 @@ If `crew` is not on PATH, replace `crew run` with `pwsh -NoProfile -File "$HOME/
 
 ## Control Room
 
-Open a local, read-only dashboard for running and queued jobs, patches awaiting review, usage, workers, and open handoffs. Click a job to read its brief and result or copy its patch command; the dashboard never runs it.
+See every project the crew works on in one local app: what needs you, what is running, and how each project is doing. Simple mode gives plain summaries and next steps; Advanced adds timelines, patches, logs, metrics and the event log.
 
 ```powershell
-crew dashboard -Open
+crew app
 ```
 
-The default URL is `http://127.0.0.1:4777/`; press Ctrl+C in the terminal to stop the dashboard.
+On Windows you can also open **Crew Control Room** from the Start menu. The app never applies patches or runs jobs; it gives you the command to copy. Stop it with `crew app -Stop`. See the [guide](docs/GUIDE.md#open-the-control-room) and the [design](docs/CONTROL-ROOM.md).
 
 ## Telemetry
 

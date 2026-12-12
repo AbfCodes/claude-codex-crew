@@ -10,13 +10,14 @@ $pkg = Join-Path $temp.FullName 'pkg'
 $testHome = Join-Path $temp.FullName 'home'
 $saved = @{}
 try {
-  $files = @(git -C $repo ls-files)
+  $files = @(git -C $repo -c core.quotePath=false ls-files -co --exclude-standard)
   if ($LASTEXITCODE -ne 0) { throw 'Could not list repository files.' }
-  $files = ($files + @('crew/crew-heartbeat.ps1', 'crew/crew-heartbeat-schedule.ps1')) | Sort-Object -Unique
-  foreach ($file in $files) {
+  foreach ($file in $files | Sort-Object -Unique) {
+    $source = Join-Path $repo $file
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { continue }
     $dest = Join-Path $pkg $file
     $null = [IO.Directory]::CreateDirectory((Split-Path $dest))
-    Copy-Item -LiteralPath (Join-Path $repo $file) -Destination $dest
+    Copy-Item -LiteralPath $source -Destination $dest
   }
   $entry = Join-Path $bin 'node_modules/@openai/codex/bin/codex.js'
   $null = [IO.Directory]::CreateDirectory((Split-Path $entry))

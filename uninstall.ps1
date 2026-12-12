@@ -13,8 +13,11 @@ $claudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-
 $crew = Join-Path $claudeDir 'codex-crew'
 $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
 
-if ($IsWindows -and $env:LOCALAPPDATA) {
+if ($IsWindows) {
   . (Join-Path $PSScriptRoot 'crew' 'crew-lib.ps1')
+  Uninstall-CrewControlRoomShortcut $crew
+}
+if ($IsWindows -and $env:LOCALAPPDATA) {
   $shim = Join-Path $env:LOCALAPPDATA 'Microsoft' 'WindowsApps' 'crew.cmd'
   if ((Test-Path -LiteralPath $shim -PathType Leaf) -and [IO.File]::ReadAllText($shim) -ceq (Get-CrewShimText -CrewPath $crew)) {
     Remove-Item -LiteralPath $shim
