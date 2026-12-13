@@ -143,8 +143,8 @@ function Write-CrewLocalCatalog([string]$Path, $Tier) {
     context_window = $context; max_context_window = $context; effective_context_window_percent = 95
     apply_patch_tool_type = $null; shell_type = 'shell_command'
     base_instructions = 'You are a coding agent. Use the shell to read files and run checks.'
-    default_reasoning_level = 'medium'; default_reasoning_summary = 'auto'
-    supported_reasoning_levels = @(@{ effort = 'medium'; description = 'Standard thinking' })
+    default_reasoning_level = $Tier.effort; default_reasoning_summary = 'auto'
+    supported_reasoning_levels = @(@{ effort = $Tier.effort; description = 'Thinking level set for this tier' })
     input_modalities = @('text'); truncation_policy = @{ mode = 'tokens'; limit = 6000 }
     supported_in_api = $true; visibility = 'list'; priority = 1
     support_verbosity = $false; supports_parallel_tool_calls = $false; supports_reasoning_summaries = $false

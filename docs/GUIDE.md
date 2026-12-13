@@ -90,6 +90,14 @@ Use the tagged crew variants, not the base model names. Each variant sets the co
 
 By default, a ready Ollama gets `bulk` jobs as `local` and `standard` jobs as `local-plus`. Turn off `routing.localFirst` in `crew.json` to prefer Codex in normal mode. With fallback enabled, the same jobs still move to Ollama if Codex is saving usage or out of allowance. Use `-NoLocal` to force Codex for a particular job. Reviews and `hard` jobs stay on Codex. With `-Queue`, an explicitly local job can wait for Ollama to come back or a local slot to open.
 
+### Use a different local model
+
+To use a larger model, change `baseModel`, `model` and `contextTokens` for the `local` and `local-plus` tiers in `~/.claude/codex-crew/crew.json`. Both tiers may name the same model. Set `effort` to a thinking level the model supports; Qwen4, for example, takes `low`, `high` or `xhigh` but not `medium`.
+
+When the model named in `model` is not installed but `baseModel` is, the crew creates it from `baseModel` with `contextTokens` as `num_ctx`. When neither is installed, local-first jobs go to Codex, while a job that names a local tier is refused and tells you which model to pull.
+
+Run `crew doctor` afterwards to check the setup.
+
 ## Daily use
 
 Just ask Claude for work in the Code session. For example: “Find why this test fails and fix it.” Claude decides what to hand to Codex and checks its work before applying changes. You can ask “What is Codex doing?” at any time.
