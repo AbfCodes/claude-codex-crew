@@ -40,7 +40,7 @@ function Protect-CrewControlRoomValue($Value) {
 }
 
 function Read-CrewProjectText([string]$Path) {
-  $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue # Dotfiles are hidden on Linux and macOS.
+  $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
   if (-not $item -or $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
   try {
     $stream = [IO.File]::OpenRead($item.FullName)
