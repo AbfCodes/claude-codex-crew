@@ -52,9 +52,10 @@ try {
       $provider = Get-CrewTierProvider $cfg $routing.tier
       $fallback = $routing.localTier
       if (($provider -eq 'ollama' -or $fallback) -and $null -eq $ollamaReady) {
-        $ollamaReady = $null -ne (Test-OllamaReady $cfg)
+        $localModels = Test-OllamaReady $cfg
+        $ollamaReady = $null -ne $localModels
       }
-      if ($fallback -and $ollamaReady) { $provider = 'ollama' }
+      if ($fallback -and $ollamaReady -and (Test-CrewLocalWorker $cfg.tiers.$fallback $localModels $q.mode)) { $provider = 'ollama' }
       if ($free[$provider] -le 0) { continue }
       if ($provider -eq 'ollama' -and -not $ollamaReady) { continue }
       if ($provider -eq 'codex' -and $codexOut) { continue }

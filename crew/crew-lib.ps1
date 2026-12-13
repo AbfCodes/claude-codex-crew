@@ -120,6 +120,14 @@ function Invoke-CrewOllama($Cfg, [string[]]$Arguments, [int]$TimeoutSeconds = 0)
   } finally { $env:OLLAMA_HOST = $previous }
 }
 
+function Test-CrewLocalNode([string]$Mode) {
+  return $Mode -notin 'write', 'write-inplace' -or $null -ne (Get-Command node -CommandType Application -ErrorAction SilentlyContinue)
+}
+
+function Test-CrewLocalWorker($Tier, $Models, [string]$Mode) {
+  return ($Tier.model -in $Models -or $Tier.baseModel -in $Models) -and (Test-CrewLocalNode $Mode)
+}
+
 function Initialize-CrewLocalModel($Cfg, $Tier, $Models, [int]$TimeoutSeconds = 0) {
   if ($Tier.model -in $Models) { return }
   if ($Tier.baseModel -notin $Models) { throw "Ollama model $($Tier.baseModel) is missing. Run: ollama pull $($Tier.baseModel)" }
@@ -128,6 +136,26 @@ function Initialize-CrewLocalModel($Cfg, $Tier, $Models, [int]$TimeoutSeconds = 
     [IO.File]::WriteAllText($modelfile, "FROM $($Tier.baseModel)`nPARAMETER num_ctx $($Tier.contextTokens)`n")
     Invoke-CrewOllama $Cfg @('create', $Tier.model, '-f', $modelfile) -TimeoutSeconds $TimeoutSeconds
   } finally { Remove-Item -LiteralPath $modelfile }
+}
+
+# Codex assumes a large context window for a model it does not know. This one-entry catalog gives
+# the real one, so long jobs are compacted before Ollama cuts them off.
+function Write-CrewLocalCatalog([string]$Path, $Tier) {
+  $context = [int]$Tier.contextTokens
+  $entry = [ordered]@{
+    slug = $Tier.model; display_name = $Tier.model; description = 'Local model'
+    context_window = $context; max_context_window = $context; effective_context_window_percent = 95
+    apply_patch_tool_type = $null; shell_type = 'shell_command'
+    base_instructions = 'You are a coding agent. Use the shell to read files and run checks.'
+    default_reasoning_level = $Tier.effort; default_reasoning_summary = 'auto'
+    supported_reasoning_levels = @(@{ effort = $Tier.effort; description = 'Thinking level set for this tier' })
+    input_modalities = @('text'); truncation_policy = @{ mode = 'tokens'; limit = 6000 }
+    supported_in_api = $true; visibility = 'list'; priority = 1
+    support_verbosity = $false; supports_parallel_tool_calls = $false; supports_reasoning_summaries = $false
+    supports_reasoning_summary_parameter = $false; supports_image_detail_original = $false; supports_search_tool = $false
+    experimental_supported_tools = @(); additional_speed_tiers = @(); service_tiers = @()
+  }
+  [IO.File]::WriteAllText($Path, (@{ models = @($entry) } | ConvertTo-Json -Depth 6), [Text.UTF8Encoding]::new($false))
 }
 
 function Start-GitRead([string]$Dir, [string[]]$Arguments) {

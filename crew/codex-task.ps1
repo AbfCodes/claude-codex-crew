@@ -453,7 +453,9 @@ try {
   }
   if ($routing.localTier -or (Get-CrewTierProvider $cfg $Tier) -eq 'ollama') { $models = Test-OllamaReady $cfg }
   if ($routing.localTier -and $null -ne $models) {
-    $fallbackFrom = $Tier; $Tier = $routing.localTier; $routingReason = $routing.reason
+    if (Test-CrewLocalWorker $cfg.tiers.($routing.localTier) $models $Mode) {
+      $fallbackFrom = $Tier; $Tier = $routing.localTier; $routingReason = $routing.reason
+    } else { $routingReason = 'local worker missing' }
   }
   $provider = Get-CrewTierProvider $cfg $Tier
   $tierCfg = $cfg.tiers.$Tier
@@ -575,10 +577,14 @@ if ($provider -eq 'codex') { Start-CrewSnapshot -Snapshot network -Reason 'codex
 $ollamaPsBefore = if ($provider -eq 'ollama') { Get-CrewOllamaPs $cfg -TimeoutMs 1000 }
 try {
 if ($routingReason -eq 'scorecard-avoid') { Write-Output "Scorecard: using Codex $Tier (scorecard-avoid)." }
+elseif ($routingReason -eq 'local worker missing') { Write-Output "Local model or Node.js missing: using Codex $Tier. Run crew doctor." }
 elseif ($fallbackFrom) { Write-Output "Fallback: $fallbackFrom -> $Tier (Ollama, $routingReason)." }
 if ($provider -eq 'ollama') {
   $modelTimer = Start-CrewPhase 'model_ensure' $cfg
-  try { Initialize-CrewLocalModel $cfg $tierCfg $models }
+  try {
+    if (-not (Test-CrewLocalNode $Mode)) { throw 'Local write jobs need Node.js on PATH.' }
+    Initialize-CrewLocalModel $cfg $tierCfg $models
+  }
   catch {
     $job.status = 'refused'; $job.reason = $_.Exception.Message; $job.ended = (Get-Date).ToString('s'); $job.runnerPid = $null
     Stop-CrewPhase -Name 'model_ensure' -Timer $modelTimer -JobId $id -Cfg $cfg
@@ -591,15 +597,16 @@ if ($provider -eq 'ollama') {
 
 # ---------- build the prompt Codex receives on stdin ----------
 $promptTimer = Start-CrewPhase 'prompt_build' $cfg
-$reins = @'
+$editTool = if ($provider -eq 'ollama') { 'the edit_file and create_file tools' } else { 'apply_patch' }
+$reins = @"
 You are a contractor working under a lead engineer (Claude) who reviews every change you make before it is kept.
 
 Rules for this job:
-- Do only what the brief asks. Do not refactor, rename, reformat or "improve" anything outside it.
+- Do only what the brief asks. Do not refactor, rename, reformat or 'improve' anything outside it.
 - Touch only the files and folders the brief names. If you need to touch others, stop and explain why instead.
 - Follow the project's existing style, structure and naming. Keep the change small and readable.
-- Write text files as UTF-8 without a BOM; never use Set-Content or Out-File without -Encoding utf8NoBOM.
-- Edit files with apply_patch or an editor that keeps UTF-8; never echo or redirect file contents through cmd.
+- Write text files as UTF-8 without a BOM.
+- Edit files with $editTool; never write file contents with shell commands such as Set-Content, Out-File, echo or redirection.
 - Add or update tests for behaviour you change when the project has tests.
 - Do not run git commit, push, checkout, switch, reset, stash or rebase, and do not change branches.
 - Do not install packages or add dependencies unless the brief says you may.
@@ -610,7 +617,7 @@ Rules for this job:
   ## Verified        (what you ran and the result)
   ## Not verified    (what you could not check, and why)
   ## Questions       (anything the lead must decide; "none" if nothing)
-'@
+"@
 $prompt = switch ($Mode) {
   'read' { $reins + "`n- This is a READ-ONLY job. Do not create, edit or delete any file.`n`n# Brief`n`n" + $briefText }
   'review' {
@@ -713,6 +720,14 @@ if ($provider -eq 'ollama') {
   $cargs += @('--oss', '--local-provider', 'ollama', '--ignore-user-config', '--ephemeral', '-c', 'approval_policy="never"')
   foreach ($feature in 'apps', 'plugins', 'browser_use', 'browser_use_external', 'computer_use', 'goals', 'image_generation', 'multi_agent') {
     $cargs += @('--disable', $feature)
+  }
+  $catalogFile = Join-Path $runDir 'model-catalog.json'
+  Write-CrewLocalCatalog -Path $catalogFile -Tier $tierCfg
+  $cargs += @('-c', "model_catalog_json=$($catalogFile | ConvertTo-Json)", '-c', 'web_search="disabled"')
+  if ($Mode -in 'write', 'write-inplace') {
+    $editArgs = ConvertTo-Json -Compress -InputObject @((Join-Path $PSScriptRoot 'crew-edit-mcp.mjs'), $workDir)
+    $cargs += @('-c', 'mcp_servers.crew.command="node"', '-c', "mcp_servers.crew.args=$editArgs",
+      '-c', 'mcp_servers.crew.required=true', '-c', 'mcp_servers.crew.default_tools_approval_mode="approve"')
   }
   if ($IsWindows) { $cargs += @('-c', 'windows.sandbox="elevated"') }
   $cargs += @('-C', $workDir)
