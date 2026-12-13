@@ -125,6 +125,12 @@ Both POST routes need `Content-Type: application/json`, an `X-Crew-App: 1` heade
 
 `/` serves `app/index.html`; `/app/<file>` serves files from the fixed list in `crew/app/` by exact name. Policy: `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
 
+### Live plan usage
+
+Readings come from the tools themselves and cost no allowance: `codex app-server` (`account/rateLimits/read`) and `claude -p "/usage"`. One short background process reads both, never the request loop. It runs every 3 minutes while the app is open, every minute while it is open and a task is running, when a job ends, on the heartbeat, and when you press refresh. At most one runs at a time. A failed reading never replaces a good one; the older sources (Codex session logs, the status line, `crew usage -SetClaude5h`) stay as fallback and the newest reading wins.
+
+`usage.<plan>` in `/api/state` gains `asOfTs`, `source` (`live`, `log`, `status-line`, `manual`), `stale` (older than 15 minutes) and `error` (why the last live reading failed, in plain words). `usageRefreshing` is true while a reading runs. `POST /api/usage/refresh` with `{}` starts one and returns `{started: true|false}`.
+
 ### Crew figures in `GET /api/analytics`
 
 `members: [{provider, model, tier, tasks, running, queued, done, failed, refused, tokens, workMs, medianMs, filesChanged, accepted, acceptedWithFixes, rejected}]`, one row for each provider, model and tier in the range, following `project`. `failed` includes timeout and lost. `workMs` is the sum of run time without queue time. `reviews: {total, accepted, acceptedWithFixes, rejected}` counts verdicts given in the range.
@@ -153,7 +159,7 @@ Body: `{patchHash, action: "apply" | "undo"}`. The server repeats every check un
 | Phase | What | State |
 | --- | --- | --- |
 | 1 | Project model, alerts, app shell, Simple and Advanced, scoped views, task panel, `crew app` and Start menu shortcut | Done |
-| 2 | Crew figures on the Tasks page, verdicts and patch apply from the task panel, desktop notifications for critical alerts, saved views | In progress |
+| 2 | Crew figures on the Tasks page, verdicts and patch apply from the task panel, live plan usage, desktop notifications for critical alerts, saved views | In progress |
 | 3 | Read from the planned SQLite event log, so history scales beyond run folders; task replay and search | After v0.4 |
 | Postponed | Custom dashboards, team sharing, remote workers, automatic dependency detection | Only if people ask |
 
