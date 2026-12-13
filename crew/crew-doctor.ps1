@@ -59,7 +59,8 @@ function Get-DoctorDispatcherProcess {
     Get-CimInstance -ClassName Win32_Process -Filter "Name = 'pwsh.exe'" | Where-Object { $_.CommandLine -match $pattern } |
       ForEach-Object { [int]$_.ProcessId }
   } else {
-    $processes = & ps -ww -eo pid=,args=
+    $psCommand = Get-Command -Name 'ps' -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    $processes = & $psCommand -ww -eo pid=,args=
     if ($LASTEXITCODE -ne 0) { throw 'Could not list dispatcher processes.' }
     foreach ($line in $processes) {
       if ($line -cmatch '^\s*(\d+)\s+(.*)$') {
