@@ -43,7 +43,9 @@ Name, purpose, owner, technology and colour get defaults from the repository. Yo
 
 **Alerts are conditions, not messages.** They are recomputed from current data, so they clear themselves. Each belongs to one project or to the computer, says what happened in plain words, and gives a next step. Dismissing hides an alert until it happens again.
 
-**Read-only over your work.** The app can edit its own project details and dismiss alerts. It never applies patches, runs jobs or changes crew settings; it gives you the command to copy.
+**Who did what is visible.** The Tasks page starts with the crew: one card each for Claude, Codex and Local AI with tasks, working time, tokens and how often the work was accepted first time. Claude's tokens are not recorded anywhere, so its card shows reviews and allowance instead of inventing a number.
+
+**You decide, the app carries it out.** The app can record a verdict and, after an explicit confirmation, apply a finished patch to your working folder. It never commits, pushes, runs jobs or changes crew settings. Applying is all or nothing and can be undone while the files are unchanged.
 
 ## Addresses
 
@@ -123,12 +125,35 @@ Both POST routes need `Content-Type: application/json`, an `X-Crew-App: 1` heade
 
 `/` serves `app/index.html`; `/app/<file>` serves files from the fixed list in `crew/app/` by exact name. Policy: `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`.
 
+### Crew figures in `GET /api/analytics`
+
+`members: [{provider, model, tier, tasks, running, queued, done, failed, refused, tokens, workMs, medianMs, filesChanged, accepted, acceptedWithFixes, rejected}]`, one row for each provider, model and tier in the range, following `project`. `failed` includes timeout and lost. `workMs` is the sum of run time without queue time. `reviews: {total, accepted, acceptedWithFixes, rejected}` counts verdicts given in the range.
+
+### `POST /api/jobs/<id>/verdict`
+
+Body: `{result, reason, testsPassed}`. Same rules and effect as `crew verdict`. Returns `{job}`.
+
+### `GET /api/jobs/<id>/apply`
+
+Whether the patch can be applied now. Changes nothing.
+
+```
+{state: "ready" | "applied" | "blocked", patchHash, repo, branch, files: [{path, added, removed}],
+ blockers: [{code, message}], warnings: [{code, message}], canUndo}
+```
+
+Blockers: `not-finished`, `not-a-patch` (not a write job, no patch, empty), `secret`, `repo-missing`, `repo-changed` (the path now holds another repository), `busy` (a write-inplace job runs there), `dirty` (a file in the patch has uncommitted changes), `does-not-fit`. Warnings: `out-of-scope`, `encoding`, `large-deletes`, `not-reviewed`, `other-branch`, `rejected`.
+
+### `POST /api/jobs/<id>/apply`
+
+Body: `{patchHash, action: "apply" | "undo"}`. The server repeats every check under a lock per repository and refuses with 409 and the same shape when something changed since the check. It runs `git apply` without staging, so the change shows up as ordinary uncommitted edits. Success records `applied: {ts, action, patchHash}` in job.json and a `job.applied` event.
+
 ## Phases
 
 | Phase | What | State |
 | --- | --- | --- |
-| 1 | Project model, alerts, app shell, Simple and Advanced, scoped views, task panel, `crew app` and Start menu shortcut | This change |
-| 2 | Record verdicts and apply or reject patches from the task panel, desktop notifications for critical alerts, saved views | Next; belongs with the v0.5 approval queue |
+| 1 | Project model, alerts, app shell, Simple and Advanced, scoped views, task panel, `crew app` and Start menu shortcut | Done |
+| 2 | Crew figures on the Tasks page, verdicts and patch apply from the task panel, desktop notifications for critical alerts, saved views | In progress |
 | 3 | Read from the planned SQLite event log, so history scales beyond run folders; task replay and search | After v0.4 |
 | Postponed | Custom dashboards, team sharing, remote workers, automatic dependency detection | Only if people ask |
 

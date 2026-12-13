@@ -1,0 +1,10 @@
+{
+  "project": {
+    "name": "Claude Codex Crew",
+    "description": "Claude plans and reviews; Codex and local models do the work under clear limits.",
+    "priority": "high"
+  },
+  "test": "pwsh -NoProfile -File tests/run.ps1",
+  "forbiddenPaths": [".git/*", ".env", ".env.*", "**/*.pem"],
+  "notes": "PowerShell 7.5+, 2-space indentation, dense style with few comments. PSScriptAnalyzer clean with the repo settings: at most two positional arguments, singular nouns, approved verbs, no automatic variables. The interface in crew/app is plain ES modules without dependencies or a build. docs/CONTROL-ROOM.md is the contract. Update $expectedChecks in tests/tests.ps1 when adding checks. Do not run the full suite; the reviewer does."
+}
