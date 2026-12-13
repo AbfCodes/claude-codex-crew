@@ -24,6 +24,7 @@ param(
 
 . (Join-Path $PSScriptRoot 'crew-lib.ps1')
 . (Join-Path $PSScriptRoot 'crew-analyze-lib.ps1')
+. (Join-Path $PSScriptRoot 'crew-review-lib.ps1')
 
 $script:DashboardHeartbeat = 'unknown'
 $script:DashboardHeartbeatChecked = $null
@@ -108,11 +109,12 @@ function ConvertTo-CrewDashboardJob($Record, [string]$ProjectId, [DateTimeOffset
       if ($startTs -and $null -eq $job.durationSec) { $job.durationSec = [int](($Now.ToUnixTimeMilliseconds() - $startTs) / 1000) }
     } else { $job.status = 'lost'; $endTs = $endTs ?? $startTs }
   }
-  $needsReview = $job.mode -eq 'write' -and $job.status -eq 'done' -and -not $job.cleaned -and
-    $job.patch -eq (Join-Path $Record.dir 'changes.patch') -and (Test-Path -LiteralPath $job.patch -PathType Leaf)
+  $hasPatch = $job.mode -eq 'write' -and $job.status -eq 'done' -and (Test-Path -LiteralPath (Join-Path $Record.dir 'changes.patch'))
+  $needsReview = $hasPatch -and -not $job.cleaned
+  if (-not $hasPatch -and $job.mode -eq 'write' -and $job.status -eq 'done') { $hasPatch = Test-Path -LiteralPath (Join-Path $Record.dir 'apply-journal') }
   foreach ($field in 'name', 'reason', 'routingReason') { $job.$field = Protect-CrewControlRoomText $job.$field }
   $extra = @{ projectId = $ProjectId; startTs = $startTs; endTs = $endTs; queuedTs = $Record.telemetry.queuedTs ?? (ConvertTo-CrewAnalyticsTimestamp $Record.queuedAt)
-    needsReview = $needsReview; verdict = $(if ($Record.verdict) { @{ result = $Record.verdict.result; reason = Protect-CrewControlRoomText $Record.verdict.reason
+    needsReview = $needsReview; hasPatch = $hasPatch; verdict = $(if ($Record.verdict) { @{ result = $Record.verdict.result; reason = Protect-CrewControlRoomText $Record.verdict.reason
       testsPassed = $Record.verdict.testsPassed; ts = ConvertTo-CrewAnalyticsTimestamp $Record.verdict.ts } }) }
   if ($IncludeGuard) {
     foreach ($field in 'encodingBroken', 'blockedSecrets', 'largeDeletes') { $extra[$field] = $Record.$field }
@@ -265,7 +267,8 @@ if ($MyInvocation.InvocationName -ne '.') {
   $files['/app/icon.svg'] = @{ name = 'icon.svg'; type = 'image/svg+xml' }
   $files['/app/manifest.webmanifest'] = @{ name = 'manifest.webmanifest'; type = 'application/manifest+json' }
   $assetDir = Join-Path $PSScriptRoot 'app'
-  $projectPattern = '[a-z0-9][a-z0-9-]{0,39}'; $jobPattern = '[0-9]{4}-[0-9]{6}-[0-9a-f]{4}'
+  $projectPattern = '[a-z0-9][a-z0-9-]{0,39}'; $jobPattern = $script:CrewReviewIdPattern
+  $reviewChecks = @{}
   $address = if ($BindAddress -eq '::1') { '[::1]' } else { '127.0.0.1' }
   $url = 'http://{0}:{1}/' -f $address, $Port
   $allowedHosts = @("127.0.0.1:$Port", "localhost:$Port", "[::1]:$Port")
@@ -295,8 +298,9 @@ if ($MyInvocation.InvocationName -ne '.') {
           if ($hostHeader -notin $allowedHosts -or -not [Net.IPAddress]::IsLoopback($request.RemoteEndPoint.Address) -or
               -not [Net.IPAddress]::IsLoopback($request.LocalEndPoint.Address)) {
             $response.StatusCode = 403; $body = @{ error = 'Forbidden' }
-          } elseif ($request.HttpMethod -ceq 'POST' -and ($path -ceq '/api/alerts/dismiss' -or $path -cmatch "\A/api/projects/($projectPattern)\z")) {
-            $project = if ($path -cne '/api/alerts/dismiss') { $Matches[1] }
+          } elseif ($request.HttpMethod -ceq 'POST' -and ($path -ceq '/api/alerts/dismiss' -or $path -cmatch "\A/api/projects/$projectPattern\z" -or $path -cmatch "\A/api/jobs/$jobPattern/(verdict|apply)\z")) {
+            $project = if ($path -cmatch "\A/api/projects/($projectPattern)\z") { $Matches[1] }
+            $jobRoute = if ($path -cmatch "\A/api/jobs/($jobPattern)/(verdict|apply)\z") { @{ id = $Matches[1]; action = $Matches[2] } }
             if ($request.Headers['X-Crew-App'] -cne '1' -or $request.Headers['Origin'] -cne "http://$hostHeader") {
               $response.StatusCode = 403; $body = @{ error = 'Forbidden' }
             } elseif ($request.ContentType -notmatch '^application/json(?:\s*;.*)?$') {
@@ -308,7 +312,25 @@ if ($MyInvocation.InvocationName -ne '.') {
               catch [IO.InvalidDataException] { $response.StatusCode = 413; $body = @{ error = 'Body exceeds 16 KiB' } }
               catch { $response.StatusCode = 400; $body = @{ error = 'Invalid JSON body' } }
               if (-not $body) {
-                if ($project) {
+                if ($jobRoute.action -ceq 'verdict') {
+                  if ($inputObject.result -isnot [string] -or ($null -ne $inputObject.reason -and $inputObject.reason -isnot [string]) -or
+                      ($inputObject.Contains('testsPassed') -and $inputObject.testsPassed -isnot [bool]) -or
+                      ($inputObject.Keys | Where-Object { $_ -cnotin 'result', 'reason', 'testsPassed' })) { throw [ArgumentException]::new() }
+                  $saved = Set-CrewVerdict $jobRoute.id $inputObject.result -Reason $inputObject.reason -TestsPassed ([bool]$inputObject.testsPassed)
+                  if ($saved.error) { $response.StatusCode = $saved.status; $body = @{ error = $saved.error } }
+                  else {
+                    $record = [pscustomobject]$saved.job; $record | Add-Member -NotePropertyName dir -NotePropertyValue (Join-Path $script:RunsDir $record.id) -Force
+                    $model = Get-CrewProjectModel @(Read-CrewJobs)
+                    $body = @{ job = ConvertTo-CrewDashboardJob -Record $record -ProjectId ($model.jobs[$record.id] ?? 'unassigned') -Now ([DateTimeOffset]::Now) }
+                  }
+                } elseif ($jobRoute.action -ceq 'apply') {
+                  if ($inputObject.Count -ne 2 -or $inputObject.patchHash -isnot [string] -or $inputObject.patchHash -cnotmatch '\A[0-9a-f]{64}\z' -or
+                      $inputObject.action -isnot [string] -or $inputObject.action -cnotin 'apply', 'undo', 'recover') { throw [ArgumentException]::new() }
+                  $confirmation = $request.Headers['X-Crew-Review'] ?? $reviewChecks[$jobRoute.id]
+                  $result = Invoke-CrewReviewAction $jobRoute.id $inputObject.action -Hash $inputObject.patchHash -Confirmation $confirmation
+                  $response.StatusCode = $result.status; $body = $result.view
+                  if ($result.status -eq 200 -and $body.state -eq 'ready') { $reviewChecks[$jobRoute.id] = $body.confirmation }
+                } elseif ($project) {
                   $body = (Get-CrewDashboardState -UpdateId $project -Overrides $inputObject).projects | Where-Object id -ceq $project
                 } elseif ($inputObject.Count -eq 2 -and $inputObject.id -is [string] -and $inputObject.id -cmatch "\A[a-z-]+:$($projectPattern):[0-9a-f]{12}\z" -and $inputObject.dismissed -is [bool]) {
                   $evidence = if ($script:DashboardAlertEvidence) { $script:DashboardAlertEvidence[$inputObject.id] }
@@ -340,6 +362,11 @@ if ($MyInvocation.InvocationName -ne '.') {
             else { $body = Get-CrewDashboardAnalytics $since $project }
           } elseif ($path -ceq '/api/state') {
             $body = Get-CrewDashboardState -JobId $request.QueryString['job']
+          } elseif ($path -cmatch "\A/api/jobs/($jobPattern)/apply\z") {
+            $record = Get-CrewReviewRecord $Matches[1]
+            if (-not $record) { throw [Collections.Generic.KeyNotFoundException]::new() }
+            $body = (Get-CrewReviewCheck $record).view
+            if ($body.state -eq 'ready') { $reviewChecks[$record.job.id] = $body.confirmation }
           } elseif ($path -ceq '/api/job') {
             $jobId = $request.QueryString['id']
             if ($jobId -cnotmatch "\A$jobPattern\z") { throw [ArgumentException]::new() }

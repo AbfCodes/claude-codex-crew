@@ -1,3 +1,13 @@
+export async function requestJobReview(id, action, body, confirmation) {
+  const options = { cache: 'no-store', signal: AbortSignal.timeout(60000) };
+  if (body) Object.assign(options, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Crew-App': '1' }, body: JSON.stringify(body) });
+  if (confirmation && body) options.headers['X-Crew-Review'] = confirmation;
+  const response = await fetch(`/api/jobs/${encodeURIComponent(id)}/${action}`, options);
+  const result = await response.json();
+  if (!response.ok && !(response.status === 409 && result.state)) throw new Error(result.error || 'The request did not complete. Check again before retrying.');
+  return { ok: response.ok, result };
+}
+
 export function h(tag, props, ...children) {
   const svg = tag.startsWith('svg:');
   const node = svg ? document.createElementNS('http://www.w3.org/2000/svg', tag.slice(4)) : document.createElement(tag);
@@ -92,7 +102,7 @@ export const words = {
   critical: 'Critical', warning: 'Warning', info: 'Good to know',
   development: 'Development', staging: 'Staging', production: 'Production', none: 'None', high: 'High', normal: 'Normal', low: 'Low', quiet: 'Quiet', dormant: 'Dormant', active: 'Active',
   'job.requested': 'Task requested', 'job.queued': 'Task queued', 'job.dispatched': 'Task sent to a worker',
-  'job.started': 'Task started', 'job.ended': 'Task ended', 'job.reviewed': 'Task reviewed', 'phase.end': 'Step finished'
+  'job.started': 'Task started', 'job.ended': 'Task ended', 'job.reviewed': 'Task reviewed', 'job.applied': 'Patch action recorded', 'phase.end': 'Step finished'
 };
 export const modeWords = { normal: 'Plenty of room', 'claude-saver': 'Saving Claude allowance', 'claude-critical': 'Preserving Claude allowance', 'claude-out': 'Claude allowance used', 'codex-saver': 'Saving Codex allowance', 'codex-out': 'Codex allowance used', 'both-low': 'Both plans are low', 'local-only': 'Using only Local AI', 'unknown-usage': 'Allowance not fully known' };
 export const readable = value => typeof value === 'string' && value ? value.replace(/[-_.]+/g, ' ').replace(/^./, initial => initial.toUpperCase()) : 'Not recorded';

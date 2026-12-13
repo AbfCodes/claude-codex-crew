@@ -1,7 +1,108 @@
-import { block, button, chip, command, copy, empty, facts, iconButton, pill, row, table } from './components.js';
-import { duration, entries, eventName, finite, h, jobDuration, jobGroup, jobName, jobStatus, jobTime, latency, list, matches, num, pct, phaseName, readable, text, tokens, when, words, worker } from './lib.js';
+import { block, button, chip, command, copy, empty, facts, iconButton, layer, pill, row, table } from './components.js';
+import { duration, entries, eventName, finite, h, jobDuration, jobGroup, jobName, jobStatus, jobTime, latency, list, matches, num, pct, phaseName, projectName, readable, requestJobReview, text, timeLabel, tokens, when, words, worker } from './lib.js';
 
 const tabs = ['Overview', 'Timeline', 'Changes', 'Logs', 'Record'];
+const verdicts = { accepted: 'Accept', 'accepted-with-fixes': 'Accept with fixes', rejected: 'Send back' };
+const drafts = new Map();
+let reviewPanel;
+
+function redrawReview(id) {
+  if (reviewPanel?.id === id) reviewPanel.ctx.set({});
+}
+
+function verdictSection(job, ctx, state) {
+  const recorded = (job.verdict?.ts ?? 0) > (state.savedVerdict?.ts ?? 0) ? job.verdict : state.savedVerdict ?? job.verdict;
+  if (recorded && !state.editing) return block('Your verdict', h('div', { class: 'stack' },
+    h('p', {}, words[recorded.result], ' · ', timeLabel(recorded.ts), recorded.testsPassed ? ' · Tests passed' : ''),
+    recorded.reason && h('p', {}, recorded.reason)), button('Change', () => {
+    state.editing = true; state.draft = { result: recorded.result, reason: recorded.reason ?? '', testsPassed: !!recorded.testsPassed };
+    redrawReview(job.id);
+  }));
+  const draft = state.draft ??= { result: '', reason: '', testsPassed: false };
+  const save = async event => {
+    event.preventDefault();
+    if (!draft.result || state.savingVerdict) return;
+    state.savingVerdict = true; state.verdictError = null; redrawReview(job.id);
+    try {
+      const { result } = await requestJobReview(job.id, 'verdict', draft);
+      state.savedVerdict = result.job.verdict; state.editing = false; state.draft = null;
+      const live = reviewPanel?.ctx ?? ctx;
+      for (const item of [job, live.detail?.job, ...live.allJobs]) if (item?.id === job.id) item.verdict = result.job.verdict;
+      state.checkedAt = 0;
+      ctx.toast('Verdict saved');
+    } catch (error) { state.verdictError = error.message; }
+    finally { state.savingVerdict = false; redrawReview(job.id); }
+  };
+  return block('Your verdict', h('form', { class: 'stack', onsubmit: save },
+    h('label', { class: 'field' }, 'Decision', h('select', { disabled: state.savingVerdict, onchange: event => {
+      draft.result = event.currentTarget.value; redrawReview(job.id);
+    } }, h('option', { value: '', selected: !draft.result }, 'Choose a verdict'), Object.entries(verdicts).map(([value, label]) =>
+      h('option', { value, selected: draft.result === value }, label)))),
+    h('label', { class: 'field' }, 'Reason (optional)', h('textarea', { value: draft.reason, maxlength: 2000, disabled: state.savingVerdict,
+      oninput: event => { draft.reason = event.currentTarget.value; } })),
+    h('label', {}, h('input', { type: 'checkbox', checked: draft.testsPassed, disabled: state.savingVerdict,
+      onchange: event => { draft.testsPassed = event.currentTarget.checked; } }), ' Tests passed'),
+    state.verdictError && h('p', { role: 'alert' }, state.verdictError),
+    h('div', { class: 'actions' }, button('Save', null, { type: 'submit', disabled: !draft.result || state.savingVerdict }),
+      recorded && button('Cancel', () => { state.editing = false; state.draft = null; state.verdictError = null; redrawReview(job.id); }, { disabled: state.savingVerdict }))));
+}
+
+async function checkApply(job, state) {
+  if (state.checking || state.applying) return;
+  state.checking = true; state.checkedAt = Date.now(); state.applyError = null;
+  try { state.applyView = (await requestJobReview(job.id, 'apply')).result; }
+  catch { state.applyView = null; state.applyError = 'Could not check the patch. Check the connection and try again.'; }
+  finally { state.checking = false; redrawReview(job.id); }
+}
+
+function applySection(job, ctx, state) {
+  if (!state.checking && !state.applying && (!state.checkedAt || Date.now() - state.checkedAt > 20000) && !state.applyView?.conflicts?.length) checkApply(job, state);
+  const view = state.applyView;
+  const refreshCheck = () => { checkApply(job, state); redrawReview(job.id); };
+  const refreshButton = button('Check again', refreshCheck, { disabled: state.checking || state.applying });
+  if (!view) return block('Apply changes', h('p', { role: 'status' }, state.applyError ?? 'Checking the patch and working folder…'), refreshButton);
+  const files = entries(view.files);
+  const paths = file => file.oldPath && file.oldPath !== file.path ? `${file.oldPath} → ${file.path}` : file.path;
+  const name = projectName(ctx.byId.get(job.projectId));
+  const applyLabel = `Apply to ${name}`;
+  const busy = state.checking || state.applying;
+  const submit = async (action, snapshot) => {
+    if (!snapshot.patchHash || state.applying) return;
+    state.applying = true; state.applyError = null; redrawReview(job.id);
+    try {
+      const { ok, result } = await requestJobReview(job.id, 'apply', { action, patchHash: snapshot.patchHash }, snapshot.confirmation);
+      state.applyView = result; state.checkedAt = Date.now();
+      if (ok) ctx.toast({ apply: 'Applied. Review and commit it yourself.', undo: 'Patch undone', recover: 'Files restored' }[action]);
+    } catch {
+      state.applyView = null; state.checkedAt = Date.now();
+      state.applyError = 'Could not confirm the result. Check the working folder and check again before retrying.';
+    } finally { state.applying = false; redrawReview(job.id); }
+  };
+  const confirmApply = () => {
+    const cancel = button('Cancel', () => dialog.close());
+    const dialog = layer(ctx.layers, applyLabel, h('div', { class: 'dialog-body' },
+      facts([['Folder', view.repo], ['Branch', view.branch ?? 'Detached HEAD']]),
+      h('ul', {}, files.map(file => h('li', {}, paths(file)))),
+      h('p', {}, 'Nothing is committed. The changes are left unstaged for you to review.'),
+      h('div', { class: 'actions' }, cancel, button(applyLabel, () => { dialog.close(); submit('apply', view); }, { class: 'primary' }))), { initialFocus: cancel });
+  };
+  const notices = (items, label) => entries(items).map(item => h('p', {}, h('strong', {}, `${label}: `), item.message,
+    ctx.advanced && h('code', {}, ` (${item.code})`)));
+  return block('Apply changes', h('div', { class: 'stack' },
+    facts([['Repository', view.repo], ['Branch', view.branch ?? (view.repo ? 'Not recorded / detached' : '—')],
+      ['Changes', `${num(files.length)} files · +${num(files.reduce((sum, file) => sum + file.added, 0))} / −${num(files.reduce((sum, file) => sum + file.removed, 0))}`],
+      ...(ctx.advanced && view.patchHash ? [['Patch hash', h('code', {}, view.patchHash)]] : [])]),
+    h('p', {}, view.sourceBranch ? `Source branch: ${view.sourceBranch}` : 'Source branch not recorded'),
+    notices(view.warnings, 'Check'), notices(view.blockers, 'Note'),
+    entries(view.conflicts).map(item => h('p', {}, item.path && h('code', {}, item.path, ': '), item.message,
+      item.savedCopy && command(item.savedCopy, ctx.toast, 'Saved copy'))),
+    entries(view.blockers).some(item => item.code === 'dirty') && command('git status --short', ctx.toast, 'Run in the repository to inspect changes'),
+    view.state === 'applied' && h('p', {}, 'Applied. Review and commit it yourself.'),
+    h('div', { class: 'actions' },
+      view.state === 'ready' && button(applyLabel, confirmApply, { disabled: busy }),
+      view.state === 'applied' && button('Undo', () => submit('undo', view), { disabled: busy || !view.canUndo }),
+      view.state === 'recovery' && view.canRecover && button('Restore my files', () => submit('recover', view), { disabled: busy }))), refreshButton);
+}
 const nextSteps = {
   running: 'Check back when the worker finishes.', waiting: 'The task will start when a worker is available.',
   review: 'Read the result and inspect the changes before applying them.',
@@ -140,6 +241,8 @@ function resize(event) {
 
 export function taskPanel(ctx) {
   const id = ctx.params.get('task');
+  const opening = reviewPanel?.id !== id;
+  reviewPanel = id ? { id, ctx } : null;
   if (!id) return null;
   const detail = ctx.detail ?? {};
   const job = detail.job ?? ctx.allJobs.find(item => item.id === id);
@@ -157,6 +260,12 @@ export function taskPanel(ctx) {
     const json = JSON.stringify(job, null, 2);
     body = [block('Task record', h('pre', {}, json), copy(json, ctx.toast, 'Copy record'))];
   } else body = overview(job, detail, ctx);
+  if (['Overview', 'Changes'].includes(tab) && job && ctx.detail && !['starting', 'running', 'queued', 'lost'].includes(job.status)) {
+    if (!drafts.has(id)) drafts.set(id, {});
+    const state = drafts.get(id);
+    if (opening && !state.applyView?.conflicts?.length) state.checkedAt = 0;
+    body = [...body, verdictSection(job, ctx, state), job.hasPatch && applySection(job, ctx, state)];
+  }
   return h('aside', { class: `task-panel${ctx.advanced ? ' advanced' : ''}`, 'data-key': 'task-panel', 'aria-label': 'Task details' },
     h('div', { class: 'resize-handle', onpointerdown: resize, 'aria-hidden': 'true' }),
     h('header', { class: 'task-heading' }, h('div', { class: 'stack' }, job && chip(ctx.byId.get(job.projectId), ctx.projectHref(job.projectId, 'home')),

@@ -348,6 +348,7 @@ Only the runner uses this full exit-code table. The dispatcher exits `0` when an
 | `crew/crew-doctor.ps1` | `crew doctor` checks install and runtime state without changing it unless `-Fix` is passed. |
 | `crew/crew-app.ps1`, `crew/app/` | `crew app` starts the Control Room server and opens its window; the folder holds the interface. |
 | `crew/crew-projects-lib.ps1` | Project registry, health and alerts for the Control Room. |
+| `crew/crew-review-lib.ps1` | Shared verdict writer, patch preflight and journaled apply, undo and recovery. |
 | `crew/crew-init.ps1` | `crew init` detects the project stack and writes a starter `.crew.json` at the git root. |
 | `crew/codex-task.ps1` | `crew run`: admission, execution and artifact collection. |
 | `crew/codex-dispatch.ps1` | Background queue polling and runner launch. |
@@ -369,6 +370,7 @@ Only the runner uses this full exit-code table. The dispatcher exits `0` when an
 | `runs/<id>/brief.md`, `runs/<id>/prompt.md` | Caller brief and full worker prompt. |
 | `runs/<id>/log.txt`, `runs/<id>/stderr.txt`, `runs/<id>/result.md` | Worker streams and final response. |
 | `runs/<id>/changes.patch`, `runs/<id>/wt/` | Staged diff and private checkout for write jobs. |
+| `runs/<id>/apply-journal/` | Flushed pre-change copies, before/after hashes and modes, and the Git writer identity for an interrupted repository write. |
 | `handoffs/*.md`, `handoffs/*.done.md` | Open and closed project notes. |
 | `CLAUDE.md`, `settings.json`, `config.toml`, `*.bak-<timestamp>` | User rules, status line, optional Codex default model and before-change backups. |
 | Temporary Modelfile | Generated for `ollama create`, then deleted. |
@@ -378,6 +380,7 @@ Only the runner uses this full exit-code table. The dispatcher exits `0` when an
 
 ## Why this design
 
+- **Patch transactions:** Apply and undo take a repository lock and hold the registry lock through verification, so admission cannot start an in-place job between the check and the write. The server checks the fixed patch file, previews the result using only affected files, and verifies the real write against that preview. If interrupted, recovery restores only files still matching the before or after state; conflicts leave the journal in place for manual resolution. New jobs record `sourceBranch` separately from the private checkout's branch. The app refuses binary or ambiguous patch formats and patches that change Git attributes or require external filters or encoding conversion; those need manual review.
 - **File locks:** An exclusive handle gives local callers a shared admission boundary without a database or daemon and is released if the owner exits. The PID is for cleanup, not for acquiring the lock. The cleanup gate prevents the heartbeat from unlinking a lock while a runner opens it, which matters on systems that let a process unlink an open file. A reused PID may delay cleanup but does not hold the handle. Use local storage, not a shared network queue.
 - **WMI on Windows:** `Win32_Process.Create` detaches the dispatcher from the original terminal with the real PowerShell executable. A plain child launch may remain tied to that caller. Unix uses `setsid` or `nohup` with detached streams. The saved environment keeps a scheduler's smaller `PATH` from replacing the user's worker configuration.
 - **Fixed-context crew models:** A separate Ollama tag pins `num_ctx` without changing the base tag for other tools. It avoids unexpectedly small context but uses more local memory. Separate slots prevent a heavy local queue from occupying hosted worker capacity.

@@ -64,7 +64,7 @@ export function alertItem(alert, ctx) {
       alert.id && button(alert.dismissed ? 'Restore' : 'Dismiss', () => ctx.dismiss(alert))));
 }
 
-export function layer(root, title, body, { anchor, className = '' } = {}) {
+export function layer(root, title, body, { anchor, className = '', initialFocus } = {}) {
   const previous = document.activeElement;
   const dialog = h('dialog', { class: `layer ${className}`, 'aria-label': title },
     h('header', { class: 'layer-heading' }, h('h2', {}, title), iconButton('close', 'Close', () => dialog.close())), body);
@@ -78,7 +78,7 @@ export function layer(root, title, body, { anchor, className = '' } = {}) {
     dialog.style.top = `${rect.bottom + 6}px`;
     dialog.classList.add('anchored');
   }
-  (dialog.querySelector('input') ?? dialog.querySelector('button'))?.focus();
+  (initialFocus ?? dialog.querySelector('input') ?? dialog.querySelector('button'))?.focus();
   return dialog;
 }
 

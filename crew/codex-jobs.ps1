@@ -30,6 +30,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'crew-lib.ps1')
+. (Join-Path $PSScriptRoot 'crew-review-lib.ps1')
 $cfg = Read-CrewConfig
 
 function Get-CrewJobs {
@@ -168,6 +169,7 @@ function Remove-OldCrewJobs([int]$Days, [switch]$Preview) {
       $folder = Get-Item -LiteralPath $job.dir -Force
       if (-not $folder.PSIsContainer -or $folder.Parent.FullName -cne $runs.FullName -or
           ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'not a regular job folder inside runs' }
+      if (Test-Path -LiteralPath (Join-Path $folder.FullName 'apply-journal')) { throw 'an interrupted change still needs its saved files; open the task in the Control Room' }
       $size = [long](Get-ChildItem -LiteralPath $folder.FullName -Recurse -Force -File | Measure-Object -Property Length -Sum).Sum
       if ($job.mode -eq 'write' -and -not $job.cleaned -and ($job.worktree -or $job.branch)) {
         if ($job.worktree -ne (Join-Path $folder.FullName 'wt') -or $job.branch -cne "codex/$($folder.Name)") {
@@ -194,43 +196,8 @@ function Remove-OldCrewJobs([int]$Days, [switch]$Preview) {
 
 switch ($PSCmdlet.ParameterSetName) {
   'Verdict' {
-    if ($Result -notin 'accepted', 'accepted-with-fixes', 'rejected') {
-      [Console]::Error.WriteLine('Result must be accepted, accepted-with-fixes, or rejected.')
-      exit 4
-    }
-    if ($Verdict -notmatch '^[a-zA-Z0-9][a-zA-Z0-9_-]*$') {
-      [Console]::Error.WriteLine('Unknown job ID.')
-      exit 4
-    }
-    $lock = Enter-CrewLock 'registry' 30000
-    try {
-      $folder = Get-Item -LiteralPath (Join-Path $script:RunsDir $Verdict) -ErrorAction SilentlyContinue
-      $record = if ($folder.PSIsContainer -and -not ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        Get-Item -LiteralPath (Join-Path $folder.FullName 'job.json') -ErrorAction SilentlyContinue
-      }
-      if (-not $record -or $record.PSIsContainer -or ($record.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        [Console]::Error.WriteLine('Unknown job ID.')
-        exit 4
-      }
-      $job = Get-Content -LiteralPath $record.FullName -Raw | ConvertFrom-Json -AsHashtable -DateKind String
-      if ($job.id -ne $Verdict) {
-        [Console]::Error.WriteLine('Unknown job ID.')
-        exit 4
-      }
-      if ($job.status -in 'starting', 'running', 'queued') {
-        [Console]::Error.WriteLine("Cannot record a verdict while the job is $($job.status); wait until it finishes.")
-        exit 4
-      }
-      $job.verdict = @{
-        result = $Result.ToLowerInvariant(); reason = $Reason; testsPassed = [bool]$TestsPassed
-        ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-      }
-      Write-CrewFileAtomic -Path $record.FullName -Text ($job | ConvertTo-Json -Depth 12)
-      $reasonCode = if ($Reason) { 'provided' } else { 'none' }
-      Write-CrewEvent -JobId $job.id -Type 'job.reviewed' -Fields @{
-        result = $job.verdict.result; testsPassed = $job.verdict.testsPassed; reasonCode = $reasonCode
-      } -Cfg $cfg
-    } finally { Exit-CrewLock $lock }
+    $saved = Set-CrewVerdict $Verdict $Result -Reason $Reason -TestsPassed ([bool]$TestsPassed) -Cfg $cfg
+    if ($saved.error) { [Console]::Error.WriteLine($saved.error); exit 4 }
   }
   'Show' {
     $j = Find-CrewJob $Show

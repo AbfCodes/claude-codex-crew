@@ -349,6 +349,10 @@ if (-not $cfg.tiers.$Tier) { Exit-Crew 4 "tier '$Tier' is not configured in crew
 $categoryInferred = if (-not $Category) { $true } elseif ($RunQueued) { [bool]$saved.categoryInferred } else { $false }
 if (-not $Category) { $Category = Get-CrewCategory $briefText $Mode }
 $projectKey = if ($RunQueued) { $saved.projectKey } else { Get-CrewProjectKey ($gitTop ?? $Repo) }
+$sourceBranch = if (-not $RunQueued -and $gitTop) {
+  $branchProbe = Invoke-CrewProbe -Name git -Arguments @('-C', $gitTop, 'symbolic-ref', '--quiet', '--short', 'HEAD') -TimeoutSeconds 3
+  if ($branchProbe.Ok) { $branchProbe.Output.TrimEnd([char]13, [char]10) }
+}
 if (-not $RunQueued) {
   Write-CrewEvent -JobId $id -Type 'job.requested' -Cfg $cfg -Fields @{
     tier = $Tier; mode = $Mode; category = $Category; categoryInferred = $categoryInferred; provider = (Get-CrewTierProvider $cfg $Tier)
@@ -473,7 +477,7 @@ try {
     noLocal = [bool]$NoLocal -or $routingReason -eq 'scorecard-avoid'; routingReason = $routingReason; requestedTier = $requestedTier
     status = 'starting'; reason = $null; queuedAt = $queuedAt; started = (Get-Date).ToString('s'); ended = $null; durationSec = $null
     runnerPid = $PID; codexPid = $null; exitCode = $null; tokens = $null; attempts = $attempts
-    worktree = $null; branch = $null; baseCommit = $null; repoWasDirty = $null
+    worktree = $null; branch = $null; sourceBranch = $sourceBranch; baseCommit = $null; repoWasDirty = $null
     filesChanged = @(); patch = $null; cleaned = $false
     profile = ($null -ne $projectProfile); allowedFiles = $allowedPatterns; forbidden = @(); outOfScope = @(); bomStripped = @(); blockedSecrets = @()
     allowLargeDeletes = [bool]$AllowLargeDeletes; encodingBroken = @(); largeDeletes = @()
