@@ -144,7 +144,7 @@ Body: `{result, reason, testsPassed}`. Same rules and effect as `crew verdict`. 
 Whether the patch can be applied now. Changes nothing.
 
 ```
-{state: "ready" | "applied" | "blocked" | "recovery", patchHash, repo, branch, files: [{path, added, removed}],
+{state: "ready" | "applied" | "blocked" | "recovery", patchHash, repo, branch, sourceBranch, files: [{path, added, removed}],
  blockers: [{code, message}], warnings: [{code, message}], canUndo}
 ```
 
