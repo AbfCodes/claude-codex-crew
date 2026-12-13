@@ -21,7 +21,7 @@ if ($Command -eq 'version') {
   exit 0
 }
 if ($Command -and $commands.ContainsKey($Command)) {
-  $forward = if ($Command -in 'show', 'clean', 'prune', 'verdict') { @("-$Command") + $args } else { $args }
+  [object[]]$forward = if ($Command -in 'show', 'clean', 'prune', 'verdict') { @("-$Command") + $args } else { $args }
   $pwsh = Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })
   & $pwsh -NoProfile -File (Join-Path $PSScriptRoot $commands[$Command]) @forward
   exit $LASTEXITCODE

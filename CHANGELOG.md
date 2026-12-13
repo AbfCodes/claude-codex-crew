@@ -8,6 +8,7 @@
 
 ### Fixed
 
+- Pass a single option such as `crew dashboard -Open` to its command whole instead of letter by letter.
 - Send a job to Codex instead of refusing it when local-first routing picks a model that is not installed.
 - Tell Codex the real context window of local models, and stop asking workers for an encoding Windows PowerShell does not have.
 
