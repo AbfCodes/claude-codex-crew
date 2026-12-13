@@ -1,7 +1,7 @@
 # End-to-end tests for the crew scripts. Use run.sh or run.ps1 to set up an isolated home folder.
 param([string]$Pkg)
 $ErrorActionPreference = 'Continue'
-$expectedChecks = if ($IsWindows) { 252 } else { 249 }
+$expectedChecks = if ($IsWindows) { 253 } else { 250 }
 $pass = 0; $fail = 0
 $checksRun = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
@@ -147,6 +147,8 @@ $unknown = pwsh -NoProfile -File $cli invalid | Out-String
 Check 'unknown crew command prints help and exits 4' ($LASTEXITCODE -eq 4 -and $unknown -match 'Unknown subcommand' -and $unknown -match 'Usage: crew') $unknown
 $verdictOut = pwsh -NoProfile -File $cli verdict no-such-job -Result accepted 2>&1 | Out-String
 Check 'crew verdict forwards to codex-jobs and rejects an unknown job' ($LASTEXITCODE -eq 4 -and $verdictOut -match 'Unknown job ID') $verdictOut
+$singleOption = pwsh -NoProfile -File $cli analyze -Json 2>&1 | Out-String
+Check 'a single option reaches the subcommand whole' (Test-Json -Json $singleOption -ErrorAction SilentlyContinue) $singleOption
 $analyzeOut = pwsh -NoProfile -File $cli analyze -Since 1h -Json 2>&1 | Out-String
 Check 'crew analyze forwards to the analyzer' ($LASTEXITCODE -eq 0 -and ($analyzeOut | ConvertFrom-Json).since -eq '1h') $analyzeOut
 
