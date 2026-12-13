@@ -690,7 +690,10 @@ function Get-CrewControlRoomProcess([int]$ProcessId, [int]$ExpectedPort, [string
     $command = (Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$ProcessId").CommandLine
   } elseif ($IsLinux -and [IO.File]::Exists("/proc/$ProcessId/cmdline")) {
     $command = [IO.File]::ReadAllText("/proc/$ProcessId/cmdline").Replace([string][char]0, ' ')
-  } else { $command = & ps -ww -p $ProcessId -o command= }
+  } else {
+    $psCommand = Get-Command -Name 'ps' -CommandType Application -ErrorAction Stop | Select-Object -First 1
+    $command = & $psCommand -ww -p $ProcessId -o command=
+  }
   $quoted = [regex]::Escape($Dashboard)
   if ($command -match "\s-File\s+['\x22]?$quoted['\x22]?\s+-Port\s+$ExpectedPort\s*$") { $process }
 }

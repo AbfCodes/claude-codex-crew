@@ -40,7 +40,7 @@ function Protect-CrewControlRoomValue($Value) {
 }
 
 function Read-CrewProjectText([string]$Path) {
-  $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+  $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue # Dotfiles are hidden on Linux and macOS.
   if (-not $item -or $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
   try {
     $stream = [IO.File]::OpenRead($item.FullName)
@@ -67,7 +67,7 @@ function Get-CrewProjectSource([string]$Path) {
   if ($cached -and $now - $cached.checked -lt 300000) { return $cached }
   $data = @{ checked = $now; observed = [datetime]::Now; defaults = @{}; stack = @(); remote = $null; available = $false }
   $script:CrewProjectCache[$pathKey] = $data
-  $folder = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+  $folder = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
   if (-not $folder -or -not $folder.PSIsContainer -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $data }
   $origin = Get-CrewProjectOrigin $Path -IncludeOwner
   $data.remote = $origin.remote; $data.available = $origin.available
