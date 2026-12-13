@@ -69,9 +69,6 @@ function Get-CrewProjectSource([string]$Path) {
   $script:CrewProjectCache[$pathKey] = $data
   $folder = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
   if (-not $folder -or -not $folder.PSIsContainer -or ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $data }
-  for ($parent = $folder.Parent; $parent; $parent = $parent.Parent) {
-    if ($parent.Attributes -band [IO.FileAttributes]::ReparsePoint) { return $data }
-  }
   $origin = Get-CrewProjectOrigin $Path -IncludeOwner
   $data.remote = $origin.remote; $data.available = $origin.available
   $meta = (Read-CrewProjectJson (Join-Path $Path '.crew.json')).project
