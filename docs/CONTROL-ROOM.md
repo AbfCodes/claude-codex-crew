@@ -45,7 +45,7 @@ Name, purpose, owner, technology and colour get defaults from the repository. Yo
 
 **Who did what is visible.** The Tasks page starts with the crew: one card each for Claude, Codex and Local AI with tasks, working time, tokens and how often the work was accepted first time. Claude's tokens are not recorded anywhere, so its card shows reviews and allowance instead of inventing a number.
 
-**You decide, the app carries it out.** The app can record a verdict and, after an explicit confirmation, apply a finished patch to your working folder. It never commits, pushes, runs jobs or changes crew settings. Applying is all or nothing and can be undone while the files are unchanged.
+**You decide, the app carries it out.** The app can record a verdict and, after an explicit confirmation, apply a finished patch to your working folder. It never commits, pushes, runs jobs or changes crew settings. A failed apply puts every file back, and an applied change can be undone while the files are unchanged.
 
 ## Addresses
 
@@ -144,7 +144,7 @@ Body: `{result, reason, testsPassed}`. Same rules and effect as `crew verdict`. 
 Whether the patch can be applied now. Changes nothing.
 
 ```
-{state: "ready" | "applied" | "blocked", patchHash, repo, branch, files: [{path, added, removed}],
+{state: "ready" | "applied" | "blocked" | "recovery", patchHash, repo, branch, files: [{path, added, removed}],
  blockers: [{code, message}], warnings: [{code, message}], canUndo}
 ```
 
@@ -152,7 +152,9 @@ Blockers: `not-finished`, `not-a-patch` (not a write job, no patch, empty), `sec
 
 ### `POST /api/jobs/<id>/apply`
 
-Body: `{patchHash, action: "apply" | "undo"}`. The server repeats every check under a lock per repository and refuses with 409 and the same shape when something changed since the check. It runs `git apply` without staging, so the change shows up as ordinary uncommitted edits. Success records `applied: {ts, action, patchHash}` in job.json and a `job.applied` event.
+Body: `{patchHash, action: "apply" | "undo" | "recover"}`. The server repeats every check under a lock per repository and refuses with 409 and the same shape when something changed since the check. It runs `git apply` without staging, so the change shows up as ordinary uncommitted edits. Success records `applied: {ts, action, patchHash}` in job.json and a `job.applied` event.
+
+`git apply` checks the whole patch before writing but writes files one at a time, so the app keeps a journal. Before the first write it copies every affected file to `apply-journal/` in the run folder, with a manifest of paths, hashes and which files did not exist, and flushes it to disk. After a failure or timeout it restores the files from the journal, verifies their hashes and reports that nothing changed. The journal is removed after a verified success or a verified restore. If a journal is found later (a crash or power cut), the state is `recovery`: nothing else can be applied to that repository until `action: "recover"` restores the files. Recover only overwrites a file whose content equals its state before or after the patch; a file you edited since is left alone and named in the answer with the path of its saved copy.
 
 ## Phases
 
