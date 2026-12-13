@@ -1,7 +1,7 @@
 # End-to-end tests for the crew scripts. Use run.sh or run.ps1 to set up an isolated home folder.
 param([string]$Pkg)
 $ErrorActionPreference = 'Continue'
-$expectedChecks = if ($IsWindows) { 223 } else { 221 }
+$expectedChecks = if ($IsWindows) { 227 } else { 225 }
 $pass = 0; $fail = 0
 $checksRun = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
@@ -673,9 +673,28 @@ try {
   Check 'local job runs while Codex is limited' ($LASTEXITCODE -eq 0 -and $local -match 'DONE' -and $local -notmatch 'Codex usage now') $local
   $argsLog = Get-Content (Join-Path $env:HOME 'stub-args.log')
   Check 'local job passes the OSS flags, tagged model and read-only sandbox' (
-    '--oss' -in $argsLog -and '--local-provider' -in $argsLog -and 'ollama' -in $argsLog -and
+    ($argsLog -match '^model_catalog_json=.*model-catalog\.json') -and '--oss' -in $argsLog -and '--local-provider' -in $argsLog -and 'ollama' -in $argsLog -and
     'crew-qwen3.5-4b:latest' -in $argsLog -and '--ignore-user-config' -in $argsLog -and 'read-only' -in $argsLog -and
     'approval_policy="never"' -in $argsLog -and (-not $IsWindows -or 'windows.sandbox="elevated"' -in $argsLog))
+
+  $toolRepo = Join-Path $env:HOME 'edit-tools'
+  New-Item -ItemType Directory -Path $toolRepo | Out-Null
+  [IO.File]::WriteAllText((Join-Path $toolRepo 'a.txt'), "one`r`ntwo`r`ntwo`r`n")
+  $calls = @(
+    @{ name = 'edit_file'; arguments = @{ path = 'a.txt'; old_text = "one`ntwo"; new_text = "1`n`$&" } }
+    @{ name = 'edit_file'; arguments = @{ path = 'a.txt'; old_text = 'missing'; new_text = 'x' } }
+    @{ name = 'create_file'; arguments = @{ path = '../outside.txt'; content = 'x' } }
+    @{ name = 'create_file'; arguments = @{ path = '.git/hooks/pre-commit'; content = 'x' } }
+    @{ name = 'create_file'; arguments = @{ path = 'a.txt'; content = 'x' } }
+    @{ name = 'create_file'; arguments = @{ path = 'sub/new.txt'; content = 'new' } }
+    @{ name = 'read_file'; arguments = @{ path = 'a.txt' } }
+  )
+  $requests = for ($i = 0; $i -lt $calls.Count; $i++) { @{ jsonrpc = '2.0'; id = $i; method = 'tools/call'; params = $calls[$i] } | ConvertTo-Json -Compress -Depth 5 }
+  $replies = @($requests | node (Join-Path $crew 'crew-edit-mcp.mjs') $toolRepo | ConvertFrom-Json)
+  $edited = [IO.File]::ReadAllText((Join-Path $toolRepo 'a.txt'))
+  Check 'local edit tool keeps line endings and literal text' ($edited -ceq "1`r`n`$&`r`ntwo`r`n" -and $replies[6].result.content[0].text -ceq "1`n`$&`ntwo`n") $edited
+  Check 'local edit tools refuse unsafe or failed edits' (@($replies[1..4] | Where-Object { $_.result.isError }).Count -eq 4 -and -not (Test-Path (Join-Path $env:HOME 'outside.txt')) -and -not (Test-Path (Join-Path $toolRepo '.git')))
+  Check 'local edit tool creates files in new folders' ([IO.File]::ReadAllText((Join-Path $toolRepo 'sub/new.txt')) -ceq 'new')
 
   Set-CodexLimited (Get-Date).AddSeconds(10) 'local fallback test'
   $fallback = pwsh -NoProfile -File $task -Name 'fallback test' -Repo $work -Mode read -Tier bulk -BriefFile $brief 2>&1 | Out-String
@@ -683,7 +702,9 @@ try {
   $fallbackJob = Read-CrewJobs | Where-Object { $_.name -eq 'fallback test' }
   Check 'fallback recorded with its provider and original tier' ($fallbackJob.provider -eq 'ollama' -and $fallbackJob.tier -eq 'local' -and $fallbackJob.fallbackFrom -eq 'bulk')
   $missing = pwsh -NoProfile -File $task -Name 'missing base test' -Repo $work -Mode read -Tier standard -BriefFile $brief 2>&1 | Out-String
-  Check 'standard fallback identifies a missing base model' ($LASTEXITCODE -eq 3 -and $missing -match 'standard -> local-plus' -and $missing -match 'ollama pull qwen3\.5:9b') $missing
+  Check 'standard job stays on Codex when the local model is missing' ($LASTEXITCODE -eq 5 -and $missing -notmatch 'Fallback:' -and (Read-CrewJobs | Where-Object { $_.name -eq 'missing base test' }).routingReason -eq 'local model missing') $missing
+  $explicit = pwsh -NoProfile -File $task -Name 'explicit local missing' -Repo $work -Mode read -Tier local-plus -BriefFile $brief 2>&1 | Out-String
+  Check 'explicit local tier names the missing base model' ($LASTEXITCODE -eq 3 -and $explicit -match 'ollama pull qwen3\.5:9b') $explicit
   $review = pwsh -NoProfile -File $task -Name 'review stays on Codex' -Repo $work -Mode read -Tier review -BriefFile $brief 2>&1 | Out-String
   Check 'review tier does not fall back' ($LASTEXITCODE -eq 5 -and $review -notmatch 'Fallback:') $review
 

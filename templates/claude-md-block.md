@@ -94,8 +94,8 @@ brief calls for substantial deletion.
 
 | Tier | Model @ effort | Use for | Time limit |
 |---|---|---|---|
-| `local` | crew-qwen3.5-4b:latest @ medium | summaries, extraction, renames, boilerplate, small single-file edits | 15 min |
-| `local-plus` | crew-qwen3.5-9b:latest @ medium | small features, tests, docs in one or two files | 25 min |
+| `local` | local model set in `crew.json` @ medium | summaries, extraction, renames, boilerplate, small single-file edits | 15 min |
+| `local-plus` | local model set in `crew.json` @ medium | small features, tests, docs in one or two files | 25 min |
 | `bulk` | gpt-6-luna @ medium | summaries, extraction, boilerplate, simple edits | 10 min |
 | `standard` | gpt-6.2-sol @ medium | everyday features, fixes, tests | 20 min |
 | `review` | gpt-6.2-sol @ high | code review, second opinions | 15 min |

@@ -2,6 +2,15 @@
 
 ## [Unreleased]
 
+### Added
+
+- Give local workers read, edit and create file tools limited to the job folder, because Codex's own patch tool does not work through Ollama.
+
+### Fixed
+
+- Send a job to Codex instead of refusing it when local-first routing picks a model that is not installed.
+- Tell Codex the real context window of local models, and stop asking workers for an encoding Windows PowerShell does not have.
+
 ## [0.3.0] - 2026-12-09
 
 ### Added
