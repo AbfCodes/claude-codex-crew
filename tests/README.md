@@ -6,7 +6,7 @@ and no quota is used. A loopback HTTP stub simulates Ollama; no local model down
 
 ## Run it
 
-Linux or macOS, with PowerShell 7.5+ and git installed:
+Linux or macOS, with PowerShell 7.5+, git and Node.js installed:
 
 ```bash
 bash tests/run.sh

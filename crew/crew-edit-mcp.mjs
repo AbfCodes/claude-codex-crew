@@ -1,26 +1,67 @@
 // File tools for local workers (MCP over stdio). Codex's own patch tool needs a call format that
 // Ollama cannot send, so local models get plain search-and-replace instead. Codex runs this
 // server outside its sandbox, so every path is checked here against the job folder.
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+// Known limit: another process that swaps a folder for a link between the check and the write.
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { createInterface } from 'node:readline';
 
-const root = realpathSync(process.argv[2]);
+const root = realpathSync.native(process.argv[2]);
 
 function target(path) {
   if (typeof path !== 'string' || !path || path.includes('\0')) throw new Error('path is required');
+  if (isAbsolute(path) || /^[a-z]:/i.test(path)) throw new Error('use a path relative to the job folder');
+  // Windows opens "name.", "name " and "name:stream" as "name", so refuse those spellings.
+  if (path.split(/[\\/]/).some(part => !/^\.{1,2}$/.test(part) && /[. ]$|:/.test(part))) throw new Error('path is not allowed');
   const full = resolve(root, path);
-  // Resolve links on the nearest folder that exists, so a link cannot lead outside the job.
+  // Resolve links and short names on the nearest folder that exists, so neither can lead outside.
   let parent = full;
-  while (!existsSync(parent)) parent = dirname(parent);
-  const real = join(realpathSync(parent), relative(parent, full));
+  while (!existsSync(parent)) {
+    if (dirname(parent) === parent) throw new Error('path is outside the job folder');
+    parent = dirname(parent);
+  }
+  const real = join(realpathSync.native(parent), relative(parent, full));
   const inside = relative(root, real);
   if (!inside || isAbsolute(inside) || inside.split(sep)[0] === '..') throw new Error('path is outside the job folder');
-  if (inside.split(sep).some(part => /^\.git$/i.test(part) || part.includes(':'))) throw new Error('path is not allowed');
+  if (inside.split(sep).some(part => /^(\.git|git~\d+)$/i.test(part))) throw new Error('path is not allowed');
   return real;
 }
 
-const readText = file => new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(file));
+function readText(file) {
+  const info = statSync(file);
+  if (!info.isFile()) throw new Error('not a regular file');
+  if (info.nlink > 1) throw new Error('the file is hard-linked and may be shared outside the job folder');
+  return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(file));
+}
+
+// Write beside the original and swap, so a failed write never leaves half a file.
+function replaceFile(file, text) {
+  const pending = `${file}.crew-${process.pid}.tmp`;
+  try {
+    writeFileSync(pending, text, { flag: 'wx' });
+    chmodSync(pending, statSync(file).mode);
+    renameSync(pending, file);
+  } finally { rmSync(pending, { force: true }); }
+}
+
+function replaceOnce(text, before, after) {
+  // Match with LF endings, then map the match back so lines outside the edit keep theirs.
+  const flat = text.replace(/\r\n/g, '\n');
+  const find = before.replace(/\r\n/g, '\n');
+  const at = flat.indexOf(find);
+  if (at < 0) throw new Error('old_text was not found; read the file again and copy the exact text');
+  if (flat.indexOf(find, at + 1) >= 0) throw new Error('old_text was found more than once; include more nearby lines');
+  const offset = position => {
+    let original = 0;
+    for (let i = 0; i < position; i++) original += text.startsWith('\r\n', original) ? 2 : 1;
+    return original;
+  };
+  const start = offset(at), end = offset(at + find.length);
+  const matched = text.slice(start, end);
+  const crlf = (matched.includes('\n') ? matched : text).includes('\r\n');
+  const put = after.replace(/\r\n/g, '\n');
+  return text.slice(0, start) + (crlf ? put.replace(/\n/g, '\r\n') : put) + text.slice(end);
+}
 
 const tools = {
   read_file: {
@@ -41,11 +82,7 @@ const tools = {
     run({ path, old_text: before, new_text: after }) {
       if (!before || typeof before !== 'string' || typeof after !== 'string') throw new Error('old_text and new_text are required');
       const file = target(path);
-      const text = readText(file);
-      const native = value => text.includes('\r\n') ? value.replace(/\r?\n/g, '\r\n') : value.replace(/\r\n/g, '\n');
-      const count = text.split(native(before)).length - 1;
-      if (count !== 1) throw new Error(`old_text was found ${count} times; read the file again and copy the exact text${count ? ' with more nearby lines' : ''}`);
-      writeFileSync(file, text.replace(native(before), () => native(after)));
+      replaceFile(file, replaceOnce(readText(file), before, after));
       return `Edited ${path}`;
     },
   },

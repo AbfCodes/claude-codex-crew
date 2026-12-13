@@ -120,8 +120,12 @@ function Invoke-CrewOllama($Cfg, [string[]]$Arguments, [int]$TimeoutSeconds = 0)
   } finally { $env:OLLAMA_HOST = $previous }
 }
 
-function Test-CrewLocalModel($Tier, $Models) {
-  return $Tier.model -in $Models -or $Tier.baseModel -in $Models
+function Test-CrewLocalNode([string]$Mode) {
+  return $Mode -notin 'write', 'write-inplace' -or $null -ne (Get-Command node -CommandType Application -ErrorAction SilentlyContinue)
+}
+
+function Test-CrewLocalWorker($Tier, $Models, [string]$Mode) {
+  return ($Tier.model -in $Models -or $Tier.baseModel -in $Models) -and (Test-CrewLocalNode $Mode)
 }
 
 function Initialize-CrewLocalModel($Cfg, $Tier, $Models, [int]$TimeoutSeconds = 0) {

@@ -1,7 +1,7 @@
 # End-to-end tests for the crew scripts. Use run.sh or run.ps1 to set up an isolated home folder.
 param([string]$Pkg)
 $ErrorActionPreference = 'Continue'
-$expectedChecks = if ($IsWindows) { 227 } else { 225 }
+$expectedChecks = if ($IsWindows) { 230 } else { 228 }
 $pass = 0; $fail = 0
 $checksRun = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
@@ -688,12 +688,23 @@ try {
     @{ name = 'create_file'; arguments = @{ path = 'a.txt'; content = 'x' } }
     @{ name = 'create_file'; arguments = @{ path = 'sub/new.txt'; content = 'new' } }
     @{ name = 'read_file'; arguments = @{ path = 'a.txt' } }
+    @{ name = 'edit_file'; arguments = @{ path = 'mixed.txt'; old_text = "b`nc"; new_text = "B`nC" } }
+    @{ name = 'edit_file'; arguments = @{ path = 'mixed.txt'; old_text = 'xx'; new_text = 'y' } }
+    @{ name = 'edit_file'; arguments = @{ path = 'linked.txt'; old_text = 'shared'; new_text = 'x' } }
+    @{ name = 'create_file'; arguments = @{ path = '.git./config'; content = 'x' } }
+    @{ name = 'read_file'; arguments = @{ path = (Join-Path $toolRepo 'a.txt') } }
   )
+  [IO.File]::WriteAllText((Join-Path $toolRepo 'mixed.txt'), "a`r`nb`nc`nxxx`r`n")
+  $sharedFile = Join-Path $env:HOME 'shared.txt'
+  [IO.File]::WriteAllText($sharedFile, 'shared')
+  New-Item -ItemType HardLink -Path (Join-Path $toolRepo 'linked.txt') -Target $sharedFile | Out-Null
   $requests = for ($i = 0; $i -lt $calls.Count; $i++) { @{ jsonrpc = '2.0'; id = $i; method = 'tools/call'; params = $calls[$i] } | ConvertTo-Json -Compress -Depth 5 }
   $replies = @($requests | node (Join-Path $crew 'crew-edit-mcp.mjs') $toolRepo | ConvertFrom-Json)
   $edited = [IO.File]::ReadAllText((Join-Path $toolRepo 'a.txt'))
   Check 'local edit tool keeps line endings and literal text' ($edited -ceq "1`r`n`$&`r`ntwo`r`n" -and $replies[6].result.content[0].text -ceq "1`n`$&`ntwo`n") $edited
   Check 'local edit tools refuse unsafe or failed edits' (@($replies[1..4] | Where-Object { $_.result.isError }).Count -eq 4 -and -not (Test-Path (Join-Path $env:HOME 'outside.txt')) -and -not (Test-Path (Join-Path $toolRepo '.git')))
+  Check 'local edit tool keeps mixed line endings outside the edit' ([IO.File]::ReadAllText((Join-Path $toolRepo 'mixed.txt')) -ceq "a`r`nB`nC`nxxx`r`n")
+  Check 'local edit tools refuse ambiguous, hard-linked, disguised and absolute paths' (@($replies[8..11] | Where-Object { $_.result.isError }).Count -eq 4 -and [IO.File]::ReadAllText($sharedFile) -ceq 'shared' -and -not (Get-ChildItem $toolRepo -Filter '*.tmp'))
   Check 'local edit tool creates files in new folders' ([IO.File]::ReadAllText((Join-Path $toolRepo 'sub/new.txt')) -ceq 'new')
 
   Set-CodexLimited (Get-Date).AddSeconds(10) 'local fallback test'
@@ -702,7 +713,7 @@ try {
   $fallbackJob = Read-CrewJobs | Where-Object { $_.name -eq 'fallback test' }
   Check 'fallback recorded with its provider and original tier' ($fallbackJob.provider -eq 'ollama' -and $fallbackJob.tier -eq 'local' -and $fallbackJob.fallbackFrom -eq 'bulk')
   $missing = pwsh -NoProfile -File $task -Name 'missing base test' -Repo $work -Mode read -Tier standard -BriefFile $brief 2>&1 | Out-String
-  Check 'standard job stays on Codex when the local model is missing' ($LASTEXITCODE -eq 5 -and $missing -notmatch 'Fallback:' -and (Read-CrewJobs | Where-Object { $_.name -eq 'missing base test' }).routingReason -eq 'local model missing') $missing
+  Check 'standard job stays on Codex when the local model is missing' ($LASTEXITCODE -eq 5 -and $missing -notmatch 'Fallback:' -and (Read-CrewJobs | Where-Object { $_.name -eq 'missing base test' }).routingReason -eq 'local worker missing') $missing
   $explicit = pwsh -NoProfile -File $task -Name 'explicit local missing' -Repo $work -Mode read -Tier local-plus -BriefFile $brief 2>&1 | Out-String
   Check 'explicit local tier names the missing base model' ($LASTEXITCODE -eq 3 -and $explicit -match 'ollama pull qwen3\.5:9b') $explicit
   $review = pwsh -NoProfile -File $task -Name 'review stays on Codex' -Repo $work -Mode read -Tier review -BriefFile $brief 2>&1 | Out-String
@@ -733,6 +744,13 @@ try {
     if (-not $queuedLocal) { Start-Sleep -Milliseconds 200 }
   } while (-not $queuedLocal -and (Get-Date) -lt $doneBy)
   Check 'dispatcher runs queued local job before Codex resets' ($null -ne $queuedLocal -and (Get-CodexUsage).limitedUntil) $localQueue
+  $null = pwsh -NoProfile -File $task -Name 'standard-queued' -Repo $work -Mode read -Tier standard -BriefFile $brief -Queue 2>&1
+  $doneBy = (Get-Date).AddSeconds(45)
+  do {
+    $queuedStandard = Read-CrewJobs | Where-Object { $_.name -eq 'standard-queued' -and $_.status -eq 'done' }
+    if (-not $queuedStandard) { Start-Sleep -Milliseconds 200 }
+  } while (-not $queuedStandard -and (Get-Date) -lt $doneBy)
+  Check 'queued standard job runs on Codex when the local model is missing' ($queuedStandard.provider -eq 'codex')
   $usage = pwsh -NoProfile -File (Join-Path $crew 'crew-usage.ps1') 2>&1 | Out-String
   Check 'usage reports Ollama and model availability' ($usage -match 'Ollama up; crew-qwen3\.5-4b:latest present, crew-qwen3\.5-9b:latest missing') $usage
 } finally { Remove-Job $server -Force }

@@ -453,9 +453,9 @@ try {
   }
   if ($routing.localTier -or (Get-CrewTierProvider $cfg $Tier) -eq 'ollama') { $models = Test-OllamaReady $cfg }
   if ($routing.localTier -and $null -ne $models) {
-    if (Test-CrewLocalModel $cfg.tiers.($routing.localTier) $models) {
+    if (Test-CrewLocalWorker $cfg.tiers.($routing.localTier) $models $Mode) {
       $fallbackFrom = $Tier; $Tier = $routing.localTier; $routingReason = $routing.reason
-    } else { $routingReason = 'local model missing' }
+    } else { $routingReason = 'local worker missing' }
   }
   $provider = Get-CrewTierProvider $cfg $Tier
   $tierCfg = $cfg.tiers.$Tier
@@ -577,11 +577,14 @@ if ($provider -eq 'codex') { Start-CrewSnapshot -Snapshot network -Reason 'codex
 $ollamaPsBefore = if ($provider -eq 'ollama') { Get-CrewOllamaPs $cfg -TimeoutMs 1000 }
 try {
 if ($routingReason -eq 'scorecard-avoid') { Write-Output "Scorecard: using Codex $Tier (scorecard-avoid)." }
-elseif ($routingReason -eq 'local model missing') { Write-Output "Local model missing: using Codex $Tier. Run crew doctor." }
+elseif ($routingReason -eq 'local worker missing') { Write-Output "Local model or Node.js missing: using Codex $Tier. Run crew doctor." }
 elseif ($fallbackFrom) { Write-Output "Fallback: $fallbackFrom -> $Tier (Ollama, $routingReason)." }
 if ($provider -eq 'ollama') {
   $modelTimer = Start-CrewPhase 'model_ensure' $cfg
-  try { Initialize-CrewLocalModel $cfg $tierCfg $models }
+  try {
+    if (-not (Test-CrewLocalNode $Mode)) { throw 'Local write jobs need Node.js on PATH.' }
+    Initialize-CrewLocalModel $cfg $tierCfg $models
+  }
   catch {
     $job.status = 'refused'; $job.reason = $_.Exception.Message; $job.ended = (Get-Date).ToString('s'); $job.runnerPid = $null
     Stop-CrewPhase -Name 'model_ensure' -Timer $modelTimer -JobId $id -Cfg $cfg

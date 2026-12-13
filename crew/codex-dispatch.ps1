@@ -55,7 +55,7 @@ try {
         $localModels = Test-OllamaReady $cfg
         $ollamaReady = $null -ne $localModels
       }
-      if ($fallback -and $ollamaReady -and (Test-CrewLocalModel $cfg.tiers.$fallback $localModels)) { $provider = 'ollama' }
+      if ($fallback -and $ollamaReady -and (Test-CrewLocalWorker $cfg.tiers.$fallback $localModels $q.mode)) { $provider = 'ollama' }
       if ($free[$provider] -le 0) { continue }
       if ($provider -eq 'ollama' -and -not $ollamaReady) { continue }
       if ($provider -eq 'codex' -and $codexOut) { continue }
