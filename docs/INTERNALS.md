@@ -371,6 +371,7 @@ Only the runner uses this full exit-code table. The dispatcher exits `0` when an
 | `runs/<id>/log.txt`, `runs/<id>/stderr.txt`, `runs/<id>/result.md` | Worker streams and final response. |
 | `runs/<id>/changes.patch`, `runs/<id>/wt/` | Staged diff and private checkout for write jobs. |
 | `runs/<id>/apply-journal/` | Flushed pre-change copies, before/after hashes and modes, and the Git writer identity for an interrupted repository write. |
+| `runs/<id>/apply-undo/` | The same saved copies after a successful apply, used by undo. |
 | `handoffs/*.md`, `handoffs/*.done.md` | Open and closed project notes. |
 | `CLAUDE.md`, `settings.json`, `config.toml`, `*.bak-<timestamp>` | User rules, status line, optional Codex default model and before-change backups. |
 | Temporary Modelfile | Generated for `ollama create`, then deleted. |

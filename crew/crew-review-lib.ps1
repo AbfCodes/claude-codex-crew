@@ -359,7 +359,8 @@ function Get-CrewReviewCheck($Record, [string]$Action = 'apply') {
         if (-not $unchanged -or -not $job.appliedFiles[$path] -or
             -not (Test-CrewReviewFile $job.appliedFiles[$path] (Get-CrewReviewFile (Get-CrewReviewTarget $repo $path)))) { $unchanged = $false; break }
       }
-      $view.canUndo = -not $dirty -and -not $unreliable -and -not $fit.code -and $unchanged
+      $check.undo = Get-CrewReviewUndo $Record $repoKey -Hash $view.patchHash
+      $view.canUndo = -not $dirty -and -not $unreliable -and -not $fit.code -and $unchanged -and $null -ne $check.undo
       if (-not $view.canUndo -and -not $view.blockers.Count) {
         $view.blockers += @{ code = 'does-not-fit'; message = 'The applied files no longer match. Review or undo your changes manually.' }
       }
@@ -431,6 +432,48 @@ function Close-CrewReviewJournal([string]$Run) {
     catch { Move-CrewReviewJournal $retired (Join-Path $Run 'apply-journal'); throw }
   }
   try { Remove-CrewReviewDirectory $Run $retired } catch { }
+}
+
+# Keep the saved originals after an apply: undo puts those exact bytes back instead of asking git to rebuild them.
+function Save-CrewReviewUndo([string]$Run) {
+  $undo = Join-Path $Run 'apply-undo'
+  if ($null -ne (Get-CrewReviewEntry $undo)) {
+    $retired = Join-Path $Run ('.apply-retired-' + [guid]::NewGuid().ToString('N'))
+    Move-CrewReviewJournal $undo $retired
+    try { Remove-CrewReviewDirectory $Run $retired } catch { }
+  }
+  Move-CrewReviewJournal (Join-Path $Run 'apply-journal') $undo
+  if (-not $IsWindows) { [CrewReviewStorage]::SyncDirectory($Run) }
+}
+
+function Get-CrewReviewUndo($Record, [string]$RepoKey, [string]$Hash) {
+  $folder = Join-Path $Record.folder 'apply-undo'
+  $attributes = Get-CrewReviewEntry $folder
+  if ($null -eq $attributes -or ($attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
+  try { $manifest = Get-Content -LiteralPath (Get-CrewReviewTarget $folder 'manifest.json') -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable -DateKind String } catch { return }
+  if ($manifest.patchHash -ceq $Hash -and $manifest.jobId -ceq $Record.job.id -and (Get-CrewProjectPathKey $manifest.repo) -ceq $RepoKey) {
+    return @{ folder = $folder; manifest = $manifest }
+  }
+}
+
+# The saved copies become the journal again first, so an undo that is cut off is offered for recovery like any other change.
+function Invoke-CrewReviewUndo($Record, $Check) {
+  $view = $Check.view; $journal = @{ folder = (Join-Path $Record.folder 'apply-journal'); record = $Record; manifest = $Check.undo.manifest }
+  Initialize-CrewReviewStorage
+  try { Move-CrewReviewJournal $Check.undo.folder $journal.folder }
+  catch { Set-CrewReviewBlock $view 'does-not-fit' -Message 'The saved copies could not be opened. Nothing was changed.'; return $false }
+  try {
+    if (-not $IsWindows) { [CrewReviewStorage]::SyncDirectory($Record.folder) }
+    $view.conflicts = @(Restore-CrewReviewJournal $journal -Interrupted)
+    if (-not $view.conflicts.Count) {
+      Save-CrewReviewAction $Record 'undo' -Hash $view.patchHash
+      Close-CrewReviewJournal $Record.folder
+      return $true
+    }
+  } catch { $view.conflicts = @(@{ message = 'The undo could not be completed or verified. Keep the saved copies for recovery.' }) }
+  $view.state = 'recovery'; $view.canRecover = $true; $view.canUndo = $false
+  $view.blockers += @{ code = 'recovery'; message = 'The undo was interrupted. Restore your files before trying again.' }
+  return $false
 }
 
 function Restore-CrewReviewJournal($Journal, [switch]$Interrupted) {
@@ -517,7 +560,7 @@ function Write-CrewReviewJournalFile([string]$Path, $Data) {
   try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
 }
 
-function Invoke-CrewReviewTransaction($Record, $Check, [string]$Action) {
+function Invoke-CrewReviewTransaction($Record, $Check) {
   $repo = $Record.job.gitTop; $view = $Check.view; $run = $Record.folder
   $suffix = [guid]::NewGuid().ToString('N')
   $scratch = Join-Path $run ".apply-work-$suffix"; $prepare = Join-Path $run ".apply-prepare-$suffix"
@@ -563,15 +606,12 @@ function Invoke-CrewReviewTransaction($Record, $Check, [string]$Action) {
     Move-CrewReviewJournal $prepare $journal.folder
     $published = $true
     if (-not $IsWindows) { [CrewReviewStorage]::SyncDirectory($run) }
-    if ($Action -ceq 'apply') {
-      $head = Invoke-CrewReviewGit $repo @('rev-parse', '--verify', 'HEAD')
-      $branch = Invoke-CrewReviewGit $repo @('symbolic-ref', '--quiet', '--short', 'HEAD')
-      if ($head.code -or $head.text -cne $Check.head -or $branch.code -notin 0, 1 -or
-          $branch.text.TrimEnd([char]13, [char]10) -cne [string]$view.branch) { throw [IO.IOException]::new() }
-    }
+    $head = Invoke-CrewReviewGit $repo @('rev-parse', '--verify', 'HEAD')
+    $branch = Invoke-CrewReviewGit $repo @('symbolic-ref', '--quiet', '--short', 'HEAD')
+    if ($head.code -or $head.text -cne $Check.head -or $branch.code -notin 0, 1 -or
+        $branch.text.TrimEnd([char]13, [char]10) -cne [string]$view.branch) { throw [IO.IOException]::new() }
     $status = Invoke-CrewReviewGit $repo $Check.statusArgs
-    if ($status.code -or ($Action -ceq 'apply' -and $status.text) -or
-        ($Action -ceq 'undo' -and $status.text -match '(?:^|\x00)[^ ?!]. ')) { throw [IO.IOException]::new() }
+    if ($status.code -or $status.text) { throw [IO.IOException]::new() }
     foreach ($entry in $manifest.files) {
       if (-not (Test-CrewReviewFile $entry.before (Get-CrewReviewFile (Get-CrewReviewTarget $repo $entry.path)))) { throw [IO.IOException]::new() }
     }
@@ -584,7 +624,7 @@ function Invoke-CrewReviewTransaction($Record, $Check, [string]$Action) {
     foreach ($entry in $manifest.files) {
       if (-not (Test-CrewReviewFile $entry.after (Get-CrewReviewFile (Get-CrewReviewTarget $repo $entry.path)))) { throw [IO.IOException]::new() }
     }
-    Save-CrewReviewAction $Record $Action -Hash $view.patchHash -Files $expected
+    Save-CrewReviewAction $Record 'apply' -Hash $view.patchHash -Files $expected
   } catch {
     if ($published -and -not $writeStarted) {
       try { Close-CrewReviewJournal $run; $published = $false } catch { }
@@ -607,7 +647,7 @@ function Invoke-CrewReviewTransaction($Record, $Check, [string]$Action) {
   } finally {
     foreach ($folder in $scratch, $prepare) { try { Remove-CrewReviewDirectory $run $folder } catch { } }
   }
-  try { Close-CrewReviewJournal $run }
+  try { Save-CrewReviewUndo $run }
   catch {
     $view.state = 'recovery'; $view.canRecover = $true; $view.canUndo = $false
     $view.blockers += @{ code = 'recovery'; message = 'The change could not be finalized. Restore your files before trying again.' }
@@ -653,7 +693,8 @@ function Invoke-CrewReviewAction([string]$JobId, [string]$Action, [string]$Hash,
         return @{ status = 409; view = $view }
       }
     } elseif (($Action -ceq 'apply' -and $view.state -eq 'ready') -or ($Action -ceq 'undo' -and $view.canUndo)) {
-      if (-not (Invoke-CrewReviewTransaction $record $check -Action $Action)) { return @{ status = 409; view = $view } }
+      $completed = if ($Action -ceq 'apply') { Invoke-CrewReviewTransaction $record $check } else { Invoke-CrewReviewUndo $record $check }
+      if (-not $completed) { return @{ status = 409; view = $view } }
       $count = $check.paths.Count; $eventId = $JobId
     } else {
       if (-not $view.blockers.Count) { Set-CrewReviewBlock $view 'does-not-fit' -Message 'That action is no longer available. Refresh and review the current state.' }
