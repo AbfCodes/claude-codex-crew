@@ -169,7 +169,11 @@ The dispatcher makes a best-effort scheduling pass, not a reservation. The runne
 
 [CONTROL-ROOM.md](CONTROL-ROOM.md) holds the design and the full server contract. `crew-dashboard.ps1` serves the files in `crew/app/` from a fixed list and a non-cached snapshot at `GET /api/state`. `crew-projects-lib.ps1` groups jobs into projects, derives health and alerts, and keeps project details and dismissed alerts in `projects.json`. `crew-app.ps1` starts the server without a window, records it in `locks/control-room.json` and opens the app window. It reads existing usage snapshots/session logs, crew configuration, run records, dispatcher status and log tail, and open handoffs. Usage and routing use the shared crew helpers. Ollama is probed only on loopback, without a proxy or redirects, the Windows heartbeat registration check is cached for one minute, and usage readings for ten seconds.
 
-`GET /api/state?job=<id>` adds the selected run's `brief.md` and `result.md` (up to 20,000 characters each) only for an existing, exact-format ID. The only writes are `POST /api/projects/<id>` and `POST /api/alerts/dismiss`, which need a same-origin request with the `X-Crew-App` header and change only `projects.json`. The default listener is `127.0.0.1:4777`; `-BindAddress ::1` selects IPv6 loopback. There are no wildcard bindings, and the handler rejects non-loopback endpoints and unexpected `Host` headers.
+Jobs store their `projectKey` at creation. The registry preserves job-to-project assignments after run folders are pruned, until the job ID's date falls outside telemetry retention (30 days by default). Git origin probes time out after three seconds, run outside the registry lock, and are cached per path for five minutes even after a failure.
+
+`GET /api/state?job=<id>` adds the selected run's `brief.md` and `result.md` (up to 20,000 characters each) only for an existing, exact-format ID. The write endpoints are `POST /api/projects/<id>` and `POST /api/alerts/dismiss`, which need a same-origin request with the `X-Crew-App` header and change only `projects.json`. State also clears dismissals after confirmed recovery. The default listener is `127.0.0.1:4777`; `-BindAddress ::1` selects IPv6 loopback. There are no wildcard bindings, and the handler rejects non-loopback endpoints and unexpected `Host` headers.
+
+The launcher compares the server's startup build hash with the installed files. On a mismatch it restarts only a server it owns. The launcher and uninstaller share the PID, command-line and start-time checks before stopping a server.
 
 ## Telemetry
 
@@ -223,7 +227,7 @@ After output guards, the runner checks added lines in the saved patch or the dif
 ```mermaid
 classDiagram
     class Job {
-      id, name, session, repo, gitTop
+      id, name, session, repo, gitTop, projectKey
       mode, tier, provider, fallbackFrom, routingReason, noLocal
       model, effort, timeoutMin, timeoutRequested, escalate, base
       status, reason, queuedAt, started, ended, durationSec

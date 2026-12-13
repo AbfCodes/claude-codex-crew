@@ -348,6 +348,7 @@ $forbiddenPatterns = @($projectProfile.forbiddenPaths | Where-Object { $_ } | Fo
 if (-not $cfg.tiers.$Tier) { Exit-Crew 4 "tier '$Tier' is not configured in crew.json." }
 $categoryInferred = if (-not $Category) { $true } elseif ($RunQueued) { [bool]$saved.categoryInferred } else { $false }
 if (-not $Category) { $Category = Get-CrewCategory $briefText $Mode }
+$projectKey = if ($RunQueued) { $saved.projectKey } else { Get-CrewProjectKey ($gitTop ?? $Repo) }
 if (-not $RunQueued) {
   Write-CrewEvent -JobId $id -Type 'job.requested' -Cfg $cfg -Fields @{
     tier = $Tier; mode = $Mode; category = $Category; categoryInferred = $categoryInferred; provider = (Get-CrewTierProvider $cfg $Tier)
@@ -465,7 +466,7 @@ try {
   $timeoutOverride = [int]$cfg.timeoutSeconds
   $timeoutSec = if ($timeoutOverride -gt 0) { $timeoutOverride } else { $timeout * 60 }
   $job = [ordered]@{
-    id = $id; name = $Name; session = $Session; repo = $Repo; gitTop = $gitTop
+    id = $id; name = $Name; session = $Session; repo = $Repo; gitTop = $gitTop; projectKey = $projectKey
     mode = $Mode; tier = $Tier; provider = $provider; fallbackFrom = $fallbackFrom; model = $model; effort = $effort; timeoutMin = $timeout; timeoutSec = $timeoutSec
     category = $Category; categoryInferred = $categoryInferred
     timeoutRequested = $TimeoutMin; escalate = [bool]$Escalate; base = $Base

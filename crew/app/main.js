@@ -1,7 +1,7 @@
 import { byHealth, colors, h, icon, jobName, list, num, parentFolder, patch, pct, projectName, sections, text, timeLabel, words } from './lib.js';
 import { button, chip, empty, iconButton, layer, menu, picker, pill, tile } from './components.js';
 import { viewHome } from './view-home.js';
-import { viewTasks } from './view-tasks.js';
+import { keepTaskFilters, viewTasks } from './view-tasks.js';
 import { viewAlerts } from './view-alerts.js';
 import { viewInsights } from './view-insights.js';
 import { viewProjects } from './view-projects.js';
@@ -70,8 +70,14 @@ function set(values, typing = false) {
 
 function scopeHref(id, section = route.section) {
   const params = new URLSearchParams();
-  if (section === route.section) for (const key of ['since', 'status', 'provider', 'tier', 'category', 'sort', 'by', 'layout', 'archived', 'projectSort']) {
+  const keys = ['since', 'status', 'provider', 'tier', 'category', 'sort', 'by', 'layout', 'archived', 'projectSort'];
+  if (section === 'tasks') keys.push('session', 'q', 'limit');
+  if (section === route.section) for (const key of keys) {
     if (route.params.has(key)) params.set(key, route.params.get(key));
+  }
+  if (id !== route.projectId && section === 'tasks') {
+    const jobs = list(state.jobs).filter(job => !id || job.projectId === id);
+    keepTaskFilters(params, jobs, new Map(list(state.projects).map(project => [project.id, project])), advanced);
   }
   return href(id, section, params);
 }
@@ -325,18 +331,22 @@ function scheduleResource(force = false) {
   resourceTimer = setInterval(loadResource, 60000);
 }
 
-async function loadDetail(force = false) {
+async function loadDetail(force = false, opening = false) {
   const id = route.params.get('task');
   if (!id) return;
   const existing = details.get(id);
   const live = list(state.jobs).find(job => job.id === id);
-  const version = JSON.stringify(live ?? null);
-  if (!force && (jobRequest?.id === id || (existing?.data && existing.version === version) || existing?.terminal)) return;
+  const version = live ? JSON.stringify(live) : null;
+  const cached = existing?.data && existing.version === version;
+  if (!force && (jobRequest?.id === id || (!opening && existing?.terminal) || (cached && (!opening || version)))) return;
   const token = { id };
   jobRequest = token;
   let result;
   try { result = { data: await request(`/api/job?id=${encodeURIComponent(id)}`), version }; }
-  catch (error) { result = { ...existing, error: error.status === 404 || error.status === 400 ? 'This task record is not available. Close the panel and choose another task.' : 'Could not load task details. Check the connection or refresh now.', terminal: [400, 404].includes(error.status) }; }
+  catch (error) {
+    const terminal = [400, 404].includes(error.status);
+    result = { ...(terminal ? {} : existing), error: terminal ? 'This task record is not available. Close the panel and choose another task.' : 'Could not load task details. Check the connection or refresh now.', terminal };
+  }
   if (jobRequest !== token) return;
   jobRequest = null;
   details.set(id, result);
@@ -351,12 +361,13 @@ function routeChanged() {
   const canonical = href(next.projectId, next.section, next.params);
   if (location.hash !== canonical) history.replaceState(null, '', canonical);
   if (!route || route.section !== next.section || route.projectId !== next.projectId) drawer = false;
-  if (route?.params.get('task') !== next.params.get('task')) jobRequest = null;
+  const opening = route?.params.get('task') !== next.params.get('task');
+  if (opening) jobRequest = null;
   route = next;
   remember('address', canonical);
   render();
   scheduleResource();
-  if (!document.hidden) loadDetail();
+  if (!document.hidden) loadDetail(false, opening);
 }
 
 document.querySelector('#skip').addEventListener('click', () => app.querySelector('main')?.focus());

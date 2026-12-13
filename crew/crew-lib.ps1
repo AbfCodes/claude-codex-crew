@@ -7,8 +7,8 @@ $script:ClaudeUsageFile = Join-Path $PSScriptRoot 'claude-usage.json'
 $script:CodexLimitFile = Join-Path $PSScriptRoot 'codex-limited.json'
 . (Join-Path $PSScriptRoot 'crew-telemetry.ps1')
 
-function Get-CrewSecretMatch([string]$Text, [switch]$CheckEntropy) {
-  $patterns = [ordered]@{
+function Get-CrewSecretPattern {
+  [ordered]@{
     'aws-access-key' = 'AKIA[0-9A-Z]{16}'
     'aws-secret-key' = '(?i)\b(?:aws_secret_access_key|aws_secret_key)[''"]?\s*[:=]\s*[''"]?(?<value>[A-Za-z0-9/+=]{40})'
     'github-token' = '(?:gh[pos]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})'
@@ -19,6 +19,10 @@ function Get-CrewSecretMatch([string]$Text, [switch]$CheckEntropy) {
     # Only quoted literals: `token = get_token()` in ordinary code must not block a patch.
     'generic-secret' = '(?i)(?:password|passwd|secret|api_key|apikey|token)[''"]?\s*[:=]\s*(?<quote>[''"])(?<value>[^\s''"]{8,})\k<quote>'
   }
+}
+
+function Get-CrewSecretMatch([string]$Text, [switch]$CheckEntropy) {
+  $patterns = Get-CrewSecretPattern
   # In .env-like files values are usually unquoted.
   if ($CheckEntropy) { $patterns['generic-env-secret'] = '(?i)^\s*(?:export\s+)?\w*(?:password|passwd|secret|api_key|apikey|token)\w*\s*=\s*(?<value>[^\s#''"]{8,})' }
   $matched = [Collections.Generic.List[object]]::new()
@@ -58,6 +62,50 @@ function Get-CrewGitTop([string]$Dir) {
   $top = & git -C $Dir rev-parse --show-toplevel 2>$null
   if ($LASTEXITCODE -ne 0 -or -not $top) { return $null }
   return [IO.Path]::GetFullPath($top.Trim())
+}
+
+function ConvertTo-CrewRemote([string]$Remote) {
+  $portSuffix = ''
+  if ($Remote -match '^[a-z][a-z0-9+.-]*://') {
+    $uri = $null
+    if (-not [uri]::TryCreate($Remote, 'Absolute', [ref]$uri) -or -not $uri.Host) { return }
+    $hostName = $uri.Host; $repoName = $uri.AbsolutePath.Trim('/')
+    $defaultPort = @{ ssh = 22; git = 9418 }[$uri.Scheme]
+    if (-not $uri.IsDefaultPort -and $uri.Port -ne $defaultPort) { $portSuffix = ':' + $uri.Port }
+  } elseif ($Remote -match '^(?:[^@/:]+@)?(?<server>[^@/:]+):(?<repo>[^?#]+)$' -and $Remote -notmatch '^[a-z]:[/\\]') {
+    $hostName = $Matches.server; $repoName = $Matches.repo.Trim('/')
+  } else { return }
+  $repoName = $repoName -replace '\.git$', ''
+  if ($hostName -match '^[a-z0-9.-]+$' -and $repoName -match '^(?:[\w.-]+/)+[\w.-]+$') { "$($hostName.ToLowerInvariant())$portSuffix/$repoName" }
+}
+
+function Get-CrewProjectPathKey([string]$Path) {
+  if (-not $Path) { return '' }
+  $normal = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Path))
+  if ($IsWindows) { return $normal.ToLowerInvariant() }
+  return $normal
+}
+
+function Get-CrewProjectOrigin([string]$Path, [switch]$IncludeOwner) {
+  $hasGit = Test-Path -LiteralPath (Join-Path $Path '.git')
+  if (-not $hasGit -and -not $IncludeOwner) { return @{ available = $true } }
+  $pattern = if ($IncludeOwner) { '^(remote[.]origin[.]url|user[.]name)$' } else { '^remote[.]origin[.]url$' }
+  $probe = Invoke-CrewProbe -Name git -Arguments @('-C', $Path, 'config', '--get-regexp', $pattern) -TimeoutSeconds 3
+  $data = @{ available = $probe.Ok -or ($probe.Detail -eq 'exit 1' -and -not $probe.Output.Trim()) }
+  if ($probe.Ok) {
+    foreach ($line in $probe.Output -split '\r?\n') {
+      if ($hasGit -and $line -cmatch '^remote[.]origin[.]url (.*)$') { $data.remote = ConvertTo-CrewRemote $Matches[1] }
+      elseif ($IncludeOwner -and $line -cmatch '^user[.]name (.*)$') { $data.owner = $Matches[1] }
+    }
+  }
+  return $data
+}
+
+function Get-CrewProjectKey([string]$Path, [string]$Remote) {
+  if (-not $PSBoundParameters.ContainsKey('Remote') -and $Path) { $Remote = (Get-CrewProjectOrigin $Path).remote }
+  if ($Remote) { return 'remote:' + $Remote.ToLowerInvariant() }
+  if ($Path) { return 'path:' + (Get-CrewProjectPathKey $Path) }
+  return 'unassigned'
 }
 
 function Read-CrewProjectProfile([string]$GitTop) {
@@ -235,15 +283,17 @@ function Write-CrewFileAtomic([string]$Path, [string]$Text) {
   }
 }
 
-function Read-CrewJobs {
-  Get-ChildItem -LiteralPath $script:RunsDir -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+function Read-CrewJobs([ref]$Available) {
+  $directories = @(Get-ChildItem -LiteralPath $script:RunsDir -Directory -ErrorAction SilentlyContinue -ErrorVariable readErrors)
+  if ($Available) { $Available.Value = -not $readErrors }
+  $directories | ForEach-Object {
     $f = Join-Path $_.FullName 'job.json'
     if (Test-Path -LiteralPath $f) {
       try {
-        $j = Get-Content -LiteralPath $f -Raw | ConvertFrom-Json -DateKind String
+        $j = Get-Content -LiteralPath $f -Raw -ErrorAction Stop | ConvertFrom-Json -DateKind String -ErrorAction Stop
         $j | Add-Member -NotePropertyName dir -NotePropertyValue $_.FullName -Force
         $j
-      } catch { }
+      } catch { if ($Available) { $Available.Value = $false } }
     }
   }
 }
@@ -622,6 +672,45 @@ function Start-CrewDispatcher([switch]$KeepEnvironment) {
   if (-not $KeepEnvironment) { Save-CrewDispatcherEnvironment }
   $null = Start-CrewDetachedScript (Join-Path $script:CrewDir 'codex-dispatch.ps1')
   return 'started'
+}
+
+function Get-CrewControlRoomBuild([string]$Path = $script:CrewDir) {
+  $files = @(Get-ChildItem -LiteralPath $Path -File -Filter '*.ps1') + @(Get-ChildItem -LiteralPath (Join-Path $Path 'app') -File)
+  $manifest = @(foreach ($file in $files | Sort-Object FullName -CaseSensitive) {
+    "$([IO.Path]::GetRelativePath($Path, $file.FullName)): $((Get-FileHash -LiteralPath $file.FullName).Hash)"
+  }) -join "`n"
+  return [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($manifest))).Substring(0, 12).ToLowerInvariant()
+}
+
+function Get-CrewControlRoomProcess([int]$ProcessId, [int]$ExpectedPort, [string]$Dashboard) {
+  if ($ProcessId -le 0) { return }
+  $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+  if (-not $process -or $process.ProcessName -ne 'pwsh') { return }
+  if ($IsWindows) {
+    $command = (Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$ProcessId").CommandLine
+  } elseif ($IsLinux -and [IO.File]::Exists("/proc/$ProcessId/cmdline")) {
+    $command = [IO.File]::ReadAllText("/proc/$ProcessId/cmdline").Replace([string][char]0, ' ')
+  } else { $command = & ps -ww -p $ProcessId -o command= }
+  $quoted = [regex]::Escape($Dashboard)
+  if ($command -match "\s-File\s+['\x22]?$quoted['\x22]?\s+-Port\s+$ExpectedPort\s*$") { $process }
+}
+
+function Get-CrewControlRoomReceipt([string]$Path) {
+  if (Test-Path -LiteralPath $Path -PathType Leaf) {
+    try { Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable -DateKind String -ErrorAction Stop } catch { }
+  }
+}
+
+function Get-CrewOwnedControlRoom($Receipt, [string]$Dashboard) {
+  if ($Receipt.pid -isnot [ValueType] -or $Receipt.port -isnot [ValueType] -or $Receipt.port -lt 1 -or $Receipt.port -gt 65535) { return }
+  $process = Get-CrewControlRoomProcess -ProcessId $Receipt.pid -ExpectedPort $Receipt.port -Dashboard $Dashboard
+  if ($process -and $process.StartTime.ToUniversalTime().ToString('o') -ceq $Receipt.startTime) { $process }
+}
+
+function Stop-CrewControlRoom($Process, [string]$ReceiptPath) {
+  $Process.Kill()
+  if (-not $Process.WaitForExit(2000)) { throw 'The Control Room did not stop.' }
+  Remove-Item -LiteralPath $ReceiptPath
 }
 
 function Get-CrewControlRoomShortcut {

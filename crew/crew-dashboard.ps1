@@ -27,6 +27,7 @@ param(
 
 $script:DashboardHeartbeat = 'unknown'
 $script:DashboardHeartbeatChecked = $null
+$script:DashboardBuild = Get-CrewControlRoomBuild
 
 function Get-CrewDashboardHeartbeat {
   if (-not $IsWindows) { return 'unknown' }
@@ -47,18 +48,21 @@ function Read-CrewDashboardText([string]$Path, [int]$Limit = 20000, [switch]$Tai
   $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
   if (-not $item -or $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
   try {
-    $reader = [IO.StreamReader]::new($item.FullName)
+    $stream = [IO.File]::Open($item.FullName, 'Open', 'Read', ('ReadWrite, Delete' -as [IO.FileShare]))
     try {
-      if ($Tail -and $item.Length -gt $Limit * 4) { $null = $reader.BaseStream.Seek(-$Limit * 4, 'End') }
-      if ($Tail) {
-        $text = $reader.ReadToEnd()
-        return Protect-CrewControlRoomText $text.Substring([math]::Max(0, $text.Length - $Limit))
+      $reader = [IO.StreamReader]::new($stream)
+      try { $text = Protect-CrewControlRoomText $reader.ReadToEnd() } finally { $reader.Dispose() }
+      if ($Truncated) { $Truncated.Value = $text.Length -gt $Limit }
+      if ($text.Length -le $Limit) { return $text }
+      if (-not $Tail) { return $text.Substring(0, $Limit) }
+      $start = $text.Length - $Limit
+      if ($text[$start - 1] -ne "`n") {
+        $lineEnd = $text.IndexOf("`n", $start)
+        if ($lineEnd -lt 0) { return '' }
+        $start = $lineEnd + 1
       }
-      $buffer = [char[]]::new($Limit)
-      $length = $reader.ReadBlock($buffer, 0, $buffer.Length)
-      if ($Truncated) { $Truncated.Value = $reader.Peek() -ne -1 }
-      return Protect-CrewControlRoomText ([string]::new($buffer, 0, $length))
-    } finally { $reader.Dispose() }
+      return $text.Substring($start)
+    } finally { $stream.Dispose() }
   } catch [IO.IOException] { }
 }
 
@@ -161,7 +165,8 @@ function Get-CrewDashboardState([string]$JobId, [string]$UpdateId, $Overrides) {
   $cache = $script:DashboardCache; $models = $cache.models
   $mode = Get-CrewMode -Claude $cache.claude -Codex $cache.codex -Cfg $cfg
   $tiers = [ordered]@{ local = $cfg.tiers.local.model; 'local-plus' = $cfg.tiers.'local-plus'.model }
-  $records = @(Read-CrewJobs)
+  $jobsAvailable = $false
+  $records = @(Read-CrewJobs -Available ([ref]$jobsAvailable))
   $model = Get-CrewProjectModel $records $now -UpdateId $UpdateId -Overrides $Overrides
   $jobs = @(foreach ($record in $records) { if ($record.id) { ConvertTo-CrewDashboardJob -Record $record -ProjectId ($model.jobs[$record.id] ?? 'unassigned') -Now $now -IncludeGuard } })
   $computer = Read-CrewDashboardSample system 4 | Select-Object -Last 1 | ForEach-Object { ConvertTo-CrewComputer $_ }
@@ -172,6 +177,7 @@ function Get-CrewDashboardState([string]$JobId, [string]$UpdateId, $Overrides) {
   $state = [ordered]@{
     generated = $now.ToString('o')
     version = $cfg.version
+    build = $script:DashboardBuild
     computer = $computer
     typicalMs = $typical
     limits = @{
@@ -198,7 +204,11 @@ function Get-CrewDashboardState([string]$JobId, [string]$UpdateId, $Overrides) {
     jobs = @($jobs | Sort-Object -Property { $_.startTs ?? $_.queuedTs ?? $_.endTs ?? 0 } -Descending -Stable | Select-Object -First 200)
   }
   $samples = @{ computer = $computer; local = $state.local; models = $models; system = $cache.system; network = $cache.network; heartbeat = $state.heartbeat; telemetry = Test-CrewTelemetry $cfg }
-  $state.alerts = @(Get-CrewAlert -Jobs $jobs -Projects $model.projects -Usage $state.usage -Mode $mode -Config $cfg -Samples $samples -Now $now -Dismissed $model.dismissed)
+  $observation = @{ active = @{}; available = @{} }
+  if ($jobsAvailable) { $observation.available.jobs = $true }
+  $state.alerts = @(Get-CrewAlert -Jobs $jobs -Projects $model.projects -Usage $state.usage -Mode $mode -Config $cfg -Samples $samples -Now $now -Dismissed $model.dismissed -Observation $observation)
+  Clear-CrewAlertDismissal $model.dismissed $observation
+  $script:DashboardAlertEvidence = $observation.active
   $state.projects = @(Get-CrewProjectSummary -Projects $model.projects -Jobs $jobs -Alerts $state.alerts -Now $now)
   foreach ($job in $state.jobs) {
     foreach ($field in 'encodingBroken', 'blockedSecrets', 'largeDeletes') { $job.PSObject.Properties.Remove($field) }
@@ -235,7 +245,7 @@ function Read-CrewDashboardBody($Request) {
   }
   if ($length -gt 16KB) { throw [IO.InvalidDataException]::new() }
   $text = [Text.UTF8Encoding]::new($false, $true).GetString($buffer, 0, $length)
-  $value = ConvertFrom-Json -InputObject $text -AsHashtable -Depth 8 -NoEnumerate -ErrorAction Stop
+  $value = ConvertFrom-Json -InputObject $text -AsHashtable -DateKind String -Depth 8 -NoEnumerate -ErrorAction Stop
   if ($value -isnot [Collections.IDictionary]) { throw [ArgumentException]::new() }
   return $value
 }
@@ -301,7 +311,8 @@ if ($MyInvocation.InvocationName -ne '.') {
                 if ($project) {
                   $body = (Get-CrewDashboardState -UpdateId $project -Overrides $inputObject).projects | Where-Object id -ceq $project
                 } elseif ($inputObject.Count -eq 2 -and $inputObject.id -is [string] -and $inputObject.id -cmatch "\A[a-z-]+:$($projectPattern):[0-9a-f]{12}\z" -and $inputObject.dismissed -is [bool]) {
-                  $null = Get-CrewProjectModel @(Read-CrewJobs) -AlertId $inputObject.id -Dismissed $inputObject.dismissed
+                  $evidence = if ($script:DashboardAlertEvidence) { $script:DashboardAlertEvidence[$inputObject.id] }
+                  $null = Get-CrewProjectModel @(Read-CrewJobs) -AlertId $inputObject.id -Dismissed $inputObject.dismissed -Evidence $evidence
                   $body = @{ ok = $true }
                 } else { throw [ArgumentException]::new() }
               }

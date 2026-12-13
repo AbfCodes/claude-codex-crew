@@ -235,6 +235,8 @@ function Get-CrewDashboardAnalytics {
   $cutoff = Get-CrewAnalyticsCutoff $Since $now
   $cacheCutoff = $now.AddSeconds(-60).ToUnixTimeMilliseconds()
   $cacheKey = "$Since/$ProjectId"
+  $records = @(Read-CrewJobs)
+  $projectModel = Get-CrewProjectModel $records
   $cached = $script:CrewDashboardAnalyticsCache[$cacheKey]
   if ($cached.generatedTs -gt $cacheCutoff) { return $cached }
   foreach ($key in @($script:CrewDashboardAnalyticsCache.Keys)) {
@@ -242,8 +244,6 @@ function Get-CrewDashboardAnalytics {
   }
   $historyCutoff = [math]::Min($cutoff, $now.AddDays(-30).ToUnixTimeMilliseconds())
   $events = @(Read-CrewAnalyticsStream 'events' $historyCutoff)
-  $records = @(Read-CrewJobs)
-  $projectModel = Get-CrewProjectModel $records
   $history = @(Get-CrewAnalyticsJob $events $records | Where-Object {
     $_.ts -ge $historyCutoff -and (-not $ProjectId -or ($projectModel.jobs[$_.id] ?? 'unassigned') -ceq $ProjectId)
   })

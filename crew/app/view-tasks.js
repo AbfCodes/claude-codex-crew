@@ -2,18 +2,35 @@ import { block, button, chip, empty, heading, search, select, table, taskRow } f
 import { countFiles, h, jobDuration, jobGroup, jobName, jobTime, matches, num, projectName, readable, timestamp, worker } from './lib.js';
 
 const groups = { all: 'All', running: 'Running', waiting: 'Waiting', review: 'Needs review', problems: 'Problems', finished: 'Finished' };
+const taskFilters = ['provider', 'tier', 'category', 'session'];
+const matchesTask = (query, job, byId) => matches(query, jobName(job), job.id, byId.get(job.projectId)?.name);
 const basic = [['status', 'Status', jobGroup], ['name', 'Task', jobName], ['project', 'Project', job => job.projectId], ['worker', 'Worker', job => worker(job.provider)],
   ['when', 'When', job => timestamp(jobTime(job)) || 0], ['duration', 'Duration', jobDuration], ['files', 'Files changed', countFiles]];
 const advanced = [['id', 'ID', job => job.id], ['tier', 'Tier / model', job => `${job.tier ?? ''} ${job.model ?? ''}`],
   ['verdict', 'Verdict', job => job.verdict?.result], ['tokens', 'Tokens', job => job.tokens]];
 const compare = (left, right) => typeof left === 'number' && typeof right === 'number' ? left - right : String(left ?? '').localeCompare(String(right ?? ''));
 
+export function keepTaskFilters(params, jobs, byId, advanced) {
+  for (const key of taskFilters) {
+    if (!jobs.some(job => job[key] === params.get(key))) params.delete(key);
+  }
+  const status = params.get('status');
+  if (status !== 'all' && !jobs.some(job => jobGroup(job) === status)) params.delete('status');
+  const query = params.get('q');
+  if (query && !jobs.some(job => matchesTask(query, job, byId))) params.delete('q');
+  const filters = advanced ? taskFilters : ['provider'];
+  const count = jobs.filter(job => (!params.get('q') || matchesTask(params.get('q'), job, byId)) &&
+    (!params.has('status') || status === 'all' || jobGroup(job) === status) &&
+    filters.every(key => !params.has(key) || params.get(key) === job[key])).length;
+  if (count <= 50 || !(Number(params.get('limit')) > 50)) params.delete('limit');
+}
+
 export function viewTasks(ctx) {
   const query = ctx.params.get('q') ?? '';
   const status = ctx.params.get('status') ?? 'all';
-  const filters = ctx.advanced ? ['provider', 'tier', 'category', 'session'] : ['provider'];
+  const filters = ctx.advanced ? taskFilters : ['provider'];
   const labels = { provider: 'Worker', tier: 'Tier', category: 'Category', session: 'Session' };
-  const filtered = ctx.jobs.filter(job => matches(query, jobName(job), job.id, ctx.byId.get(job.projectId)?.name) &&
+  const filtered = ctx.jobs.filter(job => matchesTask(query, job, ctx.byId) &&
     filters.every(key => !ctx.params.get(key) || ctx.params.get(key) === job[key]));
   const grouped = !ctx.projectId && (ctx.params.get('group') ? ctx.params.get('group') === 'project' : new Set(ctx.jobs.map(job => job.projectId)).size > 1);
   const showProject = !ctx.projectId && !grouped;

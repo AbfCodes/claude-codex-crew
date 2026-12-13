@@ -33,9 +33,9 @@ The Control Room is the crew's telemetry app. This document records what was wro
 
 **Projects organise themselves.** A project is a repository, not a folder:
 
-1. Folders with the same `origin` remote are one project with several locations (clones and worktrees).
+1. Folders with the same `origin` remote are one project with several locations (clones and worktrees). Remote identity ignores credentials and letter case, but preserves nondefault ports.
 2. Otherwise the folder is the project. Two folders that share a name stay separate and show their parent folder.
-3. A deleted folder joins a project only when both its folder name and session label match exactly one known project. Otherwise it stays separate as an archived project.
+3. A job keeps the project recorded at creation or first assignment, even if another repository later uses its path. For older jobs with no stored identity, use the current origin if the folder exists. If it is gone, use an unambiguous recorded location or an exact and unique folder-name and session match; otherwise keep it separate. Only the current owner of a reused path shows it as existing.
 
 Name, purpose, owner, technology and colour get defaults from the repository. You can override them in the app (`projects.json` in the crew folder), and a repository can ship shared defaults in the `project` block of its `.crew.json`. App overrides win.
 
@@ -59,6 +59,7 @@ Everything the first version returned, with these changes: `jobs` holds up to 20
 
 ```
 version            "0.3.0"
+build              12-character hash of the server's scripts and app files, computed at startup
 computer           latest system snapshot: {ts, cpuPct, ramUsedMB, ramTotalMB, gpuUtilPct, vramUsedMB, vramTotalMB, gpuTempC, diskFreeGB, onAC, batteryPct}
 limits             {maxConcurrent, maxLocalConcurrent, hardPerDay, hardToday, claudeSaverAt, claudeCriticalAt, codexSaverAt, codexStopAt}
 typicalMs          {"<tier>": median duration of done jobs, ...}
@@ -98,7 +99,7 @@ jobIds      [id]     count     sinceTs    dismissed  true | false
 
 ### `GET /api/job?id=<id>`
 
-`{job, brief, result, patch, patchTruncated, log, errors, analysis, slowCauses}`. `job` is the projected job. Text is capped: brief and result 20,000 characters, patch 200,000, `log` and `errors` the last 20,000. `analysis` is the result of `Get-CrewJobAnalysis` without `job`. 404 for an unknown ID, 400 for a malformed one.
+`{job, brief, result, patch, patchTruncated, log, errors, analysis, slowCauses}`. `job` is the projected job. Credential values are masked before text is capped: brief and result 20,000 characters, patch 200,000, `log` and `errors` the last 20,000, excluding a partial first line. `analysis` is the result of `Get-CrewJobAnalysis` without `job`. 404 for an unknown ID, 400 for a malformed one.
 
 ### `GET /api/analytics?since=<n>h|<n>d[&project=<id>]`
 
@@ -114,7 +115,7 @@ Body: any of `name`, `description`, `owner`, `environment`, `priority`, `color`,
 
 ### `POST /api/alerts/dismiss`
 
-Body: `{id, dismissed: true|false}`. Returns `{ok: true}`.
+Body: `{id, dismissed: true|false}`. Returns `{ok: true}`. State clears a dismissal after a successful reading shows its condition is gone, so a recurrence is visible again. Unavailable readings do not clear dismissals.
 
 Both POST routes need `Content-Type: application/json`, an `X-Crew-App: 1` header, an `Origin` equal to the server's own, and a body of at most 16 KiB; otherwise 400, 403, 413 or 415. Other paths answer 405 to POST.
 

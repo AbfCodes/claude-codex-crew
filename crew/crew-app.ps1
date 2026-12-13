@@ -11,7 +11,10 @@ $receiptPath = Join-Path $PSScriptRoot 'locks' 'control-room.json'
 function Get-CrewControlRoomStatus {
   try {
     $state = Invoke-RestMethod -Uri "$url/api/state" -NoProxy -MaximumRedirection 0 -ConnectionTimeoutSeconds 2 -OperationTimeoutSeconds 2
-    if ($state.PSObject.Properties['projects'] -and $state.version) { return 'ready' }
+    if ($state.PSObject.Properties['projects'] -and $state.version) {
+      if ($state.build -ceq $build) { return 'ready' }
+      return 'older'
+    }
     if (-not $state.PSObject.Properties['projects'] -and ($state.version -or ($state.PSObject.Properties['jobs'] -and $state.PSObject.Properties['dispatcher']))) { return 'older' }
     return 'other'
   } catch { return 'unavailable' }
@@ -22,19 +25,6 @@ function Test-CrewControlRoomPort {
   try { return ($socket.ConnectAsync('127.0.0.1', $Port).Wait(500) -and $socket.Connected) }
   catch { return $false }
   finally { $socket.Dispose() }
-}
-
-function Get-CrewControlRoomProcess([int]$ProcessId, [int]$ExpectedPort = $Port) {
-  if ($ProcessId -le 0) { return }
-  $process = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
-  if (-not $process -or $process.ProcessName -ne 'pwsh') { return }
-  if ($IsWindows) {
-    $command = (Get-CimInstance -ClassName Win32_Process -Filter "ProcessId=$ProcessId").CommandLine
-  } elseif ($IsLinux -and [IO.File]::Exists("/proc/$ProcessId/cmdline")) {
-    $command = [IO.File]::ReadAllText("/proc/$ProcessId/cmdline").Replace([string][char]0, ' ')
-  } else { $command = & ps -ww -p $ProcessId -o command= }
-  $quoted = [regex]::Escape($dashboard)
-  if ($command -match "\s-File\s+['\x22]?$quoted['\x22]?\s+-Port\s+$ExpectedPort\s*$") { $process }
 }
 
 function Open-CrewControlRoom {
@@ -71,26 +61,29 @@ function Open-CrewControlRoom {
 try {
   $lock = Enter-CrewLock -Name 'control-room' -TimeoutMs 16000
   try {
-    $receipt = if (Test-Path -LiteralPath $receiptPath -PathType Leaf) {
-      try { Get-Content -LiteralPath $receiptPath -Raw | ConvertFrom-Json -AsHashtable -DateKind String -ErrorAction Stop } catch { }
-    }
+    $receipt = Get-CrewControlRoomReceipt $receiptPath
     if ($Stop) {
-      $owned = if ($receipt.port -eq $Port -and $receipt.pid -is [ValueType]) { Get-CrewControlRoomProcess $receipt.pid }
-      if (-not $owned -or $owned.StartTime.ToUniversalTime().ToString('o') -cne $receipt.startTime) {
+      $owned = if ($receipt.port -eq $Port) { Get-CrewOwnedControlRoom $receipt $dashboard }
+      if (-not $owned) {
         Write-Output "No Control Room started by crew app is recorded on port $Port."
       } else {
-        $owned.Kill(); $null = $owned.WaitForExit(2000)
-        Remove-Item -LiteralPath $receiptPath
+        Stop-CrewControlRoom $owned $receiptPath
         Write-Output 'Stopped the Control Room.'
       }
       exit 0
     }
+    $build = Get-CrewControlRoomBuild
     $status = Get-CrewControlRoomStatus
-    if ($status -eq 'older') { throw 'An older Control Room is running. Stop it with Ctrl+C in the terminal that started it, then run crew app again.' }
+    if ($status -eq 'older') {
+      $owned = if ($receipt.port -eq $Port) { Get-CrewOwnedControlRoom $receipt $dashboard }
+      if (-not $owned) { throw 'An older Control Room is running. Stop it with Ctrl+C in the terminal that started it, then run crew app again.' }
+      Stop-CrewControlRoom $owned $receiptPath
+      $status = 'unavailable'
+    }
     if ($status -ne 'ready') {
       if ($status -eq 'other' -or (Test-CrewControlRoomPort)) { throw "Port $Port is already in use. Choose another port with crew app -Port <port>." }
-      $other = if ($receipt.port -and $receipt.port -ne $Port) { Get-CrewControlRoomProcess $receipt.pid $receipt.port }
-      if ($other -and $other.StartTime.ToUniversalTime().ToString('o') -ceq $receipt.startTime) {
+      $other = if ($receipt.port -and $receipt.port -ne $Port) { Get-CrewOwnedControlRoom $receipt $dashboard }
+      if ($other) {
         throw "Stop the existing Control Room with crew app -Port $($receipt.port) -Stop before starting another."
       }
       $timer = [Diagnostics.Stopwatch]::StartNew()
@@ -99,8 +92,8 @@ try {
       do {
         $server = if ($IsWindows) {
           Get-CimInstance -ClassName Win32_Process -Filter "ParentProcessId=$launcherPid AND Name='pwsh.exe'" |
-            ForEach-Object { Get-CrewControlRoomProcess $_.ProcessId } | Select-Object -First 1
-        } else { Get-CrewControlRoomProcess $launcherPid }
+            ForEach-Object { Get-CrewControlRoomProcess -ProcessId $_.ProcessId -ExpectedPort $Port -Dashboard $dashboard } | Select-Object -First 1
+        } else { Get-CrewControlRoomProcess -ProcessId $launcherPid -ExpectedPort $Port -Dashboard $dashboard }
         if ($server -and (Get-CrewControlRoomStatus) -eq 'ready' -and -not $server.HasExited) { $ready = $true; break }
         Start-Sleep -Milliseconds 100
       } while ($timer.ElapsedMilliseconds -lt 13000)
