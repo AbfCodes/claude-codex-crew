@@ -1,0 +1,7 @@
+{
+  "name": "Crew Control Room",
+  "short_name": "Control Room",
+  "start_url": "/",
+  "display": "standalone",
+  "icons": [{ "src": "/app/icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}

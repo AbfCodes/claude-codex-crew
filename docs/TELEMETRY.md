@@ -50,9 +50,9 @@ This generates a weekly value report showing jobs by provider, usage against you
 
 This creates a redacted bundle you can share when asking for help. It keeps only numbers, model names and fixed labels such as tier and status; names, paths and reasons are left out.
 
-### Control Room dashboard with crew dashboard -Open
+### Control Room with crew app
 
-The Control Room has an Analytics section showing the same charts as the CLI tools, for the last day, week or month.
+The Insights page shows the same numbers as the CLI tools for the last day, week or month, for all projects or one. Advanced mode adds every chart, the model scorecard and the event log. Computer and network readings are always shared by all projects.
 
 ## How the crew learns what local models are good at
 

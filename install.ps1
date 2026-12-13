@@ -69,6 +69,18 @@ foreach ($f in Get-ChildItem -LiteralPath (Join-Path $src 'crew') -File) {
 }
 
 . (Join-Path $crew 'crew-lib.ps1')
+$sourceApp = Join-Path $src 'crew' 'app'
+$installedApp = Join-Path $crew 'app'
+if ((Test-Path -LiteralPath $sourceApp -PathType Container) -or (Test-Path -LiteralPath $installedApp -PathType Container)) {
+  $null = [IO.Directory]::CreateDirectory($installedApp)
+  if ((Get-Item -LiteralPath $installedApp).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'The installed app folder must not be a link.' }
+  $shipped = @(Get-ChildItem -LiteralPath $sourceApp -File -ErrorAction SilentlyContinue)
+  foreach ($file in Get-ChildItem -LiteralPath $installedApp -File) {
+    if ($file.Name -cnotin $shipped.Name) { Remove-Item -LiteralPath $file.FullName }
+  }
+  foreach ($file in $shipped) { Copy-Item -LiteralPath $file.FullName -Destination $installedApp -Force }
+}
+Install-CrewControlRoomShortcut $crew
 $cfg = Read-CrewConfig
 if (Get-Command ollama -CommandType Application -ErrorAction SilentlyContinue) {
   $models = Test-OllamaReady $cfg
@@ -159,9 +171,9 @@ if ($IsWindows) {
   Write-Host -Object "Add to your shell profile: alias crew='pwsh -NoProfile -File $entry'"
 }
 Write-Host 'Done. Check it with:' -ForegroundColor Green
+Write-Host -Object '  crew app'
 Write-Host -Object '  crew status'
 Write-Host -Object '  crew jobs -Watch'
-Write-Host -Object '  crew dashboard -Open'
 Write-Host 'New Claude Code sessions pick up the rules automatically.'
 & (Join-Path $crew 'crew-doctor.ps1')
 exit 0

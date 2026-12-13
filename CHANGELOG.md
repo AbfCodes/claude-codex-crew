@@ -4,10 +4,20 @@
 
 ### Added
 
+- Rebuild the Control Room as an app with its own window: `crew app` starts it in the background and opens it, `crew app -Stop` stops it, and the Windows installer adds a Start menu shortcut.
+- Organise work by project. Clones and worktrees of one repository are one project, with a name, purpose, owner, environment, priority, health and dependencies that you can edit in the app or share in the `project` block of `.crew.json`.
+- Add Simple and Advanced modes, alerts with a next step, a task panel with timeline, changes and logs, an event log, a project switcher and a command palette.
+- Serve `/api/job`, `/api/events` and project-filtered `/api/analytics`; state now includes projects and alerts.
 - Give local workers read, edit and create file tools limited to the job folder, because Codex's own patch tool does not work through Ollama.
+
+### Changed
+
+- Serve the Control Room from files under a strict content security policy. Its only writes are project details and dismissed alerts.
+- Count an endpoint as reachable when it answers with any HTTP status below 500.
 
 ### Fixed
 
+- Keep the last known Codex usage when Codex logs an empty reading after reaching its limit.
 - Pass a single option such as `crew dashboard -Open` to its command whole instead of letter by letter.
 - Send a job to Codex instead of refusing it when local-first routing picks a model that is not installed.
 - Tell Codex the real context window of local models, and stop asking workers for an encoding Windows PowerShell does not have.

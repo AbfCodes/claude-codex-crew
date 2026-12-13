@@ -102,7 +102,7 @@ Dependable on every platform, extensible by others.
 - **Not started** · Full macOS and Linux parity, tested daily
 - **Not started** · Plugin SDK for third-party agents
 - **Not started** · Documentation site and examples
-- **Not started** · Multi-project dashboard
+- **Done** · Multi-project dashboard
 
 ## Beyond · Ideas (exploring)
 

@@ -12,6 +12,7 @@ $commands = @{
   doctor = 'crew-doctor.ps1'
   init = 'crew-init.ps1'
   dashboard = 'crew-dashboard.ps1'
+  app = 'crew-app.ps1'
   verdict = 'codex-jobs.ps1'
   analyze = 'crew-analyze.ps1'
 }
@@ -40,6 +41,7 @@ Usage: crew <subcommand> [args]
   doctor [-Fix]           Diagnose the installation or apply safe fixes
   init [-Path <repo>] [-Force]  Create a starter .crew.json in the git root
   dashboard [-Open]       Start the local dashboard
+  app [-Stop]             Open or stop the Control Room
   verdict <id> -Result r  Record a review verdict (accepted, accepted-with-fixes, rejected)
   analyze [args]          Timings, slow-job causes, -Job, -Scorecard, -Weekly, -Export
   version                 Print the installed version

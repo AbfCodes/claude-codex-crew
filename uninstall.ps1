@@ -13,8 +13,20 @@ $claudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-
 $crew = Join-Path $claudeDir 'codex-crew'
 $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
 
+. (Join-Path $PSScriptRoot 'crew' 'crew-lib.ps1')
+$receiptPath = Join-Path $crew 'locks' 'control-room.json'
+if (Test-Path -LiteralPath $receiptPath -PathType Leaf) {
+  $script:CrewDir = $crew
+  $roomLock = Enter-CrewLock -Name 'control-room' -TimeoutMs 16000
+  try {
+    $owned = Get-CrewOwnedControlRoom (Get-CrewControlRoomReceipt $receiptPath) (Join-Path $crew 'crew-dashboard.ps1')
+    if ($owned) { Stop-CrewControlRoom $owned $receiptPath }
+  } finally { Exit-CrewLock $roomLock }
+}
+if ($IsWindows) {
+  Uninstall-CrewControlRoomShortcut $crew
+}
 if ($IsWindows -and $env:LOCALAPPDATA) {
-  . (Join-Path $PSScriptRoot 'crew' 'crew-lib.ps1')
   $shim = Join-Path $env:LOCALAPPDATA 'Microsoft' 'WindowsApps' 'crew.cmd'
   if ((Test-Path -LiteralPath $shim -PathType Leaf) -and [IO.File]::ReadAllText($shim) -ceq (Get-CrewShimText -CrewPath $crew)) {
     Remove-Item -LiteralPath $shim
@@ -50,7 +62,11 @@ if (Test-Path -LiteralPath $settingsFile) {
   }
 }
 if ($RemoveFiles -and (Test-Path -LiteralPath $crew)) {
-  Remove-Item -LiteralPath $crew -Recurse -Force
+  $target = Get-Item -LiteralPath $crew -Force
+  if (-not $target.PSIsContainer -or $target.FullName -ne [IO.Path]::GetFullPath($crew) -or ($target.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+    throw "Refusing to remove an unexpected crew directory: $crew"
+  }
+  Remove-Item -LiteralPath $target.FullName -Recurse -Force
   Write-Host "Deleted $crew"
 }
 Write-Host 'Uninstalled. Codex CLI and its settings are untouched.'

@@ -167,9 +167,13 @@ The dispatcher makes a best-effort scheduling pass, not a reservation. The runne
 
 ## Control Room
 
-`crew-dashboard.ps1` serves a self-contained page at `GET /` and a non-cached snapshot at `GET /api/state`. It reads existing usage snapshots/session logs, crew configuration, run records, dispatcher status and log tail, and open handoffs. Usage and routing use the shared crew helpers. Ollama is probed only on loopback, without a proxy or redirects, and the Windows heartbeat registration check is cached for one minute.
+[CONTROL-ROOM.md](CONTROL-ROOM.md) holds the design and the full server contract. `crew-dashboard.ps1` serves the files in `crew/app/` from a fixed list and a non-cached snapshot at `GET /api/state`. `crew-projects-lib.ps1` groups jobs into projects, derives health and alerts, and keeps project details and dismissed alerts in `projects.json`. `crew-app.ps1` starts the server without a window, records it in `locks/control-room.json` and opens the app window. It reads existing usage snapshots/session logs, crew configuration, run records, dispatcher status and log tail, and open handoffs. Usage and routing use the shared crew helpers. Ollama is probed only on loopback, without a proxy or redirects, the Windows heartbeat registration check is cached for one minute, and usage readings for ten seconds.
 
-`GET /api/state?job=<id>` adds the selected run's `brief.md` and `result.md` (up to 20,000 characters each) only for an existing, exact-format ID. No route changes crew state. The default listener is `127.0.0.1:4777`; `-BindAddress ::1` selects IPv6 loopback. There are no wildcard bindings, and the handler rejects non-loopback endpoints and unexpected `Host` headers.
+Jobs store their `projectKey` at creation. The registry preserves job-to-project assignments after run folders are pruned, until the job ID's date falls outside telemetry retention (30 days by default). Git origin probes time out after three seconds, run outside the registry lock, and are cached per path for five minutes even after a failure.
+
+`GET /api/state?job=<id>` adds the selected run's `brief.md` and `result.md` (up to 20,000 characters each) only for an existing, exact-format ID. The write endpoints are `POST /api/projects/<id>` and `POST /api/alerts/dismiss`, which need a same-origin request with the `X-Crew-App` header and change only `projects.json`. State also clears dismissals after confirmed recovery. The default listener is `127.0.0.1:4777`; `-BindAddress ::1` selects IPv6 loopback. There are no wildcard bindings, and the handler rejects non-loopback endpoints and unexpected `Host` headers.
+
+The launcher compares the server's startup build hash with the installed files. On a mismatch it restarts only a server it owns. The launcher and uninstaller share the PID, command-line and start-time checks before stopping a server.
 
 ## Telemetry
 
@@ -187,7 +191,7 @@ Diff statistics come from bounded `git diff --numstat` calls with external diff 
 
 `crew verdict` (`codex-jobs.ps1 -Verdict`) writes `verdict {result, reason, testsPassed, ts}` to a finished job's `job.json` and a `job.reviewed` event without the reason. The scorecard groups by model and category over verdicted jobs: acceptance (accepted plus accepted-with-fixes), clean acceptance (accepted), guard violations per job (`outOfScope` plus `bomStripped`), escalation rate (a `fallbackFrom` to a stronger tier), median time and tokens/sec, and a verdict from `scorecard.minJobs`, `reliableCleanPct` and `reviewPct`, compared with integer counts. With `routing.useScorecard`, the runner checks the local tier's model and the job's category at submission; `avoid` routes to `bulk` (from `local`) or `standard` (from `local-plus`) with routing reason `scorecard-avoid`.
 
-The Control Room serves `GET /api/analytics?since=24h|7d|30d` (1 hour to 90 days), cached for 60 seconds per range, with downsampled series, slow jobs and the scorecard; the page draws it as inline SVG. Exports keep numbers, fixed labels and configured model names only.
+The Control Room serves `GET /api/analytics?since=24h|7d|30d` (1 hour to 90 days), cached for 60 seconds per range and project, with downsampled series, slow jobs and the scorecard; the page draws it as inline SVG. Exports keep numbers, fixed labels and configured model names only.
 
 ## Job states
 
@@ -223,7 +227,7 @@ After output guards, the runner checks added lines in the saved patch or the dif
 ```mermaid
 classDiagram
     class Job {
-      id, name, session, repo, gitTop
+      id, name, session, repo, gitTop, projectKey
       mode, tier, provider, fallbackFrom, routingReason, noLocal
       model, effort, timeoutMin, timeoutRequested, escalate, base
       status, reason, queuedAt, started, ended, durationSec
@@ -342,6 +346,8 @@ Only the runner uses this full exit-code table. The dispatcher exits `0` when an
 | `crew/crew-lib.ps1` | Shared state, usage, routing, locking, model and process helpers. |
 | `crew/crew.ps1` | The `crew` entry point forwards arguments and exit codes to the individual scripts. |
 | `crew/crew-doctor.ps1` | `crew doctor` checks install and runtime state without changing it unless `-Fix` is passed. |
+| `crew/crew-app.ps1`, `crew/app/` | `crew app` starts the Control Room server and opens its window; the folder holds the interface. |
+| `crew/crew-projects-lib.ps1` | Project registry, health and alerts for the Control Room. |
 | `crew/crew-init.ps1` | `crew init` detects the project stack and writes a starter `.crew.json` at the git root. |
 | `crew/codex-task.ps1` | `crew run`: admission, execution and artifact collection. |
 | `crew/codex-dispatch.ps1` | Background queue polling and runner launch. |
