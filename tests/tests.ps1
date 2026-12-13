@@ -1,7 +1,7 @@
 # End-to-end tests for the crew scripts. Use run.sh or run.ps1 to set up an isolated home folder.
 param([string]$Pkg)
 $ErrorActionPreference = 'Continue'
-$expectedChecks = if ($IsWindows) { 265 } else { 262 }
+$expectedChecks = if ($IsWindows) { 270 } else { 267 }
 $pass = 0; $fail = 0
 $checksRun = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
@@ -1096,7 +1096,8 @@ $analyticsEvents = @(
   @{ ts = $analyticsTs; jobId = $analyticsId; type = 'job.started'; tier = 'hard'; provider = 'codex'; model = $analyticsModel },
   @{ ts = $analyticsTs + 500; jobId = $analyticsId; type = 'phase.end'; name = 'worker_run'; durationMs = 500 },
   @{ ts = $analyticsTs + 1000; jobId = $analyticsId; type = 'job.ended'; category = 'research'; totalMs = 1000;
-    queueWaitMs = 125; tokensPerSec = 20; brief = $marker; resultText = $marker; name = $marker },
+    status = 'done'; queueWaitMs = 125; tokensPerSec = 20; tokens = 10; filesChanged = 2; brief = $marker; resultText = $marker; name = $marker },
+  @{ ts = $analyticsTs + 2000; jobId = $analyticsId; type = 'job.reviewed'; result = 'accepted-with-fixes' },
   @{ ts = $analyticsTs; jobId = "$analyticsId-slow"; type = 'job.started'; tier = 'hard'; provider = 'codex'; model = $analyticsModel },
   @{ ts = $analyticsTs + 1000; jobId = "$analyticsId-slow"; type = 'job.ended'; totalMs = 1000; queueWaitMs = 40000 }
 )
@@ -1184,7 +1185,7 @@ try {
     Check 'job API redacts before clipping and drops a partial tail line' ($preview.brief.Length -eq 20000 -and $preview.brief -match 'TOKEN=' -and $preview.brief -notmatch 'starts-before-boundary|cccccccc' -and $preview.log.StartsWith('before preview') -and $preview.log.Length -le 20000)
     $analyticsResponse = Invoke-WebRequest -Uri "$dashboardUrl/api/analytics?since=7d" @dashboardWeb
     $analytics = ConvertFrom-Json -InputObject $analyticsResponse.Content -AsHashtable
-    $keys = 'since', 'generatedTs', 'project', 'daily', 'durations', 'phases', 'queueWait', 'tokensPerSec', 'system', 'jobMarkers', 'network', 'bandwidth', 'slowJobs', 'scorecard'
+    $keys = 'since', 'generatedTs', 'project', 'daily', 'durations', 'phases', 'queueWait', 'tokensPerSec', 'system', 'jobMarkers', 'network', 'bandwidth', 'slowJobs', 'scorecard', 'members', 'reviews'
     Check 'dashboard analytics serves the complete JSON shape without caching or private text' (
       $analyticsResponse.StatusCode -eq 200 -and $analyticsResponse.Headers['Content-Type'] -match '^application/json' -and
       $analyticsResponse.Headers['Cache-Control'] -contains 'no-store' -and $analytics.Keys.Count -eq $keys.Count -and
@@ -1213,7 +1214,12 @@ try {
     Check 'project analytics exclude jobs outside the project but retain computer data' ($scoped.project -eq $dashboardJob.projectId -and $analyticsId -notin $scoped.jobMarkers.jobId -and 'dashboard.invalid' -in $scoped.network.host)
     $events = Invoke-RestMethod -Uri "$dashboardUrl/api/events?since=7d&project=$prunedProject&job=$analyticsId&limit=1" @dashboardWeb
     $prunedAnalytics = Invoke-RestMethod -Uri "$dashboardUrl/api/analytics?since=7d&project=$prunedProject" @dashboardWeb
-    Check 'events and analytics retain the project for a pruned run' ($events.total -eq 3 -and $events.truncated -and $events.events.Count -eq 1 -and $events.events[0].projectId -eq $prunedProject -and $events.events[0].type -eq 'job.ended' -and $analyticsId -in $prunedAnalytics.jobMarkers.jobId)
+    Check 'events and analytics retain the project for a pruned run' ($events.total -eq 4 -and $events.truncated -and $events.events.Count -eq 1 -and $events.events[0].projectId -eq $prunedProject -and $events.events[0].type -eq 'job.reviewed' -and $analyticsId -in $prunedAnalytics.jobMarkers.jobId)
+    $prunedMember = $prunedAnalytics.members | Where-Object model -eq $analyticsModel
+    Check 'crew figures count a pruned run once and only in its project' ($prunedMember.tasks -eq 1 -and $prunedMember.done -eq 1 -and
+      $prunedMember.tokens -eq 10 -and $prunedMember.workMs -eq 1000 -and $prunedMember.filesChanged -eq 2 -and $analyticsModel -notin $scoped.members.model)
+    Check 'crew reviews follow the project and verdict time' ($prunedAnalytics.reviews.acceptedWithFixes -eq 1 -and
+      $scoped.reviews.acceptedWithFixes -eq 0 -and $short.reviews.acceptedWithFixes -eq 0)
     foreach ($badSince in 'bogus', '0h', '91d', '2161h') {
       $badAnalytics = Invoke-WebRequest -Uri "$dashboardUrl/api/analytics?since=$badSince" -SkipHttpErrorCheck @dashboardWeb
       Check "dashboard analytics rejects since=$badSince" ($badAnalytics.StatusCode -eq 400 -and $badAnalytics.Content -eq 'Bad since')
@@ -1327,6 +1333,24 @@ foreach ($id in $expectedCauses.Keys) {
 }
 . (Join-Path $crew 'crew-analyze-lib.ps1')
 $fixtureRows = @(Get-CrewAnalyticsJob @(Read-CrewAnalyticsStream 'events'))
+$memberRecords = @(
+  @{ id = 'crew-old'; model = 'cloud'; tier = 'hard'; status = 'done'; started = 1200; ended = 2000; durationSec = 0.8; tokens = 100; verdict = @{ result = 'accepted' } },
+  @{ id = 'crew-timeout'; provider = 'ollama'; model = 'local'; tier = 'local'; status = 'timeout'; started = 1200; ended = 2200; durationSec = 1; tokens = 25 },
+  @{ id = 'crew-failed'; provider = 'ollama'; model = 'local'; tier = 'local'; status = 'failed'; started = 1200; ended = 1800; durationSec = 0.6; tokens = 15 },
+  @{ id = 'crew-lost'; provider = 'ollama'; model = 'local'; tier = 'local'; status = 'running'; started = 1500 },
+  @{ id = 'crew-running'; provider = 'ollama'; model = 'local'; tier = 'local'; status = 'running'; started = 2500; runnerPid = [Environment]::ProcessId },
+  @{ id = 'crew-queued'; provider = 'ollama'; model = 'local'; tier = 'local'; status = 'queued'; queuedAt = 1500 }
+)
+$memberRows = @(Get-CrewAnalyticsJob @() $memberRecords)
+$figures = @(Get-CrewMemberFigure -Jobs $memberRows -Records $memberRecords -Cutoff 1000 -Now 3000)
+$cloudFigure = $figures | Where-Object { $_.provider -eq 'codex' -and $_.tier -eq 'hard' }
+$localFigure = $figures | Where-Object { $_.provider -eq 'ollama' -and $_.tier -eq 'local' }
+Check 'crew members group by provider, model and tier and default old jobs to Codex' ($figures.Count -eq 2 -and
+  $cloudFigure.model -eq 'cloud' -and $cloudFigure.tasks -eq 1 -and $cloudFigure.accepted -eq 1 -and $localFigure.model -eq 'local')
+Check 'crew members group failed, timed-out and stale running jobs and include active jobs' ($localFigure.tasks -eq 5 -and
+  $localFigure.failed -eq 3 -and $localFigure.running -eq 1 -and $localFigure.queued -eq 1)
+Check 'crew members sum tokens and work time and report typical time' ($cloudFigure.tokens -eq 100 -and $cloudFigure.workMs -eq 800 -and
+  $localFigure.tokens -eq 40 -and $localFigure.workMs -eq 2100 -and $localFigure.medianMs -eq 600)
 Check 'summary reports timing and requeue rate' ($summary.tiers.review.median -eq 1000 -and $summary.tiers.review.p90 -gt 1000 -and $summary.requeueRate -gt 0)
 Check 'only queues after a start count as requeues' (-not ($fixtureRows | Where-Object id -eq 'fixture-queue').requeued -and
   ($fixtureRows | Where-Object id -eq 'fixture-lock').requeued)

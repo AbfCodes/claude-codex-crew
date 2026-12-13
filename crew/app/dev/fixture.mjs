@@ -26,9 +26,9 @@ const projectSeeds = [
 const titles = ['Brand and policy pages', 'Check the export format', 'Fix keyboard navigation', 'Document the onboarding flow', 'Review import validation',
   'Refresh the sample data', 'Trace a slow request', 'Tidy the settings labels', 'Verify the release checklist', 'Update the integration tests',
   'Make the activity list easier to scan', 'Compare the nightly reports', 'Check error messages', 'Prepare release notes', 'Audit the mobile layout'];
-const providers = ['codex', 'claude', 'ollama'];
+const providers = ['codex', 'codex', 'ollama'];
 const tiers = ['normal', 'hard', 'local-plus'];
-const models = ['gpt-5.4', 'claude-sonnet', 'crew-qwen'];
+const models = ['gpt-5.4-mini', 'gpt-5.4', 'crew-qwen'];
 const statuses = ['running', 'failed', 'refused', 'queued', 'done', 'done', 'done', 'timeout', 'lost', 'done', 'done', 'done', 'starting', 'canceled', 'done'];
 const reasons = { failed: 'The output guard found a file outside the brief. Narrow the requested files and try again.', refused: 'No worker was available for this tier. Wait for the allowance to reset or select another tier.',
   queued: 'All worker slots are busy.', timeout: 'The worker reached its time limit. Split this task into smaller steps before retrying.', lost: 'The worker stopped responding. Check the background helpers before retrying.', canceled: 'Work was canceled before a result was saved.' };
@@ -168,10 +168,27 @@ function detail(job) {
 }
 
 function analytics(now, since, cutoff, projectId) {
-  const selected = jobs.filter(job => jobStamp(job) >= cutoff && (!projectId || projectId === job.projectId));
+  const scoped = jobs.filter(job => !projectId || projectId === job.projectId);
+  const selected = scoped.filter(job => jobStamp(job) >= cutoff);
   const done = selected.filter(job => job.status === 'done');
   const keys = projectId ? [projectId] : [...projects.keys()];
+  const verdictCount = rows => ({ accepted: rows.filter(job => job.verdict?.result === 'accepted').length,
+    acceptedWithFixes: rows.filter(job => job.verdict?.result === 'accepted-with-fixes').length,
+    rejected: rows.filter(job => job.verdict?.result === 'rejected').length });
+  const reviewed = scoped.filter(job => job.verdict?.ts >= cutoff && job.verdict.ts <= now);
+  const members = tiers.flatMap((tier, index) => {
+    const rows = scoped.filter(job => job.tier === tier && (job.endTs ?? job.startTs ?? job.queuedTs) >= cutoff);
+    if (!rows.length) return [];
+    const running = rows.filter(job => ['running', 'starting'].includes(job.status));
+    const times = rows.map(job => running.includes(job) ? now - job.startTs : elapsedMs(job));
+    return [{ provider: providers[index], model: models[index], tier, tasks: rows.length, running: running.length,
+      queued: rows.filter(job => job.status === 'queued').length, done: rows.filter(job => job.status === 'done').length,
+      failed: rows.filter(job => failure(job) || job.status === 'canceled').length, refused: rows.filter(job => job.status === 'refused').length,
+      tokens: rows.reduce((total, job) => total + (job.tokens ?? 0), 0), workMs: times.reduce((total, value) => total + (value ?? 0), 0),
+      medianMs: median(times), filesChanged: rows.reduce((total, job) => total + job.filesChanged.length, 0), ...verdictCount(rows) }];
+  });
   return { since, project: projectId, generatedTs: now,
+    members, reviews: { total: reviewed.length, ...verdictCount(reviewed) },
     daily: keys.flatMap(id => daily(id, selected.filter(job => job.projectId === id), Math.ceil((now - cutoff) / day) + 1, now)),
     durations: tiers.flatMap((tier, index) => { const values = done.filter(job => job.tier === tier).map(elapsedMs); return values.length ? [{ tier, provider: providers[index], values }] : []; }),
     phases: selected.filter(job => job.startTs).slice(0, 30).map(job => ({ jobId: job.id, tier: job.tier, model: job.model, startTs: job.startTs, phases: phasesFor(job) })),

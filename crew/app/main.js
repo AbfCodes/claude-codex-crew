@@ -36,6 +36,7 @@ let jumpPending = false;
 let searchSession = null;
 let jobRequest = null;
 const resources = new Map();
+const previousTaskAnalytics = new Map();
 const details = new Map();
 
 function href(projectId, section, values = {}) {
@@ -138,11 +139,13 @@ function context() {
     nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
   }
   const resource = resources.get(resourcePath());
+  if (section === 'tasks' && resource?.data) previousTaskAnalytics.set(projectId, resource.data);
+  const analytics = resource?.data ?? (section === 'tasks' ? previousTaskAnalytics.get(projectId) : undefined);
   const detail = details.get(params.get('task'));
   return { state, projectId, section, params, projects, byId, advanced, project: byId.get(projectId), allJobs, allAlerts,
     jobs: scope(allJobs), alerts: params.get('computer') === '1' && !projectId && section === 'alerts' ? allAlerts.filter(alert => !alert.projectId) : scope(allAlerts),
     duplicate: project => (nameCounts.get(projectName(project).toLocaleLowerCase()) ?? 0) > 1,
-    range: range(), analytics: resource?.data, events: resource?.data, resourceError: resource?.error, detail: detail?.data, detailError: detail?.error,
+    range: range(), analytics, events: resource?.data, resourceError: resource?.error, detail: detail?.data, detailError: detail?.error,
     href, projectHref: scopeHref, taskHref: id => { const next = new URLSearchParams(params); next.set('task', id); next.delete('tab'); next.delete('log'); return href(projectId, section, next); },
     set, closeTask, toast, saveProject, dismiss, layers };
 }
@@ -295,16 +298,20 @@ async function pollState() {
   scheduleState();
 }
 
-const range = () => ['24h', '7d', '30d'].includes(route.params.get('since')) ? route.params.get('since') : '7d';
+const range = () => {
+  const since = route.params.get('since');
+  if (route.section === 'tasks' && since === 'today') return `${Math.max(1, Math.ceil((Date.now() - new Date().setHours(0, 0, 0, 0)) / 3600000))}h`;
+  return ['7d', '30d'].includes(since) || (route.section !== 'tasks' && since === '24h') ? since : '7d';
+};
 function resourcePath() {
   const { section, projectId, params } = route;
-  const query = new URLSearchParams({ since: section === 'insights' ? range() : section === 'events' ? '30d' : '7d' });
+  const query = new URLSearchParams({ since: section === 'insights' || section === 'tasks' ? range() : section === 'events' ? '30d' : '7d' });
   if (projectId) query.set('project', projectId);
   if (section === 'events') {
     query.set('limit', Math.max(1, Math.min(1000, Number(params.get('eventLimit')) || 300)));
     return `/api/events?${query}`;
   }
-  if (section === 'insights' || (section === 'home' && advanced)) return `/api/analytics?${query}`;
+  if (section === 'insights' || section === 'tasks' || (section === 'home' && advanced)) return `/api/analytics?${query}`;
   return '';
 }
 
