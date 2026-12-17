@@ -1,7 +1,7 @@
 # End-to-end tests for the crew scripts. Use run.sh or run.ps1 to set up an isolated home folder.
 param([string]$Pkg)
 $ErrorActionPreference = 'Continue'
-$expectedChecks = if ($IsWindows) { 312 } else { 309 }
+$expectedChecks = if ($IsWindows) { 318 } else { 315 }
 $pass = 0; $fail = 0
 $checksRun = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
@@ -1141,6 +1141,74 @@ Check 'dashboard flags finished write jobs with a patch for review' (
   [bool]($dashboardState.jobs | Where-Object { $_.name -eq 'guard worktree' -and $_.needsReview }) -and
   -not ($dashboardState.jobs | Where-Object { $_.name -eq 'read test' -and $_.needsReview }))
 $dashboardJob = $dashboardState.jobs | Where-Object { $_.name -eq 'read test' } | Select-Object -First 1
+$originalRunsDir = $script:RunsDir
+$originalCrewDir = $script:CrewDir
+$originalDashboardCache = $script:DashboardCache
+$boardRoot = Join-Path $crew 'board-test'
+try {
+  $script:CrewDir = $boardRoot
+  $script:RunsDir = Join-Path $boardRoot 'runs'
+  $null = [IO.Directory]::CreateDirectory($script:RunsDir)
+  Copy-Item -LiteralPath (Join-Path $crew 'crew.json') -Destination (Join-Path $boardRoot 'crew.json')
+  $boardNow = [DateTimeOffset]::Now
+  $boardStamp = $boardNow.ToUnixTimeMilliseconds()
+  for ($index = 0; $index -lt 200; $index++) {
+    $jobKey = '0000-000000-{0:x4}' -f $index
+    $dir = Join-Path $script:RunsDir $jobKey
+    $null = [IO.Directory]::CreateDirectory($dir)
+    $record = @{ id = $jobKey; name = "Crew board task $index"; provider = 'codex'; tier = 'standard'; mode = 'read'; status = 'done';
+      started = $boardNow.AddMinutes(-10).ToString('o'); ended = $boardNow.AddMinutes(-8).ToString('o'); durationSec = 120 }
+    if ($index -lt 3) {
+      $record.status = @('running', 'starting', 'running')[$index]; $record.runnerPid = if ($index -lt 2) { $PID } else { 0 }
+      $record.ended = $null; $record.durationSec = $null
+      if ($index -eq 1) { $record.provider = 'ollama'; $record.tier = 'local' }
+    } elseif ($index -lt 7) {
+      $record.status = 'queued'; $record.started = $null; $record.ended = $null; $record.durationSec = $null
+      $record.queuedAt = $boardNow.AddMinutes(-$index).ToString('o')
+      $record.reason = @('job another is already editing this folder.', '1 Codex jobs are already running (limit 1).',
+        'Codex hit its usage limit (reset: 01:10); requeued', '1 Codex jobs are already running (limit 1).')[$index - 3]
+    }
+    Write-CrewFileAtomic -Path (Join-Path $dir 'job.json') -Text ($record | ConvertTo-Json -Compress)
+  }
+  $null = [IO.Directory]::CreateDirectory((Join-Path $boardRoot 'telemetry'))
+  $phaseFile = Join-Path $boardRoot "telemetry/events-$($boardNow.UtcDateTime.ToString('yyyyMMdd')).jsonl"
+  $phaseLines = foreach ($phase in @(@{ ts = $boardStamp - 2000; name = 'routing' }, @{ ts = $boardStamp - 1000; name = 'prompt_build' })) {
+    @{ ts = $phase.ts; name = $phase.name; type = 'phase.end'; jobId = '0000-000000-0000' } | ConvertTo-Json -Compress
+  }
+  Write-CrewFileAtomic -Path $phaseFile -Text ($phaseLines -join "`n")
+  $null = Get-CrewDashboardState
+  $boardTimer = [Diagnostics.Stopwatch]::StartNew()
+  $board = Get-CrewDashboardState
+  $boardTimer.Stop()
+  Write-Output "dashboard state with 200 jobs built in $($boardTimer.ElapsedMilliseconds) ms"
+  Check 'dashboard state projects 200 jobs in under 300 ms' ($board.jobs.Count -eq 200 -and $boardTimer.Elapsed.TotalMilliseconds -lt 300)
+  $lane = $board.crew[0]; $localLane = $board.crew[1]
+  Check 'crew lanes use configured slots and only include live active jobs' (
+    $lane.provider -eq 'codex' -and $lane.slots -eq $board.limits.maxConcurrent -and ($lane.running -join ',') -eq '0000-000000-0000' -and -not $lane.starting.Count -and
+    $localLane.provider -eq 'ollama' -and $localLane.slots -eq $board.limits.maxLocalConcurrent -and ($localLane.starting -join ',') -eq '0000-000000-0001')
+  $byJob = @{}; foreach ($job in $board.jobs) { $byJob[$job.id] = $job }
+  Check 'crew shows the step after the latest phase end and falls back when no phase is known' (
+    $byJob['0000-000000-0000'].phase -eq 'worktree_create' -and $byJob['0000-000000-0000'].phaseStartedTs -eq $boardStamp - 1000 -and
+    $byJob['0000-000000-0001'].phase -eq 'worker_run' -and $null -eq $byJob['0000-000000-0001'].phaseStartedTs)
+  $slotJob = $byJob['0000-000000-0006']; $resetJob = $byJob['0000-000000-0005']; $repoJob = $byJob['0000-000000-0003']
+  $boardMode = @{ codexOut = $false; mode = 'normal'; codexResets = $boardNow.AddHours(1).ToUnixTimeMilliseconds() }
+  $queueLanes = @(Get-CrewDashboardLane -Jobs $board.jobs -Typical $board.typicalMs -Limits @{ maxConcurrent = 1; maxLocalConcurrent = 1 } -Mode $boardMode -NowTs $boardStamp -LocalUp $true)
+  Check 'crew queue follows dispatch order, with provider-relative positions' (
+    ($queueLanes[0].queued -join ',') -eq '0000-000000-0006,0000-000000-0005,0000-000000-0004,0000-000000-0003' -and
+    $slotJob.queuePosition -eq 1 -and $resetJob.queuePosition -eq 2 -and $repoJob.queuePosition -eq 4)
+  Check 'crew queue explains a slot, a Codex reset, and a repository lock' (
+    $slotJob.waitingFor -eq 'slot' -and $resetJob.waitingFor -eq 'codex-reset' -and $repoJob.waitingFor -eq 'repository')
+  $validEstimates = (
+    $slotJob.expectedStartTs -eq $boardStamp + 60000 -and $byJob['0000-000000-0004'].expectedStartTs -eq $boardStamp + 180000 -and
+    $resetJob.expectedStartTs -eq $boardNow.AddHours(1).ToUnixTimeMilliseconds() -and $null -eq $repoJob.expectedStartTs)
+  $boardMode.codexResets = $boardStamp - 1
+  $null = Get-CrewDashboardLane -Jobs $board.jobs -Typical $board.typicalMs -Limits $board.limits -Mode $boardMode -NowTs $boardStamp -LocalUp $true
+  Check 'crew start estimates use the reset or slot timing and never point into the past' ($validEstimates -and $null -eq $resetJob.expectedStartTs)
+} finally {
+  $script:RunsDir = $originalRunsDir
+  $script:CrewDir = $originalCrewDir
+  $script:DashboardCache = $originalDashboardCache
+}
 $portFinder = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
 try {
   $portFinder.Start()

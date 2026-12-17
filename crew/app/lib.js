@@ -138,6 +138,21 @@ export function duration(ms) {
   return hours ? `${num(hours)} h${minutes % 60 ? ` ${num(minutes % 60)} min` : ''}` : `${num(minutes)} min`;
 }
 export const plainCause = cause => text(cause.detail ?? readable(cause.rule)).replace(/\b(\d+(?:\.\d+)?) ms\b/g, (match, ms) => duration(Number(ms)));
+export const activeTask = status => status === 'running' || status === 'starting';
+export const failedTask = status => ['failed', 'timeout', 'lost'].includes(status);
+export const finishedTask = status => status === 'done' || status === 'cancelled' || failedTask(status);
+export function crewElapsed(start, typical, now = Date.now()) {
+  if (!finite(start)) return 'Time not recorded';
+  const elapsed = Math.floor(Math.max(0, now - start) / 1000) * 1000;
+  const label = duration(elapsed);
+  if (!(typical > 0)) return label;
+  if (elapsed <= typical) {
+    const usual = duration(typical);
+    return `${label.endsWith(' min') && usual.endsWith(' min') ? label.slice(0, -4) : label} of ~${usual}`;
+  }
+  const over = duration(elapsed - typical);
+  return `${label}, ${over.endsWith(' min') && label.endsWith(' min') ? over.slice(0, -4) : over} over`;
+}
 export const latency = value => finite(value) && value >= 0 ? `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(value / 1000)} s` : '—';
 export const timestamp = value => finite(value) ? value : typeof value === 'string' && value ? Date.parse(value) : NaN;
 export const timeLabel = (value, options = { dateStyle: 'medium', timeStyle: 'short' }) => {

@@ -119,6 +119,8 @@ function ConvertTo-CrewDashboardJob($Record, [string]$ProjectId, [DateTimeOffset
       testsPassed = $Record.verdict.testsPassed; ts = ConvertTo-CrewAnalyticsTimestamp $Record.verdict.ts } }) }
   if ($IncludeGuard) {
     foreach ($field in 'encodingBroken', 'blockedSecrets', 'largeDeletes') { $extra[$field] = $Record.$field }
+    if ($job.status -in 'running', 'starting') { $extra.phase = 'worker_run'; $extra.phaseStartedTs = $null }
+    if ($job.status -eq 'queued') { $extra.queuePosition = $null; $extra.waitingFor = 'other'; $extra.expectedStartTs = $null }
   }
   $job | Add-Member -NotePropertyMembers $extra -PassThru
 }
@@ -171,6 +173,79 @@ function Start-CrewDashboardUsageRefresh([int]$Interval) {
   if (-not $script:LastStatePoll -or [Environment]::TickCount64 - $script:LastStatePoll -ge 30000 -or (Test-CrewDashboardUsageRefreshing)) { return $false }
   $script:UsageRefreshPid = Start-CrewUsageRefresh -Minutes $Interval
   return [bool]$script:UsageRefreshPid
+}
+
+function Set-CrewDashboardPhase($Jobs) {
+  $order = 'lock_wait', 'routing', 'model_ensure', 'prompt_build', 'worktree_create', 'worker_run', 'collect', 'guard_check', 'patch_write'
+  $pending = @{}
+  $oldest = [long]::MaxValue
+  foreach ($job in $Jobs) {
+    if (-not $job.startTs) { continue }
+    $pending[$job.id] = $job
+    $oldest = [Math]::Min($oldest, [long]$job.startTs)
+  }
+  if (-not $pending.Count) { return }
+  $firstDay = [DateTimeOffset]::FromUnixTimeMilliseconds($oldest).UtcDateTime.ToString('yyyyMMdd', [Globalization.CultureInfo]::InvariantCulture)
+  foreach ($file in Get-ChildItem -LiteralPath (Join-Path $script:CrewDir 'telemetry') -File -Filter 'events-*.jsonl' -ErrorAction SilentlyContinue |
+      Where-Object { $_.BaseName -match '^events-[0-9]{8}$' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Sort-Object Name -Descending) {
+    if ($file.BaseName.Substring(7) -lt $firstDay) { break }
+    $count = 128
+    do {
+      $lines = @(Get-Content -LiteralPath $file.FullName -Tail $count -ErrorAction SilentlyContinue)
+      for ($index = $lines.Count - 1; $index -ge 0; $index--) {
+        if ($lines[$index] -notmatch '"type"\s*:\s*"phase\.end"' -or $lines[$index] -notmatch '"jobId"\s*:\s*"([^"\\]+)"') { continue }
+        $job = $pending[$Matches[1]]
+        if (-not $job) { continue }
+        try { $entry = ConvertFrom-Json -InputObject $lines[$index] -AsHashtable -ErrorAction Stop } catch { continue }
+        if ($entry.ts -lt $job.startTs) { continue }
+        $phaseIndex = [array]::IndexOf($order, $entry.name)
+        if ($phaseIndex -ge 0 -and $phaseIndex + 1 -lt $order.Count) {
+          $job.phase = $order[$phaseIndex + 1]
+          $job.phaseStartedTs = $entry.ts
+        }
+        $pending.Remove($job.id)
+        if (-not $pending.Count) { return }
+      }
+      if ($lines.Count -lt $count -or ($lines[0] -match '"ts"\s*:\s*(\d+)' -and [long]$Matches[1] -lt $oldest)) { break }
+      $count *= 2
+    } while ($true)
+  }
+}
+
+function Get-CrewDashboardLane($Jobs, $Typical, $Limits, $Mode, [long]$NowTs, [bool]$LocalUp) {
+  foreach ($provider in 'codex', 'ollama') {
+    $slots = if ($provider -eq 'codex') { $Limits.maxConcurrent } else { $Limits.maxLocalConcurrent }
+    $running = @($Jobs | Where-Object { $_.provider -eq $provider -and $_.status -eq 'running' })
+    $starting = @($Jobs | Where-Object { $_.provider -eq $provider -and $_.status -eq 'starting' })
+    $queued = @($Jobs | Where-Object { $_.provider -eq $provider -and $_.status -eq 'queued' } | Sort-Object { $_.queuedAt })
+    $available = [Collections.Generic.List[long]]::new()
+    $active = $running + $starting
+    for ($slot = $active.Count; $slot -lt $slots; $slot++) { $available.Add($NowTs) }
+    foreach ($job in $active) {
+      if ($job.tier -and $Typical[$job.tier] -gt 0 -and $job.startTs -and $active.Count -le $slots) {
+        $available.Add($NowTs + [long][Math]::Max(60000, $Typical[$job.tier] - [Math]::Max(0, $NowTs - $job.startTs)))
+      }
+    }
+    $reset = if ($provider -eq 'codex') { ConvertTo-CrewAnalyticsTimestamp $Mode.codexResets }
+    for ($index = 0; $index -lt $queued.Count; $index++) {
+      $job = $queued[$index]
+      $job.queuePosition = $index + 1
+      $job.waitingFor = if ($job.reason -like 'job * is already editing *') { 'repository' }
+        elseif ($provider -eq 'codex' -and ($Mode.codexOut -or $Mode.mode -in 'codex-out', 'both-low' -or $job.reason -like 'Codex *usage limit*')) { 'codex-reset' }
+        elseif ($provider -eq 'ollama' -and (-not $LocalUp -or $job.reason -like 'Ollama is not ready*')) { 'local-ai' }
+        elseif ($job.reason -match '\b(?:Codex|local) jobs are already running\b') { 'slot' }
+        else { 'other' }
+      $job.expectedStartTs = $null
+      if ($job.waitingFor -eq 'codex-reset' -and $reset -ge $NowTs) { $job.expectedStartTs = $reset }
+      if ($job.waitingFor -ne 'slot' -or -not $available.Count) { continue }
+      $available.Sort()
+      if ($available.Count -lt $slots -and $available[0] -gt $NowTs) { continue }
+      $job.expectedStartTs = $available[0]
+      $available.RemoveAt(0)
+      if ($job.tier -and $Typical[$job.tier] -gt 0) { $available.Add($job.expectedStartTs + [long]$Typical[$job.tier]) }
+    }
+    @{ provider = $provider; slots = $slots; running = @($running | ForEach-Object id); starting = @($starting | ForEach-Object id); queued = @($queued | ForEach-Object id) }
+  }
 }
 
 function Get-CrewDashboardState([string]$JobId, [string]$UpdateId, $Overrides) {
@@ -228,8 +303,11 @@ function Get-CrewDashboardState([string]$JobId, [string]$UpdateId, $Overrides) {
       Where-Object { $_.Name -notlike '*.done.md' } | Sort-Object -Property Name | ForEach-Object {
         @{ name = $_.Name; lines = @(Get-Content -LiteralPath $_.FullName -TotalCount 3 -ErrorAction SilentlyContinue | ForEach-Object { Protect-CrewControlRoomText $_ }) }
       })
-    jobs = @($jobs | Sort-Object -Property { $_.startTs ?? $_.queuedTs ?? $_.endTs ?? 0 } -Descending -Stable | Select-Object -First 200)
+    jobs = @($jobs | Sort-Object -Property @{ Expression = { if ($_.status -in 'running', 'starting') { 0 } elseif ($_.status -eq 'queued') { 1 } else { 2 } } },
+      @{ Expression = { if ($_.status -eq 'queued') { -($_.queuedTs ?? 0) } else { $_.endTs ?? $_.startTs ?? 0 } }; Descending = $true } -Stable | Select-Object -First 200)
   }
+  Set-CrewDashboardPhase @($jobs | Where-Object { $_.status -in 'running', 'starting' })
+  $state.crew = @(Get-CrewDashboardLane -Jobs $jobs -Typical $typical -Limits $state.limits -Mode $mode -NowTs $now.ToUnixTimeMilliseconds() -LocalUp $state.local.up)
   $samples = @{ computer = $computer; local = $state.local; models = $models; system = $cache.system; network = $cache.network; heartbeat = $state.heartbeat; telemetry = Test-CrewTelemetry $cfg }
   $observation = @{ active = @{}; available = @{} }
   if ($jobsAvailable) { $observation.available.jobs = $true }
@@ -237,7 +315,7 @@ function Get-CrewDashboardState([string]$JobId, [string]$UpdateId, $Overrides) {
   Clear-CrewAlertDismissal $model.dismissed $observation
   $script:DashboardAlertEvidence = $observation.active
   $state.projects = @(Get-CrewProjectSummary -Projects $model.projects -Jobs $jobs -Alerts $state.alerts -Now $now)
-  foreach ($job in $state.jobs) {
+  foreach ($job in $jobs) {
     foreach ($field in 'encodingBroken', 'blockedSecrets', 'largeDeletes') { $job.PSObject.Properties.Remove($field) }
   }
   if ($JobId -cmatch '\A[0-9]{4}-[0-9]{6}-[0-9a-f]{4}\z') {
@@ -249,7 +327,7 @@ function Get-CrewDashboardState([string]$JobId, [string]$UpdateId, $Overrides) {
       if ($run -and $root -and -not (($run.Attributes -bor $root.Attributes) -band [IO.FileAttributes]::ReparsePoint)) {
         $state.detail = @{
           id = $JobId
-          job = ConvertTo-CrewDashboardJob -Record $record -ProjectId ($model.jobs[$JobId] ?? 'unassigned') -Now $now
+          job = $jobs | Where-Object id -CEQ $JobId | Select-Object -First 1
           brief = Read-CrewDashboardText -Path (Join-Path $dir 'brief.md')
           result = Read-CrewDashboardText -Path (Join-Path $dir 'result.md')
         }

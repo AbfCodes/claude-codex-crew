@@ -24,8 +24,8 @@ The Control Room is the crew's telemetry app. This document records what was wro
 | | Simple (default) | Advanced |
 | --- | --- | --- |
 | Language | Task, worker, "Couldn't start" | The same, plus tier, model, mode, IDs |
-| Home | One-sentence status, what needs you, what is running, project cards | Adds key numbers, throughput chart, project table |
-| Tasks | Shared range, status tabs, model and effort badges, and Worker, Model and Effort filters | Adds sortable columns, ID copy and Tier, Category and Session filters |
+| Home | One-sentence status, live Crew board, what needs you, project cards | Adds chip IDs and tiers, key numbers, throughput chart, project table |
+| Tasks | Live Crew board, shared range, status tabs, model and effort badges, and Worker, Model and Effort filters | Adds chip IDs and tiers, sortable columns, ID copy and Tier, Category and Session filters |
 | Task | The story: asked, happened, what to do next | Adds timeline, patch, logs, raw record |
 | Insights | Three plain findings with one chart each | Every chart, slow-job causes, model scorecard |
 | Extra places | None | Event log |
@@ -66,8 +66,11 @@ build              12-character hash of the server's scripts and app files, comp
 computer           latest system snapshot: {ts, cpuPct, ramUsedMB, ramTotalMB, gpuUtilPct, vramUsedMB, vramTotalMB, gpuTempC, diskFreeGB, onAC, batteryPct}
 limits             {maxConcurrent, maxLocalConcurrent, hardPerDay, hardToday, claudeSaverAt, claudeCriticalAt, codexSaverAt, codexStopAt}
 typicalMs          {"<tier>": median duration of done jobs, ...}
+crew               [{provider, slots, running: [jobId], starting: [jobId], queued: [jobId]}]
 projects           [Project]   alerts   [Alert]
 ```
+
+The board uses live runner IDs and the dispatcher's oldest-first order for each provider. Active and queued jobs take precedence in the 200-job window; the rest are ordered by latest completion or activity. Active jobs include `phase` and `phaseStartedTs` from recent phase telemetry; if unavailable, the phase falls back to `worker_run` and the step timestamp is null. Queued jobs include `queuePosition` (one-based per provider), `waitingFor` (`slot`, `codex-reset`, `local-ai`, `repository`, or `other`), and `expectedStartTs` (epoch milliseconds or null). A slot estimate uses observed tier medians and at least a minute for occupied slots; it is not a promise of dispatch.
 
 `Project`:
 

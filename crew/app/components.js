@@ -1,4 +1,4 @@
-import { colors, countFiles, duration, h, icon, jobDuration, jobName, jobStatus, jobTime, matches, modelLabel, num, projectName, readable, text, tokens, when, words, worker } from './lib.js';
+import { colors, countFiles, crewElapsed, duration, finite, finishedTask, h, icon, jobDuration, jobName, jobStatus, jobTime, list, matches, modelLabel, num, pct, phaseName, projectName, readable, text, timeLabel, timestamp, tokens, when, words, worker } from './lib.js';
 
 export const button = (label, onclick, props = {}) => h('button', { type: 'button', onclick, ...props }, label);
 export const iconButton = (name, label, onclick, props) => button(icon(name), onclick, { class: 'icon-button', title: label, 'aria-label': label, ...props });
@@ -42,6 +42,68 @@ export function modelBadge(job, advanced, activate) {
   const accessible = label === title ? title : `${label} (${title})`;
   const props = { class: 'model-badge', title, 'aria-label': activate ? `Filter by model: ${accessible}` : accessible };
   return activate ? button(label, activate, props) : h('span', { ...props, role: 'img' }, label);
+}
+
+function crewAllowance(usage) {
+  if (!finite(usage?.weekly)) return 'Allowance not recorded';
+  const reset = timestamp(usage.weeklyResets) > Date.now();
+  return `week ${pct(usage.weekly)} used${reset ? ` · resets ${timeLabel(usage.weeklyResets, { weekday: 'short' })}` : ''}${usage.stale ? ' · reading is old' : ''}`;
+}
+
+function crewWait(job, now) {
+  const eta = job.expectedStartTs;
+  switch (job.waitingFor) {
+    case 'slot': return eta == null ? 'Waiting for a slot' : eta <= now ? 'A slot is free; waiting for dispatch'
+      : `${job.queuePosition === 1 ? 'Next when a slot frees' : 'Waiting for a slot'}, about ${duration(Math.ceil((eta - now) / 60000) * 60000)}`;
+    case 'codex-reset': return eta > now ? `Codex resets at ${timeLabel(eta, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}` : 'Waiting for the Codex reset';
+    case 'local-ai': return 'Local AI is off or not ready';
+    case 'repository': return 'Another task is editing this folder';
+    default: return 'Waiting for the dispatcher';
+  }
+}
+
+export function crewBoard(ctx) {
+  const now = Date.now();
+  const pollTime = Date.parse(ctx.state.generated) || now;
+  const jobs = new Map(ctx.jobs.map(job => [job.id, job]));
+  const link = job => h('a', { href: ctx.taskHref(job.id) }, jobName(job));
+  const project = job => chip(ctx.byId.get(job.projectId));
+  const task = job => {
+    const typical = ctx.state.typicalMs?.[job.tier];
+    return h('li', { class: 'crew-task', 'data-key': job.id }, h('a', { class: 'crew-task-link', href: ctx.taskHref(job.id) },
+      h('span', { class: 'crew-task-title' }, h('strong', {}, jobName(job)), project(job)),
+      h('div', { class: 'item-meta' }, modelBadge(job, ctx.advanced), ctx.advanced && `#${job.id.slice(-4)} · ${readable(job.tier)}`),
+      h('div', { class: 'item-meta' }, h('span', {}, `${job.status === 'starting' ? 'Starting · ' : ''}${phaseName(job.phase ?? 'worker_run')}`),
+        h('span', { 'data-crew-start': job.startTs, 'data-crew-typical': typical }, crewElapsed(job.startTs, typical, now)))));
+  };
+  const lanes = list(ctx.state.crew).map(lane => {
+    const active = [...lane.running, ...lane.starting].map(id => jobs.get(id)).filter(Boolean);
+    const queued = lane.queued.map(id => jobs.get(id)).filter(Boolean);
+    const waiting = ctx.projectId ? queued.length : lane.queued.length;
+    const used = lane.running.length + lane.starting.length;
+    const allowance = lane.provider === 'ollama' ? ctx.state.local?.up ? 'Local AI ready' : 'Local AI is off or not ready' : crewAllowance(ctx.state.usage?.codex);
+    return h('section', { class: 'panel crew-lane', 'data-key': lane.provider },
+      h('h3', {}, worker(lane.provider)),
+      h('div', { class: 'item-meta' }, h('span', { class: 'crew-slots', 'aria-hidden': 'true' },
+        Array.from({ length: lane.slots }, (_, index) => h('span', { class: index < used ? 'filled' : null }))),
+      `${num(used)} of ${num(lane.slots)} ${lane.slots === 1 ? 'slot' : 'slots'} in use`), h('small', {}, allowance),
+      active.length ? h('ul', { class: 'crew-list' }, active.map(task)) : h('p', { class: 'muted' }, 'No active tasks'),
+      h('h4', {}, `Waiting ${num(waiting)}`), queued.length > 0 && h('ol', { class: 'crew-list' }, queued.map(job =>
+        h('li', { class: 'crew-task', 'data-key': job.id }, h('a', { class: 'crew-task-link', href: ctx.taskHref(job.id) },
+          h('span', { class: 'crew-task-title' }, h('strong', {}, jobName(job)), project(job)),
+          h('small', {}, `#${num(job.queuePosition)} · ${crewWait(job, pollTime)}`))))),
+      waiting > queued.length && h('small', {}, `${num(waiting - queued.length)} outside the task window`));
+  });
+  const reviews = ctx.jobs.filter(job => job.status === 'done' && job.needsReview && !job.verdict).length;
+  const recent = ctx.jobs.filter(job => finishedTask(job.status)).map(job => [job, ctx.observedLoss.get(job.id) ?? job.endTs])
+    .filter(([, end]) => finite(end) && end > now - 600000 && end <= now).sort((left, right) => right[1] - left[1]).slice(0, 5);
+  return block('Crew board', [h('div', { class: 'crew-board' }, lanes,
+    h('section', { class: 'panel crew-lane', 'data-key': 'claude' }, h('h3', {}, 'Claude'),
+      h('a', { href: ctx.href(ctx.projectId, 'tasks', { status: 'review', since: 'all' }) }, `Reviewing · ${num(reviews)} awaiting review`),
+      h('small', {}, crewAllowance(ctx.state.usage?.claude)))),
+  recent.length > 0 && block('Just finished', h('ul', { class: 'crew-list crew-recent' }, recent.map(([job, end]) =>
+    h('li', { class: 'crew-task', 'data-key': job.id, 'data-crew-ended': end }, pill(job.status), link(job),
+      h('small', {}, `${worker(job.provider)} · ${duration(jobDuration(job))}`)))))]);
 }
 
 export function taskRow(job, ctx, showProject = !ctx.projectId) {

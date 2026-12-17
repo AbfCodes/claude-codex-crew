@@ -38,17 +38,24 @@ const reasons = { failed: 'The output guard found a file outside the brief. Narr
 const alternatives = ['Review', 'Follow up on', 'Verify'];
 const verdicts = ['accepted', 'accepted-with-fixes', 'rejected', null, null];
 const activeProjects = [0, 1, 2, 3, 6, 7, 8];
+const activeSeeds = new Set([0, 4, 7, 12, 15]);
+const queueSeeds = new Map([[1, 'slot'], [3, 'slot'], [5, 'slot'], [10, 'local-ai'], [11, 'other'], [18, 'codex-reset'],
+  [28, 'slot'], [33, 'repository'], [45, 'slot'], [48, 'slot']]);
+const slots = { codex: 4, ollama: 2 };
+let activityMinute = 0;
 const jobs = blank ? [] : Array.from({ length: 60 }, (_, index) => {
   const projectIndex = index === 58 ? 4 : index === 59 ? 5 : activeProjects[index % activeProjects.length];
   const [projectId, projectName] = projectSeeds[projectIndex];
-  const status = index === 7 ? 'running' : statuses[index % statuses.length];
+  const seeded = statuses[index % statuses.length];
+  const status = activeSeeds.has(index) ? index === 4 ? 'starting' : 'running' : queueSeeds.has(index) ? 'queued'
+    : ['starting', 'running', 'queued'].includes(seeded) ? 'done' : seeded;
   const workerIndex = index % providers.length;
   const id = `1213-025102-${index.toString(16).padStart(4, '0')}`;
   const working = ['running', 'starting'].includes(status);
   const waiting = status === 'queued';
   const refused = status === 'refused';
   const cancelled = status === 'cancelled';
-  const at = index === 58 ? started - 12 * day : index === 59 ? started - 70 * day : started - (working ? (index === 0 ? 3 : 9) * minute : index * 2.55 * hour + 14 * minute);
+  const at = index === 58 ? started - 12 * day : index === 59 ? started - 70 * day : started - (working ? (index === 0 ? 3 : 9) * minute : index === 8 ? 5 * minute : index * 2.55 * hour + 14 * minute);
   const elapsed = waiting || refused || cancelled ? null : status === 'timeout' ? 782 : 28 + (index * 73 % 575);
   const startTs = waiting || refused || cancelled ? null : at;
   const endTs = waiting || working ? null : at + (elapsed ?? 0) * 1000;
@@ -59,6 +66,8 @@ const jobs = blank ? [] : Array.from({ length: 60 }, (_, index) => {
     projectId, category: ['ui', 'docs', 'test', 'research'][index % 4], session: ['Release preparation', 'Maintenance', 'Product improvements'][index % 3],
     provider: providers[workerIndex], tier: tiers[workerIndex], model: models[workerIndex], effort: efforts[workerIndex], status, mode: filesChanged.length ? 'write' : 'read',
     reason: reasons[status] ?? null, startTs, endTs, queuedTs: at - (index % 5) * 28000, queuedAt: new Date(at - (index % 5) * 28000).toISOString(),
+    waitingFor: queueSeeds.get(index), phase: working ? index === 4 ? 'model_ensure' : index === 7 ? 'guard_check' : 'worker_run' : undefined,
+    phaseStartedTs: working ? started - 15000 : undefined,
     started: startTs === null ? null : new Date(startTs).toISOString(), ended: endTs === null ? null : new Date(endTs).toISOString(),
     durationSec: working ? null : elapsed, tokens: startTs === null ? null : 9750 + index * 2173, filesChanged,
     patch: filesChanged.length ? `C:\\Crew\\runs\\${id}\\changes.patch` : null, gitTop, branch: filesChanged.length ? `crew/${id}` : null,
@@ -68,6 +77,31 @@ const jobs = blank ? [] : Array.from({ length: 60 }, (_, index) => {
 }).sort((left, right) => right.queuedTs - left.queuedTs);
 
 const jobIndex = new Map(jobs.map(job => [job.id, job]));
+const queueFor = provider => jobs.filter(job => job.provider === provider && job.status === 'queued').sort((left, right) => left.queuedTs - right.queuedTs);
+
+function advanceActivity(now) {
+  while (activityMinute < Math.floor((now - started) / minute)) {
+    const stamp = started + ++activityMinute * minute;
+    const providers = activityMinute % 2 ? ['codex', 'ollama'] : ['ollama', 'codex'];
+    for (const provider of providers) {
+      const next = queueFor(provider).find(job => job.waitingFor === 'slot');
+      const current = jobs.filter(job => job.provider === provider && ['running', 'starting'].includes(job.status)).sort((left, right) => left.startTs - right.startTs)[0];
+      if (!next || !current) continue;
+      const queued = { ...current, id: `1213-025103-${(activityMinute % 65536).toString(16).padStart(4, '0')}`, status: 'queued',
+        queuedTs: stamp, queuedAt: new Date(stamp).toISOString(), waitingFor: 'slot', reason: reasons.queued,
+        startTs: null, started: null, endTs: null, ended: null, durationSec: null, phase: undefined, phaseStartedTs: undefined, needsReview: false, verdict: null };
+      Object.assign(current, { status: 'done', endTs: stamp, ended: new Date(stamp).toISOString(), durationSec: Math.floor((stamp - current.startTs) / 1000), needsReview: current.mode === 'write' });
+      Object.assign(next, { status: 'running', startTs: stamp, started: new Date(stamp).toISOString(), phase: 'worker_run', phaseStartedTs: stamp, reason: null, waitingFor: undefined });
+      jobs.push(queued);
+      jobIndex.set(queued.id, queued);
+      if (jobs.length > 200) {
+        const retired = jobs.findIndex(job => job.id.startsWith('1213-025103-') && job.status === 'done' && job.endTs < stamp - 10 * minute);
+        if (retired >= 0) jobIndex.delete(jobs.splice(retired, 1)[0].id);
+      }
+      break;
+    }
+  }
+}
 const alert = (id, projectId, severity, kind, title, detail, label, command = null, jobId = null) =>
   ({ id, projectId, severity, kind, title, detail, action: { label, command }, jobIds: jobId ? [jobId] : [], count: 1, sinceTs: started - 42 * minute, dismissed: false, technical: `${kind}: condition observed in the last sample` });
 const jobIn = (projectId, status) => jobs.find(job => job.projectId === projectId && (!status || job.status === status))?.id;
@@ -291,6 +325,7 @@ async function serve(request, response) {
   if (request.method === 'POST') return post(request, response, path);
   if (request.method !== 'GET') return fail(response, 405, 'Method not allowed.');
   const now = Date.now();
+  advanceActivity(now);
   if (path === '/api/state') {
     const id = url.searchParams.get('job');
     const detailJob = id && jobIndex.get(id);
@@ -304,13 +339,24 @@ async function serve(request, response) {
         error: index && !refreshedAt ? 'Codex is not signed in. Run codex login.' : null,
         weeklyResets: started + day, fiveHourResets: started + 3 * hour, pace: { elapsedPct: 54, overPace: false } }];
     }));
-    const projected = job => ['running', 'starting'].includes(job.status) ? { ...job, durationSec: Math.floor((now - job.startTs) / 1000) } : job;
+    const queue = new Map();
+    const crew = Object.entries(slots).map(([provider, capacity]) => {
+      const active = jobs.filter(job => job.provider === provider);
+      const queued = queueFor(provider).map((job, index) => {
+        queue.set(job.id, { queuePosition: index + 1, expectedStartTs: job.waitingFor === 'slot' ? now + (index + 1) * minute
+          : job.waitingFor === 'codex-reset' ? now + hour : null });
+        return job.id;
+      });
+      return { provider, slots: capacity, running: active.filter(job => job.status === 'running').map(job => job.id),
+        starting: active.filter(job => job.status === 'starting').map(job => job.id), queued };
+    });
+    const projected = job => ['running', 'starting'].includes(job.status) ? { ...job, durationSec: Math.floor((now - job.startTs) / 1000) } : { ...job, ...queue.get(job.id) };
     return json(response, 200, { version: '0.3.1', generated: new Date(now).toISOString(), mode: 'normal', modeReason: 'Plan allowance is available.', usage, usageRefreshing,
       local: { up: !blank, models: blank ? [] : models.slice(-2), tiers: blank ? {} : { local: models[4], 'local-plus': models[5] } },
       dispatcher: { running: !blank, log: blank ? [] : ['[02:51:02] Waiting for a worker slot', '[02:52:29] One slot available'] }, heartbeat: blank ? 'not registered' : 'registered',
       handoffs: blank ? [] : [{ name: 'Catalog handoff', lines: ['The catalog import was reviewed.', 'Next session: follow up on the keyboard check.'] }],
-      jobs: jobs.slice(0, 200).map(projected), projects: [...projects.values()].map(project => snapshot(project, now)), alerts,
-      computer: system.at(-1) ?? null, limits: { maxConcurrent: 4, maxLocalConcurrent: 2, hardPerDay: 3, hardToday: blank ? 0 : 1, claudeSaverAt: 70, claudeCriticalAt: 85, codexSaverAt: 75, codexStopAt: 95 },
+      jobs: jobs.slice(0, 200).map(projected), crew, projects: [...projects.values()].map(project => snapshot(project, now)), alerts,
+      computer: system.at(-1) ?? null, limits: { maxConcurrent: slots.codex, maxLocalConcurrent: slots.ollama, hardPerDay: 3, hardToday: blank ? 0 : 1, claudeSaverAt: 70, claudeCriticalAt: 85, codexSaverAt: 75, codexStopAt: 95 },
       typicalMs: Object.fromEntries(tiers.map(tier => [tier, median(jobs.filter(job => job.tier === tier && job.status === 'done').map(elapsedMs))])),
       detail: detailJob ? { id, job: projected(detailJob), brief: detail(detailJob).brief, result: detail(detailJob).result } : null });
   }

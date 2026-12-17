@@ -1,4 +1,4 @@
-import { block, button, chip, empty, heading, row, search, select, table, taskRow } from './components.js';
+import { block, button, chip, crewBoard, empty, heading, row, search, select, table, taskRow } from './components.js';
 import { countFiles, duration, h, jobDuration, jobGroup, jobName, jobTime, list, matches, num, pct, projectName, readable, timestamp, tokens, worker } from './lib.js';
 import { allowanceLeft } from './view-system.js';
 
@@ -150,6 +150,6 @@ export function viewTasks(ctx) {
   });
   const summary = `${num(selected.length)} ${selected.length === 1 ? 'task' : 'tasks'} ${allTime ? 'in total' : range === 'today' ? 'today' : `in the ${rangeLabel(ctx.range)}`}`;
   return [heading('Tasks', 'Find work in progress, ready to review, or already finished.', select('Range', range, ranges, value => ctx.set({ since: value, limit: null }))),
-    crewBlock(ctx), controls, tabs, block(summary, tables.length ? tables : empty('No tasks to show', ctx.jobs.length ? 'Try changing the range, search or filters.' : 'Start work with the crew to see your tasks here.'), null, 'task-list'),
+    crewBoard(ctx), crewBlock(ctx), controls, tabs, block(summary, tables.length ? tables : empty('No tasks to show', ctx.jobs.length ? 'Try changing the range, search or filters.' : 'Start work with the crew to see your tasks here.'), null, 'task-list'),
     selected.length > count && button(`Show more · ${num(selected.length - count)} remaining`, () => ctx.set({ limit: count + 50 }), { 'data-key': 'more' })];
 }

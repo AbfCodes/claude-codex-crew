@@ -1,4 +1,4 @@
-import { byHealth, colors, h, icon, jobName, list, num, parentFolder, patch, pct, projectName, sections, text, timeLabel, usageAge, words } from './lib.js';
+import { activeTask, byHealth, colors, crewElapsed, failedTask, h, icon, jobName, list, num, parentFolder, patch, pct, projectName, sections, text, timeLabel, usageAge, words } from './lib.js';
 import { button, chip, empty, iconButton, layer, menu, picker, pill, tile } from './components.js';
 import { viewHome } from './view-home.js';
 import { keepTaskFilters, viewTasks } from './view-tasks.js';
@@ -14,6 +14,7 @@ const app = document.querySelector('#app');
 const layers = document.querySelector('#layers');
 const toasts = document.querySelector('#toasts');
 const drawerMedia = matchMedia('(max-width: 899px)');
+const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
 const preference = key => { try { return localStorage.getItem(`crew.${key}`); } catch { return null; } };
 const remember = (key, value) => { try { localStorage.setItem(`crew.${key}`, value); } catch {} };
 let advanced = preference('mode') === 'advanced';
@@ -26,6 +27,12 @@ let lastConnected = null;
 let failures = 0;
 let stateRequest = 0;
 let timer;
+let crewTimer;
+let liveFade;
+let hiddenSnapshot;
+let awaySnapshot;
+let awaySummary;
+const observedLoss = new Map();
 let resourceTimer;
 let visibleKey = '';
 let previousView;
@@ -143,7 +150,7 @@ function context() {
   if (section === 'tasks' && resource?.data) previousTaskAnalytics.set(projectId, resource.data);
   const analytics = resource?.data ?? (section === 'tasks' ? previousTaskAnalytics.get(projectId) : undefined);
   const detail = details.get(params.get('task'));
-  return { state, projectId, section, params, projects, byId, advanced, project: byId.get(projectId), allJobs, allAlerts,
+  return { state, projectId, section, params, projects, byId, advanced, project: byId.get(projectId), allJobs, allAlerts, observedLoss,
     jobs: scope(allJobs), alerts: params.get('computer') === '1' && !projectId && section === 'alerts' ? allAlerts.filter(alert => !alert.projectId) : scope(allAlerts),
     duplicate: project => (nameCounts.get(projectName(project).toLocaleLowerCase()) ?? 0) > 1,
     range: range(), analytics, events: resource?.data, resourceError: resource?.error, detail: detail?.data, detailError: detail?.error,
@@ -250,6 +257,8 @@ function topbar(ctx) {
     button([icon('search'), h('span', {}, 'Search or jump to…'), h('kbd', {}, 'Ctrl K')], palette, { class: 'top-search', 'aria-label': 'Search or jump to', 'aria-haspopup': 'dialog' }),
     h('div', { class: 'segments', role: 'group', 'aria-label': 'Interface mode' }, ['Simple', 'Advanced'].map((label, index) =>
       button(label, () => setMode(index === 1), { 'aria-pressed': String(advanced === (index === 1)) }))),
+    h('span', { class: 'live-indicator', 'data-key': 'live' }, h('span', { class: lastConnected && !failures ? 'live-dot connected' : 'live-dot', 'aria-hidden': 'true' }),
+      lastConnected && !failures ? 'Live' : 'Not connected'),
     iconButton('settings', 'Settings', event => settings(event.currentTarget), { 'aria-haspopup': 'dialog' }));
 }
 
@@ -259,14 +268,22 @@ function connection() {
     'Run ', h('code', {}, 'crew app'), ' to reconnect.');
 }
 
+function awayNotice() {
+  if (!awaySummary) return null;
+  const parts = Object.entries(awaySummary).filter(([, count]) => count).flatMap(([label, count], index) => [index ? ', ' : '',
+    label === 'failed' ? [`${num(count)} `, h('a', { href: href(null, 'tasks', { status: 'problems', since: 'all' }) }, 'failed')] : `${num(count)} ${label}`]);
+  return h('div', { class: 'crew-away panel', 'data-key': 'away' }, h('p', { role: 'status' }, 'While you were away: ', parts, '.'),
+    iconButton('close', 'Dismiss away summary', () => { awaySummary = null; render(); }));
+}
+
 function render() {
   const ctx = context();
   const viewId = `${ctx.projectId ?? 'all'}/${ctx.section}`;
   const task = ctx.params.get('task');
   if (task && !previousTask) taskTrigger = document.activeElement;
   const view = lastConnected ? views[ctx.section](ctx) : [h('h1', {}, sectionLabel(ctx.section)), empty('Waiting for the crew', 'Project and task data appear here when the local server connects.')];
-  const content = h('div', { class: 'content', 'data-key': viewId }, connection(), view);
-  const shell = h('div', { class: `shell${collapsed && !drawerMedia.matches ? ' collapsed' : ''}${drawer ? ' drawer-open' : ''}`,
+  const content = h('div', { class: 'content', 'data-key': viewId }, connection(), awayNotice(), view);
+  const shell = h('div', { class: `shell${collapsed && !drawerMedia.matches ? ' collapsed' : ''}${drawer ? ' drawer-open' : ''}${document.hidden ? ' background' : ''}`,
     'data-key': 'shell', 'data-color': ctx.projectId ? colors.includes(ctx.project?.color) ? ctx.project.color : 'blue' : null },
   sidebar(ctx), topbar(ctx), h('main', { id: 'content', tabindex: '-1', 'data-key': 'main' }, content),
   drawer && button('', toggleSidebar, { class: 'drawer-shade', 'aria-label': 'Close sidebar', tabindex: '-1' }), taskPanel(ctx));
@@ -294,14 +311,36 @@ async function pollState() {
   try {
     const result = await request('/api/state');
     if (sequence !== stateRequest) return;
+    const previous = new Map(list(state.jobs).map(job => [job.id, job.status]));
     state = result ?? {};
     lastConnected = Date.now();
     failures = 0;
+    for (const [id, stamp] of observedLoss) if (stamp <= lastConnected - 600000) observedLoss.delete(id);
+    for (const job of list(state.jobs)) {
+      if (job.status === 'lost' && !job.ended && activeTask(previous.get(job.id))) observedLoss.set(job.id, lastConnected);
+      else if (job.status !== 'lost') observedLoss.delete(job.id);
+    }
+    if (awaySnapshot && !document.hidden) {
+      const counts = { finished: 0, failed: 0, started: 0 };
+      for (const job of list(state.jobs)) {
+        const before = awaySnapshot.statuses.get(job.id);
+        if (before === job.status || (before == null && Math.max(job.startTs ?? 0, job.endTs ?? 0) < awaySnapshot.at)) continue;
+        if (job.status === 'done') counts.finished++;
+        else if (failedTask(job.status)) counts.failed++;
+        else if (activeTask(job.status) && !activeTask(before)) counts.started++;
+      }
+      if (Object.values(counts).some(Boolean)) awaySummary = counts;
+      awaySnapshot = null;
+    }
   } catch {
     if (sequence !== stateRequest) return;
     failures++;
   }
   render();
+  liveFade?.cancel();
+  if (!failures && !document.hidden && !reducedMotion.matches) {
+    liveFade = app.querySelector('.live-dot').animate([{ opacity: .35 }, { opacity: 1 }], 600);
+  }
   if (!failures && !document.hidden) loadDetail();
   scheduleState();
 }
@@ -402,7 +441,34 @@ function routeChanged() {
 
 document.querySelector('#skip').addEventListener('click', () => app.querySelector('main')?.focus());
 document.addEventListener('focusout', event => { if (searchSession === event.target) searchSession = null; });
-document.addEventListener('visibilitychange', () => { scheduleState(); scheduleResource(true); if (!document.hidden) pollState(); });
+function tickCrew() {
+  const now = Date.now();
+  for (const node of app.querySelectorAll('[data-crew-start]')) {
+    const label = crewElapsed(Number(node.dataset.crewStart), Number(node.dataset.crewTypical), now);
+    if (node.textContent !== label) node.textContent = label;
+  }
+  if ([...app.querySelectorAll('[data-crew-ended]')].some(node => now - Number(node.dataset.crewEnded) >= 600000)) render();
+}
+
+document.addEventListener('visibilitychange', () => {
+  clearInterval(crewTimer);
+  render();
+  if (document.hidden) {
+    liveFade?.cancel();
+    hiddenSnapshot = lastConnected ? { at: Date.now(), statuses: new Map(list(state.jobs).map(job => [job.id, job.status])) } : null;
+  } else {
+    if (hiddenSnapshot && Date.now() - hiddenSnapshot.at >= 120000) {
+      awaySnapshot ??= hiddenSnapshot;
+      awaySummary = null;
+    }
+    hiddenSnapshot = null;
+    tickCrew();
+    crewTimer = setInterval(tickCrew, 1000);
+    pollState();
+  }
+  scheduleState();
+  scheduleResource(true);
+});
 drawerMedia.addEventListener('change', () => { drawer = false; render(); });
 window.addEventListener('hashchange', routeChanged);
 document.addEventListener('keydown', event => {
@@ -431,4 +497,5 @@ document.addEventListener('keydown', event => {
 setTheme(theme);
 if (!location.hash) history.replaceState(null, '', preference('address') ?? '#/all/home');
 routeChanged();
+if (!document.hidden) crewTimer = setInterval(tickCrew, 1000);
 pollState();

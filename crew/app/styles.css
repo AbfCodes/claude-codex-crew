@@ -72,6 +72,28 @@ meter, progress { width: 100%; height: 7px; accent-color: var(--accent); }
 .collapsed .sidebar nav a { padding-inline: 6px; }
 .topbar { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 0 16px; background: var(--surface); border-bottom: 1px solid var(--line); border-top: 3px solid transparent; }
 .shell[data-color] .topbar { border-top-color: var(--accent); }
+.live-indicator { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 12px; }
+.live-dot, .crew-slots span { display: inline-block; width: 8px; height: 8px; border-radius: 50%; flex: 0 0 auto; }
+.live-dot { background: var(--neutral); }
+.live-dot.connected { background: var(--good); }
+.crew-board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; align-items: start; }
+.crew-lane h3, .crew-lane h4, .crew-lane p, .crew-away p { margin: 0; }
+.crew-slots { display: inline-flex; gap: 4px; }
+.crew-slots span { border: 1px solid currentColor; }
+.crew-slots .filled { background: currentColor; }
+.crew-list { display: grid; gap: 6px; list-style: none; padding: 0; margin: 0; }
+.crew-task { display: grid; gap: 4px; min-width: 0; border: 1px solid var(--line); border-radius: 7px; overflow-wrap: anywhere; }
+.crew-task-link { display: grid; gap: 4px; min-width: 0; padding: 7px; color: inherit; text-decoration: none; }
+.crew-task-link:hover strong, .crew-task-link:focus-visible strong { text-decoration: underline; }
+.crew-task-title { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; }
+.crew-recent { grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); }
+.crew-recent .crew-task { padding: 7px; }
+.crew-recent .pill { justify-self: start; }
+.crew-task { animation: crew-appear 120ms ease-out; }
+.shell.background .crew-task { animation-play-state: paused; }
+@keyframes crew-appear { from { opacity: 0; } to { opacity: 1; } }
+.crew-away { display: flex; justify-content: space-between; align-items: center; }
+@media (max-width: 639px) { .crew-board, .crew-recent { grid-template-columns: minmax(0, 1fr); } }
 .breadcrumb { display: flex; align-items: center; min-width: 0; gap: 8px; flex: 1; }
 .breadcrumb button { border: 0; min-width: 0; padding: 3px; }
 .breadcrumb .chip { min-width: 0; }

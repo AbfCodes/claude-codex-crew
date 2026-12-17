@@ -158,6 +158,8 @@ Read and write jobs receive the configured commands and notes in their prompts; 
 
 Run `crew app`, or open **Crew Control Room** from the Windows Start menu. It starts a small local server in the background if none is running and opens the app in its own window. If port 4777 is already in use, add `-Port 4780`. Stop it with `crew app -Stop`. `crew dashboard` still runs the server in the current terminal.
 
+The **Crew board** on Home and Tasks shows worker slots, the current step and elapsed time, and why each queued task is waiting. Typical times are comparisons, not progress percentages or deadlines. Select a task to open its panel, or select Claude's review count to see tasks awaiting a verdict. **Just finished** shows up to five outcomes from the past ten minutes. After at least two minutes away, a dismissible summary shows what changed. The top bar says **Live** when polling succeeds and **Not connected** when it fails.
+
 - **Simple or Advanced:** the switch is at the top right. It keeps your page, project and open task.
 - **Projects:** pick one at the top of the sidebar, or stay in **All projects**. Inside a project, everything you see belongs to it, and the app takes on its colour.
 - **Tasks:** pick Today, 7 days, 30 days, or All time next to the heading. Starting, Running and Waiting tasks stay visible in every range. All time shows all tasks available to the page; crew figures cover the last 90 days.
