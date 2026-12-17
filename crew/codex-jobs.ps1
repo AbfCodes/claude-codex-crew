@@ -7,6 +7,7 @@
   pwsh -File codex-jobs.ps1                 # recent jobs and today's totals
   pwsh -File codex-jobs.ps1 -Watch          # live board, refreshes every 2 seconds (Ctrl+C to stop)
   pwsh -File codex-jobs.ps1 -Show 1206-1530 # one job: brief, result, changed files (an ID prefix is enough)
+  pwsh -File codex-jobs.ps1 -Cancel 1206-1530 # cancel a queued job
   pwsh -File codex-jobs.ps1 -Clean 1206-1530  # remove a finished write job's worktree and branch
   pwsh -File codex-jobs.ps1 -Clean finished   # the same for every finished write job
   pwsh -File codex-jobs.ps1 -Prune -DryRun    # preview removal of old finished jobs
@@ -18,6 +19,7 @@ param(
   [Parameter(ParameterSetName = 'List')][switch]$Watch,
   [Parameter(ParameterSetName = 'List')][int]$Interval = 2,
   [Parameter(ParameterSetName = 'Show', Mandatory)][string]$Show,
+  [Parameter(ParameterSetName = 'Cancel', Mandatory)][string]$Cancel,
   [Parameter(ParameterSetName = 'Clean', Mandatory)][string]$Clean,
   [Parameter(ParameterSetName = 'Prune', Mandatory)][switch]$Prune,
   [Parameter(ParameterSetName = 'Prune')][int]$OlderThanDays,
@@ -195,6 +197,24 @@ function Remove-OldCrewJobs([int]$Days, [switch]$Preview) {
 }
 
 switch ($PSCmdlet.ParameterSetName) {
+  'Cancel' {
+    $lock = Enter-CrewLock -Name 'registry' -TimeoutMs 30000
+    try {
+      $hits = @(Read-CrewJobs | Where-Object { $_.id -and $_.id.StartsWith($Cancel) })
+      if ($hits.Count -ne 1) {
+        $message = if ($hits.Count) { "'$Cancel' matches multiple jobs. Give more of the ID." } else { "No job ID starts with '$Cancel'." }
+        [Console]::Error.WriteLine($message); exit 4
+      }
+      $job = $hits[0]
+      if ($job.status -ne 'queued') { [Console]::Error.WriteLine("Job $($job.id) is $($job.status), not queued."); exit 4 }
+      $path = Join-Path $job.dir 'job.json'
+      $job.PSObject.Properties.Remove('dir')
+      $job | Add-Member -NotePropertyMembers @{ status = 'cancelled'; ended = [DateTimeOffset]::UtcNow.ToString('o'); reason = 'Cancelled by the user' } -Force
+      Write-CrewFileAtomic -Path $path -Text ($job | ConvertTo-Json -Depth 20)
+      Write-CrewEvent -JobId $job.id -Type 'job.cancelled' -Fields @{ status = $job.status; reason = $job.reason; provider = $job.provider; model = $job.model; tier = $job.tier } -Cfg $cfg
+      "Cancelled $($job.id)."
+    } finally { Exit-CrewLock -Stream $lock }
+  }
   'Verdict' {
     $saved = Set-CrewVerdict $Verdict $Result -Reason $Reason -TestsPassed ([bool]$TestsPassed) -Cfg $cfg
     if ($saved.error) { [Console]::Error.WriteLine($saved.error); exit 4 }

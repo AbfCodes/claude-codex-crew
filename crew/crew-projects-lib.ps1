@@ -412,7 +412,7 @@ function Get-CrewAlert($Jobs, $Projects, $Usage, $Mode, $Config, $Samples, [Date
         & $emit 'task-failed' $id $severity ('“{0}” {1}' -f $task.Name, $(switch ($newest.status) { 'timeout' { 'ran out of time' }; 'lost' { 'stopped unexpectedly' }; default { 'did not finish' } })) 'Open the task to see what happened and what to do next.' $newest.id @($newest) $newest.endTs $newest.reason 'View task'
       }
       foreach ($run in $runs) {
-        if ($run.status -ne 'refused') { if ($run.startTs -or $run.status -in 'done', 'running', 'failed', 'lost', 'timeout') { break }; continue }
+        if ($run.status -ne 'refused') { if ($run.startTs -or $run.status -in 'done', 'starting', 'running', 'failed', 'lost', 'timeout') { break }; continue }
         if (($run.endTs ?? $run.queuedTs) -lt $refusalCutoff) { continue }
         $key = ([string]$run.reason -replace '\s+', ' ').Trim().ToLowerInvariant()
         if (-not $refusals.ContainsKey($key)) { $refusals[$key] = [Collections.Generic.List[object]]::new() }

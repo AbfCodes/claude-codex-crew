@@ -1,4 +1,4 @@
-import { colors, countFiles, duration, h, icon, jobDuration, jobName, jobStatus, jobTime, matches, num, projectName, readable, text, tokens, when, words, worker } from './lib.js';
+import { colors, countFiles, duration, h, icon, jobDuration, jobName, jobStatus, jobTime, matches, modelLabel, num, projectName, readable, text, tokens, when, words, worker } from './lib.js';
 
 export const button = (label, onclick, props = {}) => h('button', { type: 'button', onclick, ...props }, label);
 export const iconButton = (name, label, onclick, props) => button(icon(name), onclick, { class: 'icon-button', title: label, 'aria-label': label, ...props });
@@ -28,20 +28,33 @@ export const select = (label, value, options, change) => h('label', { class: 'fi
   h('select', { onchange: event => change(event.currentTarget.value) }, options.map(([id, name]) => h('option', { value: id, selected: id === value }, name))));
 export const search = (label, value, change) => h('label', { class: 'field search-field' }, h('span', { class: 'sr-only' }, label), icon('search'),
   h('input', { type: 'search', placeholder: label, value, oninput: event => change(event.currentTarget.value) }));
-export function copy(value, toast, label = 'Copy') {
+export function copy(value, toast, label = 'Copy', props = {}, success = 'Copied to clipboard') {
   return button(label, async () => {
-    try { await navigator.clipboard.writeText(value); toast('Copied to clipboard'); }
+    try { await navigator.clipboard.writeText(value); toast(success); }
     catch { toast('Could not copy. Select the text to copy it.'); }
-  });
+  }, props);
 }
 export const command = (value, toast, label) => value && h('div', { class: 'command' }, label && h('span', {}, label), h('code', {}, value), copy(value, toast));
 
+export function modelBadge(job, advanced, activate) {
+  const label = modelLabel(job, advanced);
+  const title = `${job.model || 'Model not recorded'} · ${job.effort || 'Effort not recorded'}`;
+  const accessible = label === title ? title : `${label} (${title})`;
+  const props = { class: 'model-badge', title, 'aria-label': activate ? `Filter by model: ${accessible}` : accessible };
+  return activate ? button(label, activate, props) : h('span', { ...props, role: 'img' }, label);
+}
+
 export function taskRow(job, ctx, showProject = !ctx.projectId) {
   const project = ctx.byId.get(job.projectId);
-  return row(job.id, [pill(jobStatus(job)), h('a', { href: ctx.taskHref(job.id) }, jobName(job)),
-    showProject && chip(project, ctx.projectHref(job.projectId, 'home')), worker(job.provider), when(jobTime(job)), duration(jobDuration(job)), num(countFiles(job)),
-    ...(ctx.advanced ? [h('code', {}, text(job.id)), [job.tier, job.model].filter(Boolean).join(' / ') || '—', words[job.verdict?.result] ?? '—', tokens(job.tokens)] : [])
-  ].filter(value => value !== false), ctx.params.get('task') === job.id);
+  const cells = [['status', pill(jobStatus(job))], ['name', h('a', { href: ctx.taskHref(job.id) }, jobName(job))],
+    ...(showProject ? [['project', chip(project, ctx.projectHref(job.projectId, 'home')), projectName(project)]] : []), ['worker', worker(job.provider)],
+    ['model', modelBadge(job, ctx.advanced, job.model ? () => ctx.set({ model: job.model, limit: null }) : null)],
+    ...(ctx.advanced ? [['effort', job.effort || 'Not recorded'], ['tier', readable(job.tier)]] : []),
+    ['when', when(job.endTs ?? job.ended ?? jobTime(job))], ['duration', duration(jobDuration(job))], ['files', num(countFiles(job))],
+    ...(ctx.advanced ? [['tokens', tokens(job.tokens)], ['verdict', words[job.verdict?.result] ?? '—'], ['id', job.id
+      ? copy(job.id, ctx.toast, h('code', {}, job.id.slice(-4)), { title: job.id, 'aria-label': `Copy task ID ${job.id}` }, 'Copied') : '—']] : [])];
+  return h('tr', { 'data-key': job.id, class: ctx.params.get('task') === job.id ? 'selected' : null }, cells.map(([key, value, title]) =>
+    h('td', { 'data-key': key, title: title ?? value.title ?? value.textContent ?? String(value) }, value)));
 }
 
 export function alertRow(alert, ctx) {

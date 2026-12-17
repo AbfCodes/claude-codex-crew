@@ -25,6 +25,7 @@ The Control Room is the crew's telemetry app. This document records what was wro
 | --- | --- | --- |
 | Language | Task, worker, "Couldn't start" | The same, plus tier, model, mode, IDs |
 | Home | One-sentence status, what needs you, what is running, project cards | Adds key numbers, throughput chart, project table |
+| Tasks | Shared range, status tabs, model and effort badges, and Worker, Model and Effort filters | Adds sortable columns, ID copy and Tier, Category and Session filters |
 | Task | The story: asked, happened, what to do next | Adds timeline, patch, logs, raw record |
 | Insights | Three plain findings with one chart each | Every chart, slow-job causes, model scorecard |
 | Extra places | None | Event log |
@@ -57,7 +58,7 @@ All responses are JSON with `Cache-Control: no-store`. Timestamps named `*Ts` or
 
 ### `GET /api/state[?job=<id>]`
 
-Everything the first version returned, with these changes: `jobs` holds up to 200 newest jobs; each job also has `projectId` (never null), `category`, `verdict` (`{result, reason, testsPassed, ts}`), `queuedAt`, `exitCode`, `branch`, `startTs`, `endTs`, `queuedTs`, `linesAdded`, `linesRemoved`. New top-level fields:
+Everything the first version returned, with these changes: `jobs` holds up to 200 newest jobs; each job also has `projectId` (never null), `category`, `verdict` (`{result, reason, testsPassed, ts}`), `queuedAt`, `exitCode`, `branch`, `startTs`, `endTs`, `queuedTs`, `linesAdded`, `linesRemoved`. Job states are `queued`, `starting`, `running`, `done`, `cancelled`, `refused`, `failed`, `timeout` and `lost`. A live runner in `starting` is reported as Starting, not Running. Cancelled appears under Finished, but does not raise alerts or count as a failed or successful run. New top-level fields:
 
 ```
 version            "0.3.0"
@@ -133,7 +134,9 @@ Readings come from the tools themselves and cost no allowance: `codex app-server
 
 ### Crew figures in `GET /api/analytics`
 
-`members: [{provider, model, tier, tasks, running, queued, done, failed, refused, tokens, workMs, medianMs, filesChanged, accepted, acceptedWithFixes, rejected}]`, one row for each provider, model and tier in the range, following `project`. `failed` includes timeout and lost. `workMs` is the sum of run time without queue time. `reviews: {total, accepted, acceptedWithFixes, rejected}` counts verdicts given in the range.
+`members: [{provider, model, tier, tasks, running, starting, queued, done, failed, refused, cancelled, tokens, workMs, medianMs, filesChanged, accepted, acceptedWithFixes, rejected}]`, one row for each provider, model and tier in the range, following `project`. `failed` includes timeout and lost, not cancellation; analytics day buckets also track `cancelled` separately. `workMs` is the sum of run time without queue time. `reviews: {total, accepted, acceptedWithFixes, rejected}` counts verdicts given in the range.
+
+Tasks uses one range for the list and crew figures: Today (rounded to whole elapsed hours), 7 days by default, 30 days, or All time. Running, starting and queued tasks are always included. All time lists every task available from `/api/state`; crew figures are explicitly limited to the last 90 days.
 
 ### `POST /api/jobs/<id>/verdict`
 

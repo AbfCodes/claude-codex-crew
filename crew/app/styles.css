@@ -144,6 +144,27 @@ p.headline { font-size: 17px; }
 .search-field input { padding-left: 30px; width: 100%; }
 .check { min-height: 30px; display: inline-flex; align-items: center; gap: 5px; }
 .table-wrap { overflow-x: auto; }
+.model-badge { display: inline-block; max-width: 100%; padding: 2px 6px; border: 1px solid var(--line); border-radius: 5px; min-height: 0; font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.task-filter { position: relative; }
+.filter-chip { border-radius: 999px; }
+button.filter-chip { display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.task-filter summary::after { content: '▾'; }
+.filter-options { position: absolute; z-index: 2; inset-inline-start: 0; top: calc(100% + 4px); display: grid; width: max-content; max-width: min(260px, 80vw); max-height: 240px; overflow: auto; gap: 3px; padding: 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--surface); }
+.filter-options button { display: block; text-align: start; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tasks-table table { table-layout: fixed; }
+.tasks-table th, .tasks-table td { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; padding-inline: 6px; }
+.tasks-table td > :is(a, .pill), .tasks-table td .chip > span:last-child { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+.tasks-table td > .pill > span { overflow: hidden; text-overflow: ellipsis; }
+.tasks-table col[data-key='status'] { width: 114px; }
+.tasks-table col[data-key='project'] { width: 100px; }
+.tasks-table col[data-key='model'] { width: 21%; }
+.tasks-table-advanced col[data-key='model'] { width: 15%; }
+.tasks-table col:is([data-key='worker'], [data-key='tier'], [data-key='verdict']) { width: 79px; }
+.tasks-table col[data-key='when'] { width: 112px; }
+.tasks-table col:is([data-key='duration'], [data-key='tokens']) { width: 69px; }
+.tasks-table col[data-key='effort'] { width: 68px; }
+.tasks-table col:is([data-key='files'], [data-key='id']) { width: 54px; }
+.tasks-table td[data-key='id'] button { padding-inline: 4px; }
 td time, td .pill { white-space: nowrap; }
 .project-card .truncate { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 table { width: 100%; border-collapse: collapse; text-align: left; }
@@ -224,10 +245,12 @@ crew-chart { display: block; min-width: 0; }
   .breadcrumb { gap: 1px; }
   .topbar .segments button { padding-inline: 4px; font-size: 12px; }
   .grid { grid-template-columns: minmax(0, 1fr); }
+  .tasks-table colgroup { display: none; }
+  .filter-options { position: static; margin-top: 4px; }
   .tasks-table table, .tasks-table tbody, .tasks-table tr, .tasks-table td { display: block; }
   .tasks-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
-  .tasks-table tr { display: grid; grid-template-columns: 1fr 1fr; gap: 2px; border-bottom: 1px solid var(--line); padding: 5px; }
-  .tasks-table td { border-bottom: 0; padding: 3px 6px; overflow-wrap: anywhere; }
+  .tasks-table tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px; border-bottom: 1px solid var(--line); padding: 5px; }
+  .tasks-table td { border-bottom: 0; padding: 3px 6px; }
   .tasks-table td:nth-child(2) { grid-area: 1 / 1 / 2 / -1; font-weight: 600; }
   .tasks-table tr.selected { border-inline-start: 3px solid var(--accent); }
   .tasks-table tr.selected td:first-child { border-color: transparent; }

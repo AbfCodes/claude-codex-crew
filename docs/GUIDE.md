@@ -160,6 +160,10 @@ Run `crew app`, or open **Crew Control Room** from the Windows Start menu. It st
 
 - **Simple or Advanced:** the switch is at the top right. It keeps your page, project and open task.
 - **Projects:** pick one at the top of the sidebar, or stay in **All projects**. Inside a project, everything you see belongs to it, and the app takes on its colour.
+- **Tasks:** pick Today, 7 days, 30 days, or All time next to the heading. Starting, Running and Waiting tasks stay visible in every range. All time shows all tasks available to the page; crew figures cover the last 90 days.
+- **Model and effort:** the badge uses plain labels in Simple mode; hover for the recorded values, or switch to Advanced for the exact model and effort and sortable columns. Select an Advanced task ID to copy the full ID.
+- **Filter tasks:** open Worker, Model or Effort for values and counts in the current project scope and range. Select a crew card or a row's model badge for a shortcut. Remove a filter with its × or use **Clear filters**. Advanced also has Tier, Category and Session filters.
+- **Cancel waiting work:** run `crew cancel <id>` with the job ID or a unique prefix. Only Waiting (queued) jobs can be cancelled. The task moves to Finished with a neutral Cancelled status and no failure alert.
 - **Project details:** open a project and choose **Edit details**. Empty overrides fall back to what the repository says. To share defaults with a team, add a `project` block to `.crew.json`:
 
 ```json

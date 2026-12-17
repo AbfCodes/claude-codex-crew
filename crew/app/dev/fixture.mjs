@@ -28,12 +28,13 @@ const projectSeeds = [
 const titles = ['Brand and policy pages', 'Check the export format', 'Fix keyboard navigation', 'Document the onboarding flow', 'Review import validation',
   'Refresh the sample data', 'Trace a slow request', 'Tidy the settings labels', 'Verify the release checklist', 'Update the integration tests',
   'Make the activity list easier to scan', 'Compare the nightly reports', 'Check error messages', 'Prepare release notes', 'Audit the mobile layout'];
-const providers = ['codex', 'codex', 'ollama'];
-const tiers = ['normal', 'hard', 'local-plus'];
-const models = ['gpt-5.4-mini', 'gpt-5.4', 'crew-qwen'];
-const statuses = ['running', 'failed', 'refused', 'queued', 'done', 'done', 'done', 'timeout', 'lost', 'done', 'done', 'done', 'starting', 'canceled', 'done'];
+const providers = ['codex', 'codex', 'codex', 'codex', 'ollama', 'ollama'];
+const tiers = ['standard', 'hard', 'review', 'bulk', 'local', 'local-plus'];
+const models = ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6-luna', 'crew-qwen3.5-4b:latest', 'crew-qwen3.5-9b:latest'];
+const efforts = ['medium', 'high', 'high', 'medium', 'medium', 'medium'];
+const statuses = ['running', 'failed', 'refused', 'queued', 'done', 'done', 'done', 'timeout', 'lost', 'done', 'done', 'done', 'starting', 'cancelled', 'done'];
 const reasons = { failed: 'The output guard found a file outside the brief. Narrow the requested files and try again.', refused: 'No worker was available for this tier. Wait for the allowance to reset or select another tier.',
-  queued: 'All worker slots are busy.', timeout: 'The worker reached its time limit. Split this task into smaller steps before retrying.', lost: 'The worker stopped responding. Check the background helpers before retrying.', canceled: 'Work was canceled before a result was saved.' };
+  queued: 'All worker slots are busy.', timeout: 'The worker reached its time limit. Split this task into smaller steps before retrying.', lost: 'The worker stopped responding. Check the background helpers before retrying.', cancelled: 'Cancelled by the user' };
 const alternatives = ['Review', 'Follow up on', 'Verify'];
 const verdicts = ['accepted', 'accepted-with-fixes', 'rejected', null, null];
 const activeProjects = [0, 1, 2, 3, 6, 7, 8];
@@ -46,19 +47,20 @@ const jobs = blank ? [] : Array.from({ length: 60 }, (_, index) => {
   const working = ['running', 'starting'].includes(status);
   const waiting = status === 'queued';
   const refused = status === 'refused';
+  const cancelled = status === 'cancelled';
   const at = index === 58 ? started - 12 * day : index === 59 ? started - 70 * day : started - (working ? (index === 0 ? 3 : 9) * minute : index * 2.55 * hour + 14 * minute);
-  const elapsed = waiting || refused ? null : status === 'timeout' ? 782 : 28 + (index * 73 % 575);
-  const startTs = waiting || refused ? null : at;
+  const elapsed = waiting || refused || cancelled ? null : status === 'timeout' ? 782 : 28 + (index * 73 % 575);
+  const startTs = waiting || refused || cancelled ? null : at;
   const endTs = waiting || working ? null : at + (elapsed ?? 0) * 1000;
   const result = status === 'done' ? verdicts[Math.floor(index / 3) % verdicts.length] : null;
   const filesChanged = status === 'done' ? ['src/welcome.js', 'docs/onboarding.md'] : [];
   const gitTop = `C:\\Work\\${projectName}`;
   return { id, name: index < titles.length ? titles[index] : `${alternatives[Math.floor(index / titles.length) - 1]} ${titles[index % titles.length].toLowerCase()}`,
     projectId, category: ['ui', 'docs', 'test', 'research'][index % 4], session: ['Release preparation', 'Maintenance', 'Product improvements'][index % 3],
-    provider: providers[workerIndex], tier: tiers[workerIndex], model: models[workerIndex], status, mode: filesChanged.length ? 'write' : 'read',
+    provider: providers[workerIndex], tier: tiers[workerIndex], model: models[workerIndex], effort: efforts[workerIndex], status, mode: filesChanged.length ? 'write' : 'read',
     reason: reasons[status] ?? null, startTs, endTs, queuedTs: at - (index % 5) * 28000, queuedAt: new Date(at - (index % 5) * 28000).toISOString(),
     started: startTs === null ? null : new Date(startTs).toISOString(), ended: endTs === null ? null : new Date(endTs).toISOString(),
-    durationSec: working ? null : elapsed, tokens: waiting || refused ? null : 9750 + index * 2173, filesChanged,
+    durationSec: working ? null : elapsed, tokens: startTs === null ? null : 9750 + index * 2173, filesChanged,
     patch: filesChanged.length ? `C:\\Crew\\runs\\${id}\\changes.patch` : null, gitTop, branch: filesChanged.length ? `crew/${id}` : null,
     verdict: result ? { result, reason: result === 'rejected' ? 'The layout did not match the brief.' : 'Reviewed against the brief.', testsPassed: result !== 'rejected', ts: endTs + minute } : null,
     needsReview: status === 'done' && !result, exitCode: status === 'done' ? 0 : status === 'failed' ? 1 : null,
@@ -78,7 +80,7 @@ const alerts = blank ? [] : [
   alert('usage', null, 'info', 'usage', 'Weekly allowance reset is coming up', 'The next reset is tomorrow.', 'Check the reset time on System.')
 ];
 
-const jobStamp = job => job.startTs ?? job.endTs ?? job.queuedTs;
+const jobStamp = job => job.endTs ?? job.startTs ?? job.queuedTs;
 const elapsedMs = job => job.durationSec == null ? null : job.durationSec * 1000;
 const median = values => {
   const sorted = values.filter(value => value != null).sort((left, right) => left - right);
@@ -88,12 +90,12 @@ const median = values => {
 const dayKey = stamp => new Date(stamp).toISOString().slice(0, 10);
 const failure = job => ['failed', 'timeout', 'lost'].includes(job.status);
 function daily(projectId, selected, count, now) {
-  const days = Array.from({ length: count }, (_, index) => ({ day: dayKey(now - (count - index - 1) * day), projectId, done: 0, failed: 0, refused: 0, other: 0, tokens: 0 }));
+  const days = Array.from({ length: count }, (_, index) => ({ day: dayKey(now - (count - index - 1) * day), projectId, done: 0, failed: 0, refused: 0, cancelled: 0, other: 0, tokens: 0 }));
   const lookup = new Map(days.map(sample => [sample.day, sample]));
   for (const job of selected) {
     const sample = lookup.get(dayKey(jobStamp(job)));
     if (!sample) continue;
-    sample[job.status === 'done' ? 'done' : failure(job) ? 'failed' : job.status === 'refused' ? 'refused' : 'other']++;
+    sample[failure(job) ? 'failed' : ['done', 'refused', 'cancelled'].includes(job.status) ? job.status : 'other']++;
     sample.tokens += job.tokens ?? 0;
   }
   return days;
@@ -146,7 +148,7 @@ const events = jobs.flatMap(job => {
   const base = { jobId: job.id, projectId: job.projectId, jobName: job.name, provider: job.provider };
   const markers = [{ ...base, ts: job.queuedTs, type: 'job.requested' }];
   if (job.startTs) markers.push({ ...base, ts: job.startTs, type: 'job.started' });
-  if (job.endTs) markers.push({ ...base, ts: job.endTs, type: failure(job) ? 'job.failed' : 'job.finished', status: job.status, durationMs: elapsedMs(job) });
+  if (job.endTs) markers.push({ ...base, ts: job.endTs, type: job.status === 'cancelled' ? 'job.cancelled' : failure(job) ? 'job.failed' : 'job.finished', status: job.status, durationMs: elapsedMs(job) });
   if (job.verdict) markers.push({ ...base, ts: job.verdict.ts, type: 'job.reviewed', result: job.verdict.result });
   return markers;
 }).sort((left, right) => right.ts - left.ts);
@@ -179,13 +181,14 @@ function analytics(now, since, cutoff, projectId) {
     rejected: rows.filter(job => job.verdict?.result === 'rejected').length });
   const reviewed = scoped.filter(job => job.verdict?.ts >= cutoff && job.verdict.ts <= now);
   const members = tiers.flatMap((tier, index) => {
-    const rows = scoped.filter(job => job.tier === tier && (job.endTs ?? job.startTs ?? job.queuedTs) >= cutoff);
+    const rows = scoped.filter(job => job.tier === tier && (['running', 'starting', 'queued'].includes(job.status) || jobStamp(job) >= cutoff));
     if (!rows.length) return [];
     const running = rows.filter(job => ['running', 'starting'].includes(job.status));
     const times = rows.map(job => running.includes(job) ? now - job.startTs : elapsedMs(job));
-    return [{ provider: providers[index], model: models[index], tier, tasks: rows.length, running: running.length,
+    return [{ provider: providers[index], model: models[index], tier, tasks: rows.length, running: running.filter(job => job.status === 'running').length,
+      starting: running.filter(job => job.status === 'starting').length,
       queued: rows.filter(job => job.status === 'queued').length, done: rows.filter(job => job.status === 'done').length,
-      failed: rows.filter(job => failure(job) || job.status === 'canceled').length, refused: rows.filter(job => job.status === 'refused').length,
+      failed: rows.filter(failure).length, refused: rows.filter(job => job.status === 'refused').length, cancelled: rows.filter(job => job.status === 'cancelled').length,
       tokens: rows.reduce((total, job) => total + (job.tokens ?? 0), 0), workMs: times.reduce((total, value) => total + (value ?? 0), 0),
       medianMs: median(times), filesChanged: rows.reduce((total, job) => total + job.filesChanged.length, 0), ...verdictCount(rows) }];
   });
@@ -195,13 +198,13 @@ function analytics(now, since, cutoff, projectId) {
     durations: tiers.flatMap((tier, index) => { const values = done.filter(job => job.tier === tier).map(elapsedMs); return values.length ? [{ tier, provider: providers[index], values }] : []; }),
     phases: selected.filter(job => job.startTs).slice(0, 30).map(job => ({ jobId: job.id, tier: job.tier, model: job.model, startTs: job.startTs, phases: phasesFor(job) })),
     queueWait: selected.filter(job => job.startTs).map(job => ({ ts: job.startTs, ms: job.startTs - job.queuedTs })),
-    tokensPerSec: models.flatMap(model => { const rates = done.filter(job => job.model === model).map(job => job.tokens / job.durationSec); return rates.length ? [{ model, median: median(rates), samples: rates.length }] : []; }),
+    tokensPerSec: [...new Set(models)].flatMap(model => { const rates = done.filter(job => job.model === model).map(job => job.tokens / job.durationSec); return rates.length ? [{ model, median: median(rates), samples: rates.length }] : []; }),
     system: system.filter(sample => sample.ts >= cutoff), bandwidth: bandwidth.filter(sample => sample.ts >= cutoff),
     network: blank ? [] : network.map(host => ({ host: host.host, samples: host.samples.filter(sample => sample.ts >= cutoff) })),
     jobMarkers: selected.filter(job => job.startTs && job.endTs).map(({ id, startTs, endTs, provider }) => ({ jobId: id, startTs, endTs, provider })),
     slowJobs: selected.filter(job => elapsedMs(job) > 420000).sort((left, right) => elapsedMs(right) - elapsedMs(left)).slice(0, 5)
       .map(job => ({ jobId: job.id, tier: job.tier, model: job.model, totalMs: elapsedMs(job), causes: cause(job) })),
-    scorecard: models.flatMap(model => [...new Set(selected.filter(job => job.model === model).map(job => job.category))].map(category => {
+    scorecard: [...new Set(models)].flatMap(model => [...new Set(selected.filter(job => job.model === model).map(job => job.category))].map(category => {
       const tasks = selected.filter(job => job.model === model && job.category === category);
       const reviewed = tasks.filter(job => job.verdict);
       return { model, category, jobs: tasks.length, reviewed: reviewed.length,
@@ -303,7 +306,7 @@ async function serve(request, response) {
     }));
     const projected = job => ['running', 'starting'].includes(job.status) ? { ...job, durationSec: Math.floor((now - job.startTs) / 1000) } : job;
     return json(response, 200, { version: '0.3.1', generated: new Date(now).toISOString(), mode: 'normal', modeReason: 'Plan allowance is available.', usage, usageRefreshing,
-      local: { up: !blank, models: blank ? [] : [models[2]], tiers: blank ? {} : { 'local-plus': models[2] } },
+      local: { up: !blank, models: blank ? [] : models.slice(-2), tiers: blank ? {} : { local: models[4], 'local-plus': models[5] } },
       dispatcher: { running: !blank, log: blank ? [] : ['[02:51:02] Waiting for a worker slot', '[02:52:29] One slot available'] }, heartbeat: blank ? 'not registered' : 'registered',
       handoffs: blank ? [] : [{ name: 'Catalog handoff', lines: ['The catalog import was reviewed.', 'Next session: follow up on the keyboard check.'] }],
       jobs: jobs.slice(0, 200).map(projected), projects: [...projects.values()].map(project => snapshot(project, now)), alerts,

@@ -1,4 +1,4 @@
-import { block, button, chip, command, copy, empty, facts, iconButton, layer, pill, row, table } from './components.js';
+import { block, button, chip, command, copy, empty, facts, iconButton, layer, modelBadge, pill, row, table } from './components.js';
 import { duration, entries, eventName, finite, h, jobDuration, jobGroup, jobName, jobStatus, jobTime, latency, list, matches, num, pct, phaseName, projectName, readable, requestJobReview, text, timeLabel, tokens, when, words, worker } from './lib.js';
 
 const tabs = ['Overview', 'Timeline', 'Changes', 'Logs', 'Record'];
@@ -167,8 +167,8 @@ function overview(job, detail, ctx) {
     id && command(`crew show ${id}`, ctx.toast, 'Inspect this task in the terminal'),
     group === 'review' && canApply && command(`git -C ${quote(job.gitTop)} apply --3way ${quote(job.patch)}`, ctx.toast, 'Run this after you have reviewed the changes'),
     id && !job.verdict?.result && ['finished', 'review'].includes(group) && command(`crew verdict ${id} -Result accepted`, ctx.toast, 'Record an accepted verdict'))),
-  block('Task facts', facts([['Worker', worker(job.provider)], ['When', when(jobTime(job))], ['Duration', duration(jobDuration(job))],
-    ...(ctx.advanced ? [['ID', h('code', {}, text(job.id))], ['Model', text(job.model)], ['Tier', readable(job.tier)], ['Branch', text(job.branch)],
+  block('Task facts', facts([['Worker', worker(job.provider)], ['Model', modelBadge(job, ctx.advanced)], ['When', when(jobTime(job))], ['Duration', duration(jobDuration(job))],
+    ...(ctx.advanced ? [['ID', h('code', {}, text(job.id))], ['Tier', readable(job.tier)], ['Branch', text(job.branch)],
       ['Verdict', words[job.verdict?.result]], ['Tokens', tokens(job.tokens)], ['Lines added', num(job.linesAdded)], ['Lines removed', num(job.linesRemoved)]] : [])]))];
 }
 

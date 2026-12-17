@@ -97,13 +97,20 @@ export const worker = value => workers[value] ?? 'Worker not recorded';
 export const words = {
   starting: 'Starting', running: 'Running', queued: 'Waiting', done: 'Finished', review: 'Ready to review',
   refused: "Couldn't start", lost: 'Stopped unexpectedly', timeout: 'Ran out of time', failed: 'Failed',
-  canceled: 'Canceled', cancelled: 'Canceled', accepted: 'Accepted', 'accepted-with-fixes': 'Accepted with fixes', rejected: 'Sent back',
+  canceled: 'Cancelled', cancelled: 'Cancelled', accepted: 'Accepted', 'accepted-with-fixes': 'Accepted with fixes', rejected: 'Sent back',
   healthy: 'Healthy', attention: 'Needs attention', problem: 'Problem', unknown: 'No recent activity',
   critical: 'Critical', warning: 'Warning', info: 'Good to know',
   development: 'Development', staging: 'Staging', production: 'Production', none: 'None', high: 'High', normal: 'Normal', low: 'Low', quiet: 'Quiet', dormant: 'Dormant', active: 'Active',
   'job.requested': 'Task requested', 'job.queued': 'Task queued', 'job.dispatched': 'Task sent to a worker',
-  'job.started': 'Task started', 'job.ended': 'Task ended', 'job.reviewed': 'Task reviewed', 'job.applied': 'Patch action recorded', 'phase.end': 'Step finished'
+  'job.started': 'Task started', 'job.ended': 'Task ended', 'job.cancelled': 'Task cancelled', 'job.reviewed': 'Task reviewed', 'job.applied': 'Patch action recorded', 'phase.end': 'Step finished'
 };
+const tierWords = { standard: 'Standard', normal: 'Standard', hard: 'Hard', review: 'Review', bulk: 'Bulk', local: 'Local', 'local-plus': 'Local plus' };
+const effortWords = { medium: 'normal effort', high: 'high effort', xhigh: 'extra high effort', low: 'low effort' };
+export function modelLabel(job, advanced) {
+  if (!job.model || !job.effort) return 'Model not recorded';
+  if (advanced) return `${job.model} · ${job.effort}`;
+  return `${Object.hasOwn(tierWords, job.tier) ? tierWords[job.tier] : job.model} · ${Object.hasOwn(effortWords, job.effort) ? effortWords[job.effort] : job.effort}`;
+}
 export const modeWords = { normal: 'Plenty of room', 'claude-saver': 'Saving Claude allowance', 'claude-critical': 'Preserving Claude allowance', 'claude-out': 'Claude allowance used', 'codex-saver': 'Saving Codex allowance', 'codex-out': 'Codex allowance used', 'both-low': 'Both plans are low', 'local-only': 'Using only Local AI', 'unknown-usage': 'Allowance not fully known' };
 export const usageAge = usage => Number.isFinite(usage?.ageMinutes)
   ? `${usage.stale ? 'Old reading,' : 'Updated'} ${num(usage.ageMinutes)} min ago` : 'No reading yet';

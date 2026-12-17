@@ -73,7 +73,7 @@ function set(values, typing = false) {
 function scopeHref(id, section = route.section) {
   const params = new URLSearchParams();
   const keys = ['since', 'status', 'provider', 'tier', 'category', 'sort', 'by', 'layout', 'archived', 'projectSort'];
-  if (section === 'tasks') keys.push('session', 'q', 'limit');
+  if (section === 'tasks') keys.push('session', 'q', 'limit', 'model', 'effort');
   if (section === route.section) for (const key of keys) {
     if (route.params.has(key)) params.set(key, route.params.get(key));
   }
@@ -308,6 +308,7 @@ async function pollState() {
 
 const range = () => {
   const since = route.params.get('since');
+  if (route.section === 'tasks' && since === 'all') return '90d';
   if (route.section === 'tasks' && since === 'today') return `${Math.max(1, Math.ceil((Date.now() - new Date().setHours(0, 0, 0, 0)) / 3600000))}h`;
   return ['7d', '30d'].includes(since) || (route.section !== 'tasks' && since === '24h') ? since : '7d';
 };

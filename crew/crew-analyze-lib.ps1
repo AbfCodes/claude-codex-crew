@@ -41,11 +41,11 @@ function Get-CrewGuardCount($Value) {
 }
 
 function ConvertTo-CrewAnalyticsJob($Record, $Events) {
-  $ended = $Events | Where-Object type -eq 'job.ended' | Select-Object -Last 1
+  $ended = $Events | Where-Object type -in 'job.ended', 'job.cancelled' | Select-Object -Last 1
   $started = $Events | Where-Object type -eq 'job.started' | Select-Object -Last 1
   $requested = $Events | Where-Object type -eq 'job.requested' | Select-Object -First 1
   $reviewed = $Events | Where-Object type -eq 'job.reviewed' | Select-Object -Last 1
-  $lastState = $Events | Where-Object { $_.type -in 'job.queued', 'job.started', 'job.ended' } | Select-Object -Last 1
+  $lastState = $Events | Where-Object { $_.type -in 'job.queued', 'job.started', 'job.ended', 'job.cancelled' } | Select-Object -Last 1
   $hasStarted = $false; $requeued = $false
   foreach ($telemetryEvent in $Events) {
     if ($telemetryEvent.type -eq 'job.started') { $hasStarted = $true }
@@ -66,6 +66,7 @@ function ConvertTo-CrewAnalyticsJob($Record, $Events) {
   $provider = $Record.provider ?? $ended.provider ?? $started.provider
   $fallbackFrom = $Record.fallbackFrom ?? $ended.fallbackFrom
   $status = $Record.status ?? $(switch ($lastState.type) { 'job.queued' { 'queued' }; 'job.started' { 'running' }; default { $ended.status } })
+  if ($status -eq 'canceled') { $status = 'cancelled' }
   return [pscustomobject]@{
     id = $Record.id ?? ($Events | Select-Object -First 1).jobId; name = $Record.name
     provider = $provider ?? $requested.provider; actualProvider = $provider
@@ -137,15 +138,13 @@ function Get-CrewMemberFigure($Jobs, $Records, [long]$Cutoff, [long]$Now) {
       { $_ -in 'running', 'starting' } { $job.startTs ?? $job.queuedTs }
       default { $job.ts }
     }
-    if ($null -eq $stamp -or $stamp -lt $Cutoff -or $stamp -gt $Now) { continue }
     $status = $job.status
-    if ($status -in 'starting', 'running') {
-      $status = if ($active[$job.id]) { 'running' } else { 'lost' }
-    }
+    if ($status -in 'starting', 'running' -and -not $active[$job.id]) { $status = 'lost' }
+    if ($status -notin 'queued', 'starting', 'running' -and ($null -eq $stamp -or $stamp -lt $Cutoff -or $stamp -gt $Now)) { continue }
     $workMs = if ($status -notin 'queued', 'refused') {
       if ($null -ne $job.totalMs) { $job.totalMs }
       elseif ($job.startTs -and $job.endTs) { [math]::Max(0, $job.endTs - $job.startTs) }
-      elseif ($job.startTs -and $status -eq 'running') { $Now - $job.startTs }
+      elseif ($job.startTs -and $status -in 'starting', 'running') { [math]::Max(0, $Now - $job.startTs) }
     }
     [pscustomobject]@{
       provider = $job.provider ?? 'codex'; model = $job.model; tier = $job.tier; status = $status
@@ -159,8 +158,8 @@ function Get-CrewMemberFigure($Jobs, $Records, [long]$Cutoff, [long]$Now) {
     $first = $rows[0]
     @{
       provider = $first.provider; model = $first.model; tier = $first.tier; tasks = $group.Count
-      running = 0 + $counts.running; queued = 0 + $counts.queued; done = 0 + $counts.done; refused = 0 + $counts.refused
-      failed = 0 + $counts.failed + $counts.timeout + $counts.lost + $counts.canceled
+      running = 0 + $counts.running; starting = 0 + $counts.starting; queued = 0 + $counts.queued; done = 0 + $counts.done; refused = 0 + $counts.refused
+      failed = 0 + $counts.failed + $counts.timeout + $counts.lost; cancelled = 0 + $counts.cancelled
       tokens = 0 + ($rows | Measure-Object -Property tokens -Sum).Sum
       workMs = 0 + ($rows | Measure-Object -Property workMs -Sum).Sum
       medianMs = Get-CrewQuantile $rows.workMs 0.5
@@ -376,8 +375,8 @@ function Get-CrewDashboardAnalytics {
   foreach ($job in $jobs) {
     $day = [DateTimeOffset]::FromUnixTimeMilliseconds($job.ts).ToLocalTime().ToString('yyyy-MM-dd')
     $id = $projectModel.jobs[$job.id] ?? 'unassigned'; $key = "$day/$id"
-    if (-not $days.ContainsKey($key)) { $days[$key] = @{ day = $day; projectId = $id; done = 0; failed = 0; refused = 0; other = 0; tokens = 0 } }
-    $bucket = if ($job.status -in 'failed', 'timeout', 'lost') { 'failed' } elseif ($job.status -in 'done', 'refused') { $job.status } else { 'other' }
+    if (-not $days.ContainsKey($key)) { $days[$key] = @{ day = $day; projectId = $id; done = 0; failed = 0; refused = 0; cancelled = 0; other = 0; tokens = 0 } }
+    $bucket = if ($job.status -in 'failed', 'timeout', 'lost') { 'failed' } elseif ($job.status -in 'done', 'refused', 'cancelled') { $job.status } else { 'other' }
     $days[$key][$bucket]++; $days[$key].tokens += $job.tokens
   }
   $analytics = [ordered]@{
@@ -466,10 +465,11 @@ function Get-CrewAnalysis([string]$Since = '7d') {
       }
     }
   })
+  $cancelled = @($jobs | Where-Object status -eq 'cancelled').Count
   return @{
-    since = $Since; jobs = $jobs.Count; providers = $providers; tiers = $tiers; queueWaitMs = Get-CrewTiming $jobs.queueWaitMs
+    since = $Since; jobs = $jobs.Count; cancelled = $cancelled; providers = $providers; tiers = $tiers; queueWaitMs = Get-CrewTiming $jobs.queueWaitMs
     phases = $phases; tokensPerSecByModel = $models; slowest = $slowest
-    failureRate = if ($jobs.Count) { @($jobs | Where-Object { $_.status -in 'failed', 'timeout', 'lost' }).Count / $jobs.Count }
+    failureRate = if ($jobs.Count -gt $cancelled) { @($jobs | Where-Object { $_.status -in 'failed', 'timeout', 'lost' }).Count / ($jobs.Count - $cancelled) }
     requeueRate = if ($jobs.Count) { @($jobs | Where-Object requeued).Count / $jobs.Count }
   }
 }
@@ -543,7 +543,7 @@ function Select-CrewExportJobField($InputRow, [string[]]$ModelLabels) {
     tier = $tiers; fallbackFrom = $tiers; provider = @('ollama', 'codex', 'claude')
     category = @('docs', 'tests', 'feature', 'bugfix', 'refactor', 'review', 'summary', 'research')
     mode = @('read', 'review', 'write', 'write-inplace'); result = @('accepted', 'accepted-with-fixes', 'rejected')
-    status = @('starting', 'running', 'queued', 'done', 'failed', 'timeout', 'lost', 'refused')
+    status = @('starting', 'running', 'queued', 'done', 'failed', 'timeout', 'lost', 'refused', 'cancelled')
   }
   foreach ($key in $allowed.Keys) { if ($InputRow.$key -is [string] -and $InputRow.$key -cin $allowed[$key]) { $row[$key] = $InputRow.$key } }
   return $row
@@ -564,7 +564,7 @@ function Export-CrewAnalysis([string]$Path, [long]$Cutoff, $Events, $Jobs) {
       $row
     })
     events = @(foreach ($telemetryEvent in $Events) {
-      if ($telemetryEvent.type -cnotin 'job.requested', 'job.queued', 'job.dispatched', 'job.started', 'job.ended', 'job.reviewed', 'phase.end') { continue }
+      if ($telemetryEvent.type -cnotin 'job.requested', 'job.queued', 'job.dispatched', 'job.started', 'job.ended', 'job.cancelled', 'job.reviewed', 'phase.end') { continue }
       $row = Select-CrewExportJobField $telemetryEvent $modelLabels
       $row.type = $telemetryEvent.type
       if ($telemetryEvent.type -eq 'phase.end' -and $telemetryEvent.name -cin $phaseNames) {

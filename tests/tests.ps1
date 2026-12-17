@@ -1,7 +1,7 @@
 # End-to-end tests for the crew scripts. Use run.sh or run.ps1 to set up an isolated home folder.
 param([string]$Pkg)
 $ErrorActionPreference = 'Continue'
-$expectedChecks = if ($IsWindows) { 305 } else { 302 }
+$expectedChecks = if ($IsWindows) { 312 } else { 309 }
 $pass = 0; $fail = 0
 $checksRun = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
@@ -1717,6 +1717,49 @@ Check 'scorecard avoidance uses the pruned job to route a local job to Codex bul
   -not (Test-Path -LiteralPath (Join-Path $script:RunsDir "$prunedId/job.json")) -and
   (Test-Path -LiteralPath (Join-Path $telemetryDir 'state-scorecard.json'))) $out
 
+}
+
+. Invoke-TestSection -SectionName 'cancel queued jobs' -SectionBody {
+. (Join-Path $crew 'crew-dashboard.ps1')
+$now = [DateTimeOffset]::UtcNow
+$stamp = $now.ToUnixTimeMilliseconds()
+foreach ($state in 'queued', 'running', 'done') {
+  $id = "cancel-test-$state"
+  $folder = Join-Path $RunsDir $id
+  $null = New-Item -ItemType Directory -Path $folder
+  $record = @{ id = $id; status = $state; queuedAt = $now.AddMinutes(-1).ToString('o') }
+  Write-CrewFileAtomic -Path (Join-Path $folder 'job.json') -Text ($record | ConvertTo-Json)
+}
+$env:CREW_TELEMETRY = '1'
+try {
+  $out = pwsh -NoProfile -File $cli cancel cancel-test-que 2>&1 | Out-String
+  $exitCode = $LASTEXITCODE
+  $cancelled = Read-CrewJobs | Where-Object id -eq 'cancel-test-queued'
+  $cancelEvent = Read-CrewAnalyticsStream 'events' | Where-Object { $_.jobId -eq $cancelled.id -and $_.type -eq 'job.cancelled' }
+  Check 'cancel marks a queued job cancelled and records the event' ($exitCode -eq 0 -and $cancelled.status -eq 'cancelled' -and
+    $cancelled.ended -and $cancelled.reason -ceq 'Cancelled by the user' -and $cancelEvent.status -eq 'cancelled') $out
+  foreach ($state in 'running', 'done') {
+    $out = pwsh -NoProfile -File $cli cancel "cancel-test-$state" 2>&1 | Out-String
+    $exitCode = $LASTEXITCODE
+    $unchanged = Read-CrewJobs | Where-Object id -eq "cancel-test-$state"
+    Check "cancel refuses a $state job" ($exitCode -eq 4 -and $out -match 'not queued' -and $unchanged.status -eq $state) $out
+  }
+  $out = pwsh -NoProfile -File $cli cancel cancel-test-missing 2>&1 | Out-String
+  Check 'cancel rejects an unknown ID' ($LASTEXITCODE -eq 4 -and $out -match 'No job ID') $out
+} finally { $env:CREW_TELEMETRY = '0' }
+
+$starting = [pscustomobject]@{ id = 'cancel-test-starting'; status = 'starting'; started = $now.AddSeconds(-5).ToString('o'); runnerPid = [Environment]::ProcessId }
+$project = @{ id = 'cancel-test-project' }
+$projected = ConvertTo-CrewDashboardJob -Record $starting -ProjectId $project.id -Now $now
+Check 'dashboard preserves the starting state of a live job' ($projected.status -eq 'starting' -and $projected.durationSec -eq 5)
+$now = [DateTimeOffset]::UtcNow
+$row = ConvertTo-CrewDashboardJob -Record $cancelled -ProjectId $project.id -Now $now
+$alerts = @(Get-CrewAlert -Jobs @($row) -Projects @($project) -Usage @{} -Mode @{} -Config (Read-CrewConfig) -Samples @{} -Now $now)
+$health = Get-CrewProjectHealth -Project $project -Jobs @($row) -Alerts $alerts -MonthAgo ($stamp - 30 * 86400000L)
+Check 'a cancelled job does not raise an alert or hurt project health' ($alerts.Count -eq 0 -and $health.health -eq 'healthy')
+$memberJobs = @(Get-CrewAnalyticsJob -Events @($cancelEvent) -Records @($cancelled))
+$figures = @(Get-CrewMemberFigure -Jobs $memberJobs -Records @($cancelled) -Cutoff $stamp -Now $now.ToUnixTimeMilliseconds())
+Check 'crew figures count cancellation separately from failures' ($figures.Count -eq 1 -and $figures[0].tasks -eq 1 -and $figures[0].cancelled -eq 1 -and $figures[0].failed -eq 0)
 }
 
 . Invoke-TestSection -SectionName 'uninstall' -SectionBody {

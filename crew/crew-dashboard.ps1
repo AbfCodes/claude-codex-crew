@@ -106,10 +106,10 @@ function ConvertTo-CrewDashboardJob($Record, [string]$ProjectId, [DateTimeOffset
   $endTs = ConvertTo-CrewAnalyticsTimestamp $Record.ended
   if ($job.status -in 'starting', 'running') {
     if (Test-JobAlive -Job $Record) {
-      $job.status = 'running'
       if ($startTs -and $null -eq $job.durationSec) { $job.durationSec = [int](($Now.ToUnixTimeMilliseconds() - $startTs) / 1000) }
     } else { $job.status = 'lost'; $endTs = $endTs ?? $startTs }
   }
+  if ($job.status -eq 'canceled') { $job.status = 'cancelled' }
   $hasPatch = $ApplyEnabled -and $job.mode -eq 'write' -and $job.status -eq 'done' -and (Test-Path -LiteralPath (Join-Path $Record.dir 'changes.patch'))
   $needsReview = $job.mode -eq 'write' -and $job.status -eq 'done' -and -not $job.cleaned -and (Test-Path -LiteralPath (Join-Path $Record.dir 'changes.patch'))
   if ($ApplyEnabled -and -not $hasPatch -and $job.mode -eq 'write' -and $job.status -eq 'done') { $hasPatch = Test-Path -LiteralPath (Join-Path $Record.dir 'apply-journal') }

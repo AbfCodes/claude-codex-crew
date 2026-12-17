@@ -1,4 +1,4 @@
-import { alertRow, block, chip, empty, facts, pill } from './components.js';
+import { alertRow, block, chip, empty, facts, modelBadge, pill } from './components.js';
 import { byHealth, dayLabel, duration, finite, h, jobDuration, jobGroup, jobName, jobTime, list, num, pct, projectName, quantile, ratio, timestamp, tokens, when, worker } from './lib.js';
 import { projectCard, projectTable, projectSummary, dependencies } from './view-projects.js';
 import { dailyChart } from './view-insights.js';
@@ -8,7 +8,7 @@ function runningItem(job, ctx) {
   const typical = ctx.state.typicalMs?.[job.tier];
   return h('article', { class: 'running-item', 'data-key': job.id }, h('div', { class: 'section-heading' },
     h('a', { href: ctx.taskHref(job.id) }, jobName(job)), !ctx.projectId && chip(ctx.byId.get(job.projectId), ctx.projectHref(job.projectId, 'home'))),
-  h('div', { class: 'item-meta' }, pill('running'), worker(job.provider), elapsed != null && h('span', { class: 'muted' }, `${duration(elapsed)} elapsed`)),
+  h('div', { class: 'item-meta' }, pill(job.status), worker(job.provider), modelBadge(job, ctx.advanced), elapsed != null && h('span', { class: 'muted' }, `${duration(elapsed)} elapsed`)),
   finite(typical) && typical > 0 && h('small', {}, elapsed > typical ? 'Taking longer than usual' : `Usually about ${duration(typical)}`),
   finite(typical) && typical > 0 && finite(elapsed) && h('progress', { max: typical, value: Math.min(typical, elapsed), 'aria-label': 'Elapsed time compared with typical duration', 'aria-valuetext': `${duration(elapsed)} elapsed; usually about ${duration(typical)}` }));
 }
