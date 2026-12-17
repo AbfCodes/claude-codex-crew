@@ -91,8 +91,8 @@ function Get-LiveCodexUsage($Token, [string]$Version) {
       $reading = ConvertFrom-CodexUsage $reply.result.rateLimits $asOf
       if ($reading) { return @{ reading = $reading } }
     }
-    if ("$($init.error.message) $($reply.error.message)" -match 'sign.?in|log.?in|not authenticated|authentication|chatgpt account|unauthorized|401' -or
-        ($stderr.IsCompletedSuccessfully -and $stderr.Result -match 'sign.?in|log.?in|not authenticated|unauthorized|401')) {
+    if ("$($init.error.message) $($reply.error.message)" -match 'sign(?:ed)?.?in|log(?:ged)?.?in|not authenticated|authentication|chatgpt account|unauthorized|401' -or
+        ($stderr.IsCompletedSuccessfully -and $stderr.Result -match 'sign(?:ed)?.?in|log(?:ged)?.?in|not authenticated|unauthorized|401')) {
       return @{ error = 'Codex is not signed in. Run codex login.' }
     }
     return @{ error = 'Codex did not return both usage windows.' }
