@@ -46,12 +46,29 @@ function Get-CrewDashboardHeartbeat {
   return $script:DashboardHeartbeat
 }
 
-function Read-CrewDashboardText([string]$Path, [int]$Limit = 20000, [switch]$Tail, [ref]$Truncated) {
+function Read-CrewDashboardText([string]$Path, [int]$Limit = 20000, [switch]$Tail, [ref]$Truncated, [ref]$PatchHash) {
   $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
   if (-not $item -or $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
   try {
     $stream = [IO.File]::Open($item.FullName, 'Open', 'Read', ('ReadWrite, Delete' -as [IO.FileShare]))
     try {
+      if ($PatchHash) {
+        $digest = [Security.Cryptography.IncrementalHash]::CreateHash('SHA256')
+        $preview = [IO.MemoryStream]::new()
+        try {
+          $buffer = [byte[]]::new(64KB)
+          while (($count = $stream.Read($buffer, 0, $buffer.Length))) {
+            $digest.AppendData($buffer, 0, $count)
+            if ($preview.Length -le 5MB) { $preview.Write($buffer, 0, $count) }
+          }
+          $PatchHash.Value = [Convert]::ToHexStringLower($digest.GetHashAndReset())
+          if ($preview.Length -gt 5MB) { $Truncated.Value = $true; return '' }
+          $raw = [Text.Encoding]::UTF8.GetString($preview.ToArray())
+          $text = Protect-CrewControlRoomText $raw
+          $Truncated.Value = $raw.Length -gt $Limit -or $text.Length -gt $Limit
+          return $text.Substring(0, [Math]::Min($text.Length, $Limit))
+        } finally { $digest.Dispose(); $preview.Dispose() }
+      }
       $reader = [IO.StreamReader]::new($stream)
       try { $text = Protect-CrewControlRoomText $reader.ReadToEnd() } finally { $reader.Dispose() }
       if ($Truncated) { $Truncated.Value = $text.Length -gt $Limit }
@@ -140,7 +157,8 @@ function Get-CrewDashboardJob([string]$JobId) {
   $model = Get-CrewProjectModel $records
   $analysis = Get-CrewJobAnalysis $JobId; $statistics = $analysis.job; $analysis.Remove('job')
   $patchTruncated = $false
-  $patch = Read-CrewDashboardText (Join-Path $record.dir 'changes.patch') -Limit 200000 -Truncated ([ref]$patchTruncated)
+  $patchHash = $null; $patchPath = Join-Path $record.dir 'changes.patch'
+  $patch = Read-CrewDashboardText $patchPath -Limit 200000 -Truncated ([ref]$patchTruncated) -PatchHash ([ref]$patchHash)
   $projectId = $model.jobs[$JobId] ?? 'unassigned'
   $median = if ($statistics.model -and $statistics.tokensPerSec) {
     ((Get-CrewDashboardAnalytics -Since '7d' -ProjectId $projectId).tokensPerSec | Where-Object model -ceq $statistics.model | Select-Object -First 1).median
@@ -148,7 +166,7 @@ function Get-CrewDashboardJob([string]$JobId) {
   $slowCauses = @(Get-CrewSlowCause -Job $statistics -ModelMedian $median -System $analysis.system -Network $analysis.network -Cfg (Read-CrewConfig))
   return @{ job = ConvertTo-CrewDashboardJob -Record $record -ProjectId $projectId -Now ([DateTimeOffset]::Now)
     brief = Read-CrewDashboardText (Join-Path $record.dir 'brief.md'); result = Read-CrewDashboardText (Join-Path $record.dir 'result.md')
-    patch = $patch; patchTruncated = $patchTruncated; log = Read-CrewDashboardText (Join-Path $record.dir 'log.txt') -Tail
+    patch = $patch; patchHash = $patchHash; patchPath = $patchPath; patchTruncated = $patchTruncated; log = Read-CrewDashboardText (Join-Path $record.dir 'log.txt') -Tail
     errors = Read-CrewDashboardText (Join-Path $record.dir 'stderr.txt') -Tail; analysis = Protect-CrewControlRoomValue $analysis; slowCauses = $slowCauses }
 }
 
@@ -371,7 +389,6 @@ if ($MyInvocation.InvocationName -ne '.') {
   $files['/app/manifest.webmanifest'] = @{ name = 'manifest.webmanifest'; type = 'application/manifest+json' }
   $assetDir = Join-Path $PSScriptRoot 'app'
   $projectPattern = '[a-z0-9][a-z0-9-]{0,39}'; $jobPattern = $script:CrewReviewIdPattern
-  $reviewChecks = @{}
   $address = if ($BindAddress -eq '::1') { '[::1]' } else { '127.0.0.1' }
   $url = 'http://{0}:{1}/' -f $address, $Port
   $allowedHosts = @("127.0.0.1:$Port", "localhost:$Port", "[::1]:$Port")
@@ -442,10 +459,9 @@ if ($MyInvocation.InvocationName -ne '.') {
                 } elseif ($jobRoute.action -ceq 'apply') {
                   if ($inputObject.Count -ne 2 -or $inputObject.patchHash -isnot [string] -or $inputObject.patchHash -cnotmatch '\A[0-9a-f]{64}\z' -or
                       $inputObject.action -isnot [string] -or $inputObject.action -cnotin 'apply', 'undo', 'recover') { throw [ArgumentException]::new() }
-                  $confirmation = $request.Headers['X-Crew-Review'] ?? $reviewChecks[$jobRoute.id]
+                  $confirmation = $request.Headers['X-Crew-Review']
                   $result = Invoke-CrewReviewAction $jobRoute.id $inputObject.action -Hash $inputObject.patchHash -Confirmation $confirmation
                   $response.StatusCode = $result.status; $body = $result.view
-                  if ($result.status -eq 200 -and $body.state -eq 'ready') { $reviewChecks[$jobRoute.id] = $body.confirmation }
                 } elseif ($project) {
                   $body = (Get-CrewDashboardState -UpdateId $project -Overrides $inputObject).projects | Where-Object id -ceq $project
                 } elseif ($inputObject.Count -eq 2 -and $inputObject.id -is [string] -and $inputObject.id -cmatch "\A[a-z-]+:$($projectPattern):[0-9a-f]{12}\z" -and $inputObject.dismissed -is [bool]) {
@@ -484,8 +500,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             if (-not (Test-CrewApplyEnabled (Read-CrewConfig))) { throw [UnauthorizedAccessException]::new() }
             $record = Get-CrewReviewRecord $Matches[1]
             if (-not $record) { throw [Collections.Generic.KeyNotFoundException]::new() }
-            $body = (Get-CrewReviewCheck $record).view
-            if ($body.state -eq 'ready') { $reviewChecks[$record.job.id] = $body.confirmation }
+            $body = (Get-CrewReviewCheck $record -PreviewHash $request.QueryString['patchHash']).view
           } elseif ($path -ceq '/api/job') {
             $jobId = $request.QueryString['id']
             if ($jobId -cnotmatch "\A$jobPattern\z") { throw [ArgumentException]::new() }

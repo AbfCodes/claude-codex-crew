@@ -50,7 +50,7 @@ function verdictSection(job, ctx, state) {
 async function checkApply(job, state) {
   if (state.checking || state.applying) return;
   state.checking = true; state.checkedAt = Date.now(); state.applyError = null;
-  try { state.applyView = (await requestJobReview(job.id, 'apply')).result; }
+  try { state.applyView = (await requestJobReview(job.id, 'apply', null, null, reviewPanel?.ctx.detail?.patchHash)).result; }
   catch { state.applyView = null; state.applyError = 'Could not check the patch. Check the connection and try again.'; }
   finally { state.checking = false; redrawReview(job.id); }
 }
@@ -66,8 +66,12 @@ function applySection(job, ctx, state) {
   const name = projectName(ctx.byId.get(job.projectId));
   const applyLabel = `Apply to ${name}`;
   const busy = state.checking || state.applying;
+  const detail = ctx.detail;
+  const changed = view.patchHash && view.state !== 'recovery' && view.patchHash !== detail.patchHash;
+  const reviewed = !changed && !detail.patchTruncated && state.reviewed === detail.patchHash;
+  const quote = path => `'${path.replace(/'/g, "''")}'`;
   const submit = async (action, snapshot) => {
-    if (!snapshot.patchHash || state.applying) return;
+    if (!snapshot.confirmation || state.applying || (action === 'apply' && (!reviewed || reviewPanel?.ctx.detail?.patchHash !== snapshot.patchHash))) return;
     state.applying = true; state.applyError = null; redrawReview(job.id);
     try {
       const { ok, result } = await requestJobReview(job.id, 'apply', { action, patchHash: snapshot.patchHash }, snapshot.confirmation);
@@ -94,12 +98,17 @@ function applySection(job, ctx, state) {
       ...(ctx.advanced && view.patchHash ? [['Patch hash', h('code', {}, view.patchHash)]] : [])]),
     h('p', {}, view.sourceBranch ? `Source branch: ${view.sourceBranch}` : 'Source branch not recorded'),
     notices(view.warnings, 'Check'), notices(view.blockers, 'Note'),
+    changed && h('p', { role: 'alert' }, 'The patch changed since you looked at it. Refresh and read the new diff.'),
+    detail.patchTruncated && h('div', {}, 'Too large to review here; apply it yourself after reading it',
+      view.repo && command(`git -C ${quote(view.repo)} apply --3way ${quote(detail.patchPath)}`, ctx.toast, 'Apply manually after reading the patch')),
+    view.state === 'ready' && !changed && !detail.patchTruncated && (reviewed ? h('pre', {}, detail.patch) :
+      button('Review the patch', () => { state.reviewed = detail.patchHash; redrawReview(job.id); })),
     entries(view.conflicts).map(item => h('p', {}, item.path && h('code', {}, item.path, ': '), item.message,
       item.savedCopy && command(item.savedCopy, ctx.toast, 'Saved copy'))),
     entries(view.blockers).some(item => item.code === 'dirty') && command('git status --short', ctx.toast, 'Run in the repository to inspect changes'),
     view.state === 'applied' && h('p', {}, 'Applied. Review and commit it yourself.'),
     h('div', { class: 'actions' },
-      view.state === 'ready' && button(applyLabel, confirmApply, { disabled: busy }),
+      view.state === 'ready' && button(applyLabel, confirmApply, { disabled: busy || !reviewed }),
       view.state === 'applied' && button('Undo', () => submit('undo', view), { disabled: busy || !view.canUndo }),
       view.state === 'recovery' && view.canRecover && button('Restore my files', () => submit('recover', view), { disabled: busy }))), refreshButton);
 }
@@ -157,7 +166,7 @@ function overview(job, detail, ctx) {
   const group = jobGroup(job);
   const message = group === 'review' || group === 'finished' ? `${worker(job.provider)} finished the task.`
     : group === 'running' ? `${worker(job.provider)} is working on the task.` : group === 'waiting' ? 'The task is waiting to start.' : `The task did not finish. ${words[job.status] ?? 'No status was recorded.'}`;
-  const canApply = [job.gitTop, job.patch].every(path => typeof path === 'string' && path && !/[\r\n\x00]/.test(path));
+  const canApply = [job.gitTop, detail.patchPath].every(path => typeof path === 'string' && path && !/[\r\n\x00]/.test(path));
   const quote = path => `'${path.replace(/'/g, "''")}'`;
   return [block('What was asked', first ? h('div', { class: 'stack' }, markdown(first), rest.length && h('details', {}, h('summary', {}, 'Read full brief'), markdown(rest.join('\n\n'))))
     : empty('No brief recorded', 'A task started with a brief shows the request here.')),
@@ -165,7 +174,7 @@ function overview(job, detail, ctx) {
     : empty('No result recorded', 'The worker’s written result appears here when available.'))),
   block('What to do next', h('div', { class: 'stack' }, h('p', {}, nextSteps[group]), (group === 'problems' || group === 'waiting') && h('p', {}, text(job.reason, 'No reason recorded. Check the task details for more information.')),
     id && command(`crew show ${id}`, ctx.toast, 'Inspect this task in the terminal'),
-    group === 'review' && canApply && command(`git -C ${quote(job.gitTop)} apply --3way ${quote(job.patch)}`, ctx.toast, 'Run this after you have reviewed the changes'),
+    group === 'review' && canApply && command(`git -C ${quote(job.gitTop)} apply --3way ${quote(detail.patchPath)}`, ctx.toast, 'Run this after you have reviewed the changes'),
     id && !job.verdict?.result && ['finished', 'review'].includes(group) && command(`crew verdict ${id} -Result accepted`, ctx.toast, 'Record an accepted verdict'))),
   block('Task facts', facts([['Worker', worker(job.provider)], ['Model', modelBadge(job, ctx.advanced)], ['When', when(jobTime(job))], ['Duration', duration(jobDuration(job))],
     ...(ctx.advanced ? [['ID', h('code', {}, text(job.id))], ['Tier', readable(job.tier)], ['Branch', text(job.branch)],

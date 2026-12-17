@@ -1,8 +1,9 @@
-export async function requestJobReview(id, action, body, confirmation) {
+export async function requestJobReview(id, action, body, confirmation, previewHash) {
   const options = { cache: 'no-store', signal: AbortSignal.timeout(60000) };
   if (body) Object.assign(options, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Crew-App': '1' }, body: JSON.stringify(body) });
   if (confirmation && body) options.headers['X-Crew-Review'] = confirmation;
-  const response = await fetch(`/api/jobs/${encodeURIComponent(id)}/${action}`, options);
+  const query = previewHash ? `?patchHash=${encodeURIComponent(previewHash)}` : '';
+  const response = await fetch(`/api/jobs/${encodeURIComponent(id)}/${action}${query}`, options);
   const result = await response.json();
   if (!response.ok && !(response.status === 409 && result.state)) throw new Error(result.error || 'The request did not complete. Check again before retrying.');
   return { ok: response.ok, result };

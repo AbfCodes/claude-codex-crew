@@ -125,24 +125,26 @@ function Get-CrewProjectJobDate([string]$JobId, [DateTimeOffset]$Now) {
   }
 }
 
-function Get-CrewProjectModel($Records, [DateTimeOffset]$Now = [DateTimeOffset]::Now, [string]$UpdateId, $Overrides, [string]$AlertId, [bool]$Dismissed, [string]$Evidence) {
+function Get-CrewProjectModel($Records, [DateTimeOffset]$Now = [DateTimeOffset]::Now, [string]$UpdateId, $Overrides, [string]$AlertId, [bool]$Dismissed, [string]$Evidence, [switch]$Register) {
   $file = Join-Path $script:CrewDir 'projects.json'
   $retention = (Read-CrewConfig).telemetry.retentionDays ?? 30
   $prune = ($retention -is [int] -or $retention -is [long]) -and $retention -gt 0
   $paths = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
-  $ordered = @(foreach ($record in $Records | Where-Object id | Sort-Object id) {
-    $path = Get-CrewProjectPath $record
-    @{ record = $record; path = $path; pathKey = Get-CrewProjectPathKey $path }
-  })
   $snapshot = if ([IO.File]::Exists($file)) {
     try { [IO.File]::ReadAllText($file) | ConvertFrom-Json -AsHashtable -DateKind String -ErrorAction Stop } catch { }
   }
-  $probePaths = @($ordered.path) + @(if ($snapshot.projects -is [Collections.IDictionary]) { $snapshot.projects.Values | ForEach-Object paths })
+  $ordered = @(foreach ($record in $Records | Where-Object id | Sort-Object id) {
+    if (-not $Register -and -not (Test-CrewRegisteredProject $record $snapshot)) { continue }
+    if (-not (Test-CrewLocalProjectPath ($record.gitTop ?? $record.repo))) { continue }
+    $path = Get-CrewProjectPath $record
+    @{ record = $record; path = $path; pathKey = Get-CrewProjectPathKey $path }
+  })
+  $probePaths = @($ordered.path)
   foreach ($path in $probePaths) {
     if ($path -isnot [string] -or -not [IO.Path]::IsPathFullyQualified($path)) { continue }
     $pathKey = Get-CrewProjectPathKey $path
     if ($paths.ContainsKey($pathKey)) { continue }
-    $found = Test-Path -LiteralPath $path -PathType Container
+    $found = -not (Get-CrewLocalProjectState $path)
     $previous = $script:CrewProjectCache[$pathKey]
     $source = if ($found) { Get-CrewProjectSource $path }
     $paths[$pathKey] = @{ found = $found; source = $source; fresh = $source -and -not [object]::ReferenceEquals($source, $previous) }
@@ -184,6 +186,7 @@ function Get-CrewProjectModel($Records, [DateTimeOffset]$Now = [DateTimeOffset]:
       }
     }
     $jobs = $registry.jobs; $updated = @{}; $known = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    if (-not $Register) { $ordered = @($ordered | Where-Object { Test-CrewRegisteredProject $_.record $registry }) }
     $sources = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
     foreach ($pathKey in $paths.Keys) {
       $location = $paths[$pathKey]
@@ -246,7 +249,7 @@ function Get-CrewProjectModel($Records, [DateTimeOffset]$Now = [DateTimeOffset]:
         $byKey[$key] = $Id
       }
       $entry = $registry.projects[$Id]
-      if ($Row.path -and -not ($entry.paths | Where-Object { (Get-CrewProjectPathKey $_) -ceq $Row.pathKey } | Select-Object -First 1)) { $entry.paths += $Row.path }
+      if ($Register -and $Row.path -and -not ($entry.paths | Where-Object { (Get-CrewProjectPathKey $_) -ceq $Row.pathKey } | Select-Object -First 1)) { $entry.paths += $Row.path }
       if ($metadata -and -not $updated.ContainsKey($Id)) {
         $updated[$Id] = $true
         $leaf = if ($metadata.remote) { ($metadata.remote -split '/')[-1] } elseif ($key.StartsWith('path:')) { [IO.Path]::GetFileName($key.Substring(5)) }
@@ -270,7 +273,7 @@ function Get-CrewProjectModel($Records, [DateTimeOffset]$Now = [DateTimeOffset]:
       }
       & $assign $row $key
     }
-    $recordIds = @{}; foreach ($row in $ordered) { $recordIds[$row.record.id] = $true }
+    $recordIds = @{}; foreach ($record in $Records) { if ($record.id) { $recordIds[$record.id] = $true } }
     if ($prune) {
       foreach ($jobId in @($jobs.Keys)) {
         if ($recordIds.ContainsKey($jobId)) { continue }

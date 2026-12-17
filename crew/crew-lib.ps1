@@ -81,6 +81,34 @@ function ConvertTo-CrewRemote([string]$Remote) {
   if ($hostName -match '^[a-z0-9.-]+$' -and $repoName -match '^(?:[\w.-]+/)+[\w.-]+$') { "$($hostName.ToLowerInvariant())$portSuffix/$repoName" }
 }
 
+function Test-CrewLocalProjectPath([string]$Path, [switch]$SyntaxOnly) {
+  if (-not $Path -or -not [IO.Path]::IsPathFullyQualified($Path) -or $Path -match '[\x00-\x1f]|(?:^|[\\/])\.{1,2}(?:[\\/]|$)') { return $false }
+  if (-not $IsWindows) { return -not $Path.Contains('//') }
+  if ($Path -notmatch '^[a-z]:[\\/]' -or $Path.Substring(2) -match '[:<>"|?*]|(?:[\\/])(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:LPT|COM)[0-9¹²³])(?:[.\\/]|$)|[. ](?:[\\/]|$)') { return $false }
+  return $SyntaxOnly -or [IO.DriveInfo]::new($Path.Substring(0, 1)).DriveType -eq [IO.DriveType]::Fixed
+}
+
+function Test-CrewRegisteredProject($Job, $Registry) {
+  if ($Registry.version -ne 1 -or -not $Job.id -or -not $Job.projectKey -or $Job.gitTop -isnot [string] -or
+      -not (Test-CrewLocalProjectPath $Job.gitTop -SyntaxOnly) -or $Registry.jobs -isnot [Collections.IDictionary] -or -not $Registry.jobs.Contains($Job.id)) { return $false }
+  $entry = $Registry.projects[$Registry.jobs[$Job.id]]
+  if (-not [string]::Equals($entry.key, $Job.projectKey, [StringComparison]::Ordinal)) { return $false }
+  foreach ($path in $entry.paths) {
+    if ([string]::Equals($path, $Job.gitTop, [StringComparison]::Ordinal)) { return Test-CrewLocalProjectPath $path }
+  }
+  return $false
+}
+
+function Get-CrewLocalProjectState([string]$Path) {
+  $parents = [Collections.Generic.Stack[string]]::new()
+  for ($dir = [IO.DirectoryInfo]::new($Path); $dir; $dir = $dir.Parent) { $parents.Push($dir.FullName) }
+  foreach ($parent in $parents) {
+    try { $flags = [IO.File]::GetAttributes($parent) }
+    catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { return 'repo-missing' }
+    if (($flags -band [IO.FileAttributes]::ReparsePoint) -or -not ($flags -band [IO.FileAttributes]::Directory)) { return 'repo-changed' }
+  }
+}
+
 function Get-CrewProjectPathKey([string]$Path) {
   if (-not $Path) { return '' }
   $normal = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($Path))
@@ -274,6 +302,15 @@ function Get-CrewWorkerTier($Cfg, [string]$Tier, [string]$Mode, [bool]$NoLocal, 
 # Replace a file in one step so readers (the board, the Control Room) never see it half
 # written, and retry briefly while a reader holds it open on Windows.
 function Write-CrewFileAtomic([string]$Path, [string]$Text) {
+  if ([IO.Path]::GetFileName($Path) -ceq 'job.json' -and $MyInvocation.ScriptName -eq (Join-Path $PSScriptRoot 'codex-task.ps1') -and
+      -not $RunQueued -and -not [IO.File]::Exists($Path)) {
+    $admission = ConvertFrom-Json -InputObject $Text -AsHashtable -DateKind String
+    if ($admission.id -cmatch '\A\d{4}-\d{6}-[a-f0-9]{4}\z' -and $Path -ceq (Join-Path $script:RunsDir $admission.id 'job.json') -and
+        $admission.status -in 'starting', 'queued', 'refused' -and (Test-CrewLocalProjectPath ($admission.gitTop ?? $admission.repo))) {
+      . (Join-Path $PSScriptRoot 'crew-projects-lib.ps1')
+      $null = Get-CrewProjectModel @($admission) -Register
+    }
+  }
   $pending = "$Path.$PID.tmp"
   [IO.File]::WriteAllText($pending, $Text, [Text.UTF8Encoding]::new($false))
   for ($try = 1; ; $try++) {

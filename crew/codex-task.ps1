@@ -901,7 +901,7 @@ if ($Mode -eq 'write' -and -not $guardsFailed) {
     if ($collectTimer) { $collectTimer.Stop() }
     $patchTimer = Start-CrewPhase 'patch_write' $cfg
     $patch = Join-Path $runDir 'changes.patch'
-    & git -C $job.worktree diff --cached --binary --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "--output=$patch" 2>$null
+    & git -C $job.worktree -c core.quotePath=false diff --cached --binary --no-color --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ "--output=$patch" 2>$null
     if ($LASTEXITCODE -eq 0) {
       $job.patch = $patch
       try { $job.blockedSecrets = @(Get-PatchSecret -Lines ([IO.File]::ReadLines($patch))) }

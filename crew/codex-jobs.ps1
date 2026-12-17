@@ -167,11 +167,18 @@ function Remove-OldCrewJobs([int]$Days, [switch]$Preview) {
     if ($job.status -notin 'done', 'failed', 'timeout', 'refused' -or
         -not [DateTimeOffset]::TryParse($job.ended, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$ended) -or
         $ended -ge $cutoff) { continue }
+    $pruneLock = $null
     try {
+      $pruneLock = Enter-CrewLock -Name registry -TimeoutMs 30000
       $folder = Get-Item -LiteralPath $job.dir -Force
       if (-not $folder.PSIsContainer -or $folder.Parent.FullName -cne $runs.FullName -or
           ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'not a regular job folder inside runs' }
-      if (Test-Path -LiteralPath (Join-Path $folder.FullName 'apply-journal')) { throw 'an interrupted change still needs its saved files; open the task in the Control Room' }
+      $checkSaved = {
+        foreach ($name in 'apply-journal', 'apply-undo') {
+          if (Test-Path -LiteralPath (Join-Path $folder.FullName $name) -ErrorAction Stop) { throw "the task still needs its saved files ($name)" }
+        }
+      }
+      & $checkSaved
       $size = [long](Get-ChildItem -LiteralPath $folder.FullName -Recurse -Force -File | Measure-Object -Property Length -Sum).Sum
       if ($job.mode -eq 'write' -and -not $job.cleaned -and ($job.worktree -or $job.branch)) {
         if ($job.worktree -ne (Join-Path $folder.FullName 'wt') -or $job.branch -cne "codex/$($folder.Name)") {
@@ -185,12 +192,14 @@ function Remove-OldCrewJobs([int]$Days, [switch]$Preview) {
       }
       if ($Preview) { "would prune $($job.id): $size bytes" }
       else {
+        & $checkSaved
         Remove-Item -LiteralPath $folder.FullName -Recurse -Force
         "pruned $($job.id): $size bytes"
       }
       $count++; $bytes += $size
     }
     catch { "skip $($job.id): $($_.Exception.Message)" }
+    finally { if ($pruneLock) { Exit-CrewLock $pruneLock } }
   }
   if ($Preview) { "Would prune $count job(s); $bytes bytes would be freed." }
   else { "Pruned $count job(s); $bytes bytes freed." }
