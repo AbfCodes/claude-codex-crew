@@ -1,7 +1,7 @@
 # End-to-end tests for the crew scripts. Use run.sh or run.ps1 to set up an isolated home folder.
 param([string]$Pkg)
 $ErrorActionPreference = 'Continue'
-$expectedChecks = if ($IsWindows) { 291 } else { 288 }
+$expectedChecks = if ($IsWindows) { 305 } else { 302 }
 $pass = 0; $fail = 0
 $checksRun = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
@@ -177,6 +177,64 @@ $cfg.dispatcherLimitedPollSeconds = 1
 Write-CrewFileAtomic -Path $configFile -Text ($cfg | ConvertTo-Json -Depth 6)
 Remove-Item Env:OLLAMA_HOST
 
+}
+
+. Invoke-TestSection -SectionName 'live usage' -SectionBody {
+. (Join-Path $crew 'crew-usage-refresh.ps1')
+$sampleTime = [datetimeoffset]::Parse('2026-12-31T20:00:00Z').UtcDateTime
+$sample = @{ num_turns = 0; total_cost_usd = 0; result = "Usage summary`nCurrent session: 33% used; resets Jan 1, 10am (Asia/Karachi)`nCurrent week (all models): 27% used`nOther models: 11% used" }
+$parsed = ConvertFrom-ClaudeUsage $sample $sampleTime
+Check 'Claude usage parses extra lines, missing minutes and year rollover in another zone' (
+  $parsed.reading.fiveHour -eq 33 -and $parsed.reading.fiveHourResets -ceq '2027-01-01T05:00:00.0000000Z')
+Check 'Claude usage keeps a window with no reset' ($parsed.reading.weekly -eq 27 -and -not $parsed.reading.weeklyResets)
+$sample.total_cost_usd = 0.01
+$paid = ConvertFrom-ClaudeUsage $sample $sampleTime
+Check 'Claude refuses an answer that cost allowance' ($paid.pause -and -not $paid.reading)
+
+$refreshScript = Join-Path $crew 'crew-usage-refresh.ps1'
+$env:STUB_USAGE = 'good'
+try {
+  Set-CodexLimited -Until (Get-Date).AddHours(1) -Reason 'older marker'
+  $null = & $refreshScript
+  $liveCodex = Get-CodexUsage; $liveClaude = Get-ClaudeUsage
+  Check 'Codex live usage ignores notifications and picks windows by duration' ($liveCodex.fiveHour -eq 39 -and $liveCodex.weekly -eq 26 -and $liveCodex.source -eq 'live')
+  Check 'Claude live usage retries the rejected persistence flag' ($liveClaude.fiveHour -eq 33 -and $liveClaude.weekly -eq 27 -and $liveClaude.source -eq 'live')
+  Check 'a newer below-limit live reading clears a Codex marker' (-not (Get-CodexLimitMarker))
+  Save-ClaudeUsage 41 $null 27 $null 'desktop app'
+  $manual = Get-ClaudeUsage
+  $logEvent = ($usageText -split '\r?\n' | Where-Object { $_ -match '"used_percent"' } | Select-Object -Last 1) | ConvertFrom-Json -DateKind String
+  $logEvent.timestamp = [datetime]::UtcNow.AddSeconds(1).ToString('o')
+  [IO.File]::AppendAllText($usageLog, "`n$($logEvent | ConvertTo-Json -Compress -Depth 20)`n")
+  Check 'newer Claude manual and Codex log readings beat live readings' ($manual.source -eq 'manual' -and $manual.fiveHour -eq 41 -and (Get-CodexUsage).source -eq 'log')
+
+  $env:STUB_USAGE = 'offline'
+  $null = & $refreshScript
+  $failed = Read-CrewUsageFile $script:UsageRefreshFile
+  $waitMinutes = ([datetime]$failed.codex.retryAt - [datetime]$failed.codex.at).TotalMinutes
+  $null = & $refreshScript
+  Check 'failure retains the live reading and enforces the first retry delay' (
+    (Read-CrewUsageFile $script:CodexUsageFile).fiveHour -eq 39 -and (Read-CrewUsageFile $script:ClaudeUsageFile).fiveHour -eq 33 -and
+    $failed.codex.error -match 'not signed in' -and $waitMinutes -eq 3 -and (Read-CrewUsageFile $script:UsageRefreshFile).codex.at -ceq $failed.codex.at)
+
+  [IO.File]::Delete($script:UsageRefreshFile)
+  $env:STUB_USAGE = 'paid'
+  $null = & $refreshScript
+  $paused = (Read-CrewUsageFile $script:UsageRefreshFile).claude
+  Check 'a paid Claude response leaves the reading untouched and pauses for 24 hours' (
+    (Read-CrewUsageFile $script:ClaudeUsageFile).fiveHour -eq 33 -and ([datetime]$paused.retryAt - [datetime]$paused.at).TotalHours -eq 24)
+  [IO.File]::Delete($script:UsageRefreshFile)
+  $usageLock = Enter-CrewLock -Name 'usage-refresh' -TimeoutMs 0
+  try {
+    $lockTimer = [Diagnostics.Stopwatch]::StartNew()
+    $null = & $refreshScript
+    Check 'a second usage refresh exits immediately without replacing state' (
+      $lockTimer.ElapsedMilliseconds -lt 1000 -and (Test-CrewUsageRefreshing) -and -not (Test-Path -LiteralPath $script:UsageRefreshFile))
+  } finally { Exit-CrewLock $usageLock }
+} finally {
+  Remove-Item Env:STUB_USAGE -ErrorAction SilentlyContinue
+  [IO.File]::WriteAllText($usageLog, $usageText)
+  foreach ($file in $script:UsageRefreshFile, $script:CodexUsageFile, $script:ClaudeUsageFile, $script:CodexLimitFile, (Join-Path $crew 'locks' 'usage-manual.json')) { [IO.File]::Delete($file) }
+}
 }
 
 . Invoke-TestSection -SectionName 'usage' -SectionBody {
@@ -1066,6 +1124,16 @@ $stateTimer = [Diagnostics.Stopwatch]::StartNew()
 $dashboardState = Get-CrewDashboardState
 Write-Output "dashboard state built in $($stateTimer.ElapsedMilliseconds) ms"
 Check 'dashboard reads jobs, usage and mode directly' ($dashboardState.jobs.Count -gt 0 -and $dashboardState.usage.claude.fiveHour -eq 64 -and [bool]$dashboardState.mode)
+$oldDashboardUsage = Get-CrewDashboardUsage -Usage @{ asOf = (Get-Date).AddMinutes(-48); source = 'log' } -Attempt @{ error = 'Codex is not signed in.' }
+Check 'dashboard state exposes reading age, source and stale metadata' (
+  $dashboardState.usage.claude.source -eq 'status-line' -and $dashboardState.usage.claude.asOfTs -gt 0 -and
+  $null -ne $dashboardState.usage.claude.ageMinutes -and $oldDashboardUsage.stale -and $oldDashboardUsage.ageMinutes -eq 48 -and
+  $oldDashboardUsage.error -eq 'Codex is not signed in.' -and $dashboardState.usageRefreshing -is [bool])
+$oldUsage = @{ claude = @{ stale = $true; fiveHour = 99 }; codex = @{ stale = $true; fiveHour = 100 } }
+$usageAlertParams = @{ Jobs = @(); Projects = @(); Usage = $oldUsage; Mode = @{ codexOut = $true }; Config = $cfg; Samples = @{}; Now = [DateTimeOffset]::Now }
+Check 'stale allowance raises no usage alerts' ('usage' -notin @(Get-CrewAlert @usageAlertParams).kind)
+$oldUsage.codex.limitedUntil = (Get-Date).AddHours(1)
+Check 'an active Codex marker still raises a usage alert with a stale reading' ('usage' -in @(Get-CrewAlert @usageAlertParams).kind)
 Check 'dashboard detects stale running jobs and preserves queued jobs' (
   ($dashboardState.jobs | Where-Object { $_.id -eq 'prune-running' }).status -eq 'lost' -and
   ($dashboardState.jobs | Where-Object { $_.id -eq 'prune-queued' }).status -eq 'queued')
@@ -1144,6 +1212,10 @@ try {
     Check 'dashboard rejects unlisted assets' ($unlisted.StatusCode -eq 404)
     $postUri = "$dashboardUrl/api/alerts/dismiss"
     $appHeaders = @{ 'X-Crew-App' = '1'; Origin = $dashboardUrl }
+    $refreshUri = "$dashboardUrl/api/usage/refresh"
+    $refreshDenied = Invoke-WebRequest -Uri $refreshUri -Method Post -ContentType application/json -Headers @{ Origin = $dashboardUrl } -Body '{}' -SkipHttpErrorCheck @dashboardWeb
+    $refreshReply = Invoke-RestMethod -Uri $refreshUri -Method Post -ContentType application/json -Headers $appHeaders -Body '{}' @dashboardWeb
+    Check 'usage refresh requires the app header and returns started for authorized posts' ($refreshDenied.StatusCode -eq 403 -and $refreshReply.started -is [bool])
     $noHeader = Invoke-WebRequest -Uri $postUri -Method Post -ContentType application/json -Headers @{ Origin = $dashboardUrl } -Body '{}' -SkipHttpErrorCheck @dashboardWeb
     $foreign = Invoke-WebRequest -Uri $postUri -Method Post -ContentType application/json -Headers @{ 'X-Crew-App' = '1'; Origin = 'http://other.invalid' } -Body '{}' -SkipHttpErrorCheck @dashboardWeb
     $wrongType = Invoke-WebRequest -Uri $postUri -Method Post -ContentType text/plain -Headers $appHeaders -Body '{}' -SkipHttpErrorCheck @dashboardWeb

@@ -1,4 +1,4 @@
-import { byHealth, colors, h, icon, jobName, list, num, parentFolder, patch, pct, projectName, sections, text, timeLabel, words } from './lib.js';
+import { byHealth, colors, h, icon, jobName, list, num, parentFolder, patch, pct, projectName, sections, text, timeLabel, usageAge, words } from './lib.js';
 import { button, chip, empty, iconButton, layer, menu, picker, pill, tile } from './components.js';
 import { viewHome } from './view-home.js';
 import { keepTaskFilters, viewTasks } from './view-tasks.js';
@@ -21,6 +21,7 @@ let collapsed = preference('sidebar') === 'collapsed';
 let theme = preference('theme') ?? 'system';
 let drawer = false;
 let state = {};
+let usageRequest = false;
 let lastConnected = null;
 let failures = 0;
 let stateRequest = 0;
@@ -147,7 +148,7 @@ function context() {
     duplicate: project => (nameCounts.get(projectName(project).toLocaleLowerCase()) ?? 0) > 1,
     range: range(), analytics, events: resource?.data, resourceError: resource?.error, detail: detail?.data, detailError: detail?.error,
     href, projectHref: scopeHref, taskHref: id => { const next = new URLSearchParams(params); next.set('task', id); next.delete('tab'); next.delete('log'); return href(projectId, section, next); },
-    set, closeTask, toast, saveProject, dismiss, layers };
+    set, closeTask, toast, saveProject, dismiss, layers, refreshUsage, usageRefreshing: usageRequest || state.usageRefreshing };
 }
 
 function sectionLabel(key) { return key === 'projects' && route.projectId ? 'About this project' : sections[key]; }
@@ -201,7 +202,7 @@ function setMode(next) {
 
 function settings(anchor) {
   menu(layers, 'Settings', [...['system', 'light', 'dark'].map(mode => [`${mode[0].toUpperCase()}${mode.slice(1)} theme${mode === theme ? ' · current' : ''}`, () => setTheme(mode)]),
-    ['Refresh now', refresh], ['Keyboard shortcuts', shortcuts]], anchor);
+    [usageRequest || state.usageRefreshing ? 'Refreshing…' : 'Refresh now', refreshUsage], ['Keyboard shortcuts', shortcuts]], anchor);
 }
 
 function toggleSidebar() {
@@ -217,6 +218,10 @@ function sidebar(ctx) {
   const quick = pinned.length ? pinned.sort(byHealth) : ctx.projects.filter(project => !project.archived && project.lastActivityTs != null)
     .sort((left, right) => right.lastActivityTs - left.lastActivityTs).slice(0, 5);
   const scope = ctx.projectId ? projectName(active) : 'All projects';
+  const { claude, codex } = state.usage ?? {};
+  const sharedAge = Number.isFinite(claude?.asOfTs) && Number.isFinite(codex?.asOfTs) &&
+    Math.abs(claude.asOfTs - codex.asOfTs) <= 300000 && claude.stale === codex.stale;
+  const older = sharedAge && (claude.asOfTs <= codex.asOfTs ? claude : codex);
   return h('aside', { class: 'sidebar', 'aria-label': 'Sidebar', id: 'sidebar', 'data-key': 'sidebar' },
     button([tile(active), h('span', {}, h('strong', { class: 'truncate' }, scope), h('small', {}, ctx.projectId ? words[active?.health] ?? 'Health not recorded' : `${num(ctx.projects.length)} ${ctx.projects.length === 1 ? 'project' : 'projects'}`)), icon('down')],
       event => projectSwitcher(ctx, event.currentTarget), { class: 'switcher', title: `Switch project: ${scope}`, 'aria-label': `Switch project: ${scope}`, 'aria-haspopup': 'dialog' }),
@@ -227,10 +232,13 @@ function sidebar(ctx) {
       h('a', { class: 'quick-project', href: scopeHref(project.id), 'data-key': project.id, title: `${projectName(project)} · ${words[project.health] ?? 'Health not recorded'}` },
         tile(project), h('span', { class: 'truncate' }, projectName(project)), h('span', { class: 'quick-health' }, pill(project.health, words[project.health]))))),
     h('div', { class: 'sidebar-group allowance', 'data-key': 'allowance' }, h('h2', {}, 'Plan allowance'), ['Claude', 'Codex'].map(name => {
-      const remaining = allowanceLeft(state.usage?.[name.toLowerCase()]);
-      return h('a', { href: href(ctx.projectId, 'system') }, h('small', {}, `${name} ${remaining == null ? 'not recorded' : `${pct(remaining)} left`}`),
-        remaining != null && h('meter', { max: 100, value: remaining, 'aria-label': `${name} allowance left` }));
-    })));
+      const usage = state.usage?.[name.toLowerCase()];
+      const remaining = allowanceLeft(usage);
+      return h('a', { href: href(ctx.projectId, 'system'), class: usage?.stale ? 'usage-stale' : null, 'data-key': name },
+        h('small', {}, `${name} ${remaining == null ? 'not recorded' : `${pct(remaining)} left`}`),
+        remaining != null && h('meter', { max: 100, value: remaining, 'aria-label': `${name} allowance left` }),
+        !sharedAge && h('small', { class: 'muted' }, usageAge(usage)));
+    }), older && h('small', { class: 'allowance-age muted' }, usageAge(older))));
 }
 
 function topbar(ctx) {
@@ -361,6 +369,20 @@ async function loadDetail(force = false, opening = false) {
 }
 
 function refresh() { pollState(); scheduleResource(true); loadDetail(true); }
+
+async function refreshUsage() {
+  if (usageRequest || state.usageRefreshing) return;
+  usageRequest = true;
+  render();
+  try {
+    await request('/api/usage/refresh', {});
+    await pollState();
+    if (!failures && !state.usageRefreshing && Object.values(state.usage ?? {}).some(reading => reading.error)) {
+      toast('Check plan usage on System for retry and sign-in details.');
+    }
+  } catch { toast('Could not start the usage refresh. Try again.'); }
+  finally { usageRequest = false; render(); }
+}
 
 function routeChanged() {
   const next = parse(location.hash);

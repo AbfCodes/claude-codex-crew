@@ -118,7 +118,9 @@ To see how much of each plan you have used and when the allowance renews, run:
 crew status
 ```
 
-Look for `Claude`, `Codex`, `Mode`, and `Queue`. A question mark means the number is not known yet. If Claude's numbers are missing or old in the desktop app, ask Claude to read and save its usage card.
+Look for `Claude`, `Codex`, `Mode`, and `Queue`. Both plans refresh automatically, and each reading shows its age. A question mark means the number is not known yet. If Claude's reading is still old or missing, ask Claude to read its desktop usage card (`get_usage`) and save it with `crew usage -SetClaude5h` as a fallback.
+
+The Control Room's System page shows each reading's source and any refresh error. Use **Refresh now** there or in Settings to request a fresh reading. Readings over 15 minutes old are marked old and do not raise usage alerts, though an active Codex limit still does.
 
 ## See why work is slow and what local models are good at
 
@@ -216,7 +218,7 @@ The mode tells Claude who should do the work. The percentages below are defaults
 |---|---|
 | Codex is not signed in | Repeat the sign-in and sign-in check in setup step 2. |
 | `pwsh` is missing | Reinstall PowerShell 7.5 or newer, then open a new window and try the version check in step 1. Windows PowerShell 5.1 is not enough. |
-| The status line is missing | The crew status line only appears in terminal sessions. In the desktop app, ask Claude to check its usage card or run the usage command above. The installer also keeps any other status line you already set. |
+| The status line is missing | The crew status line only appears in terminal sessions. Use `crew status` or the Control Room's System page to see usage. The installer keeps any other status line you already set. |
 | A job stays queued | Check the usage and jobs board first. If Codex has reset and a slot is free, read the dispatcher log with the command below. |
 | A desktop resume stalls at its first permission prompt | Scheduled tasks start in the default permission mode. Pick Auto (or your preferred mode) in the app's mode menu before creating new tasks so they keep that mode, or edit the scheduled task's mode in the app. If the mode can't be set, have Claude tell you the reset time instead of scheduling a resume. |
 | Claude can't register the Windows heartbeat with `schtasks` | Run `pwsh -NoProfile -File ./install.ps1 -Heartbeat` from the repo yourself, or run `crew doctor -Fix` in your terminal. |

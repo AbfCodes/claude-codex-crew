@@ -163,11 +163,15 @@ flowchart TD
     Actions -->|No| Quiet[Exit quietly]
 ```
 
-The dispatcher makes a best-effort scheduling pass, not a reservation. The runner repeats the checks under the registry lock, so simultaneous callers cannot oversubscribe a provider. No model is contacted by the heartbeat itself. The usage view and status line can also restart the dispatcher on demand.
+The dispatcher makes a best-effort scheduling pass, not a reservation. The runner repeats the checks under the registry lock, so simultaneous callers cannot oversubscribe a provider. The heartbeat starts a detached usage refresh. The usage view and status line can also restart the dispatcher on demand.
 
 ## Control Room
 
 [CONTROL-ROOM.md](CONTROL-ROOM.md) holds the design and the full server contract. `crew-dashboard.ps1` serves the files in `crew/app/` from a fixed list and a non-cached snapshot at `GET /api/state`. `crew-projects-lib.ps1` groups jobs into projects, derives health and alerts, and keeps project details and dismissed alerts in `projects.json`. `crew-app.ps1` starts the server without a window, records it in `locks/control-room.json` and opens the app window. It reads existing usage snapshots/session logs, crew configuration, run records, dispatcher status and log tail, and open handoffs. Usage and routing use the shared crew helpers. Ollama is probed only on loopback, without a proxy or redirects, the Windows heartbeat registration check is cached for one minute, and usage readings for ten seconds.
+
+`crew-usage-refresh.ps1` runs under the `usage-refresh` lock and reads Codex app-server limits and Claude's zero-cost `/usage` output with a 20-second deadline per plan. It atomically saves live readings in `codex-usage.json` and `claude-usage.json`; the newest live or fallback reading wins. Per-plan errors and retry times are kept in `locks/usage-refresh.json` without CLI output. Failures back off for 3, 6, 12, then 30 minutes; a Claude response that used a turn or cost money pauses Claude refreshes for 24 hours.
+
+The dashboard refreshes every three minutes after a recent state poll, or every minute with a running task. The job runner and heartbeat also trigger refreshes, and System's **Refresh now** requests one via the protected POST route. `crew status` and `crew usage` wait up to eight seconds for a refresh if a reading is missing or older than five minutes; the terminal status line never waits for one. Readings older than 15 minutes remain visible but do not raise usage alerts. An active Codex limit marker still raises an alert.
 
 Jobs store their `projectKey` at creation. The registry preserves job-to-project assignments after run folders are pruned, until the job ID's date falls outside telemetry retention (30 days by default). Git origin probes time out after three seconds, run outside the registry lock, and are cached per path for five minutes even after a failure.
 

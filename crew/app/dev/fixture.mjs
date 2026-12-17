@@ -10,6 +10,8 @@ const minute = 60000;
 const hour = minute * 60;
 const day = hour * 24;
 const started = Date.now();
+let usageRefreshUntil = 0;
+let usageRefreshedAt = 0;
 const idPattern = /^[0-9]{4}-[0-9]{6}-[0-9a-f]{4}$/;
 const colors = ['blue', 'orange', 'aqua', 'yellow', 'magenta', 'green', 'violet', 'red'];
 const projectSeeds = [
@@ -241,7 +243,7 @@ function projectUpdate(project, body) {
 
 async function post(request, response, path) {
   const match = /^\/api\/projects\/([^/]+)$/.exec(path);
-  if (!match && path !== '/api/alerts/dismiss') return fail(response, 405, 'POST is not supported here.');
+  if (!match && !['/api/alerts/dismiss', '/api/usage/refresh'].includes(path)) return fail(response, 405, 'POST is not supported here.');
   if (request.headers.origin !== `http://${request.headers.host}` || request.headers['x-crew-app'] !== '1') return fail(response, 403, 'Origin or app header not allowed.');
   if (!/^application\/json(?:\s*;|\s*$)/i.test(request.headers['content-type'] ?? '')) return fail(response, 415, 'Expected JSON.');
   const cap = 16 * 1024;
@@ -253,6 +255,14 @@ async function post(request, response, path) {
   let body;
   try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { return fail(response, 400, 'Malformed JSON.'); }
   if (!body || typeof body !== 'object' || Array.isArray(body)) return fail(response, 400, 'Expected a JSON object.');
+  if (path === '/api/usage/refresh') {
+    if (Object.keys(body).length) return fail(response, 400, 'Expected an empty JSON object.');
+    const now = Date.now();
+    if (now < usageRefreshUntil) return json(response, 200, { started: false });
+    usageRefreshedAt = usageRefreshUntil;
+    usageRefreshUntil = now + 1800;
+    return json(response, 200, { started: true });
+  }
   if (match) {
     const project = projects.get(decodeURIComponent(match[1]));
     if (!project) return fail(response, 404, 'Unknown project.');
@@ -281,10 +291,18 @@ async function serve(request, response) {
   if (path === '/api/state') {
     const id = url.searchParams.get('job');
     const detailJob = id && jobIndex.get(id);
-    const usage = blank ? {} : Object.fromEntries(['claude', 'codex'].map((name, index) => [name, { weekly: 30 + index * 12, fiveHour: 12 + index * 7,
-      weeklyResets: started + day, fiveHourResets: started + 3 * hour, pace: { elapsedPct: 54, overPace: false } }]));
+    const usageRefreshing = now < usageRefreshUntil;
+    const refreshedAt = usageRefreshing ? usageRefreshedAt : usageRefreshUntil;
+    const usage = blank ? {} : Object.fromEntries(['claude', 'codex'].map((name, index) => {
+      const asOfTs = refreshedAt || started - (index ? 48 : 2) * minute;
+      const ageMinutes = Math.floor((now - asOfTs) / minute);
+      return [name, { weekly: 30 + index * 12, fiveHour: 12 + index * 7, asOfTs, ageMinutes,
+        source: refreshedAt || !index ? 'live' : 'log', stale: now - asOfTs > 15 * minute,
+        error: index && !refreshedAt ? 'Codex is not signed in. Run codex login.' : null,
+        weeklyResets: started + day, fiveHourResets: started + 3 * hour, pace: { elapsedPct: 54, overPace: false } }];
+    }));
     const projected = job => ['running', 'starting'].includes(job.status) ? { ...job, durationSec: Math.floor((now - job.startTs) / 1000) } : job;
-    return json(response, 200, { version: '0.3.1', generated: new Date(now).toISOString(), mode: 'normal', modeReason: 'Plan allowance is available.', usage,
+    return json(response, 200, { version: '0.3.1', generated: new Date(now).toISOString(), mode: 'normal', modeReason: 'Plan allowance is available.', usage, usageRefreshing,
       local: { up: !blank, models: blank ? [] : [models[2]], tiers: blank ? {} : { 'local-plus': models[2] } },
       dispatcher: { running: !blank, log: blank ? [] : ['[02:51:02] Waiting for a worker slot', '[02:52:29] One slot available'] }, heartbeat: blank ? 'not registered' : 'registered',
       handoffs: blank ? [] : [{ name: 'Catalog handoff', lines: ['The catalog import was reviewed.', 'Next session: follow up on the keyboard check.'] }],

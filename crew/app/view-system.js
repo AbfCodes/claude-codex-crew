@@ -1,5 +1,5 @@
-import { block, empty, facts, heading, pill, row, table } from './components.js';
-import { entries, finite, h, list, modeWords, num, pct, ratio, readable, text, when, worker } from './lib.js';
+import { block, button, empty, facts, heading, pill, row, table } from './components.js';
+import { entries, finite, h, list, modeWords, num, pct, ratio, readable, text, usageAge, when, worker } from './lib.js';
 
 // The window that runs out first is the one that matters.
 export const allowanceLeft = usage => {
@@ -23,12 +23,16 @@ function workerCard(key, state) {
   const usage = state.usage?.[key];
   const left = allowanceLeft(usage);
   const pace = usage?.pace;
+  const source = { live: 'Live', log: 'Session log', 'status-line': 'Status line', manual: 'Manual' }[usage?.source];
   return h('article', { class: 'panel', 'data-key': key }, h('h3', {}, name),
+    h('div', { class: usage?.stale ? 'usage-stale' : null },
     h('strong', {}, left == null ? 'Allowance not recorded' : `${pct(left)} left ${finite(usage.fiveHour) && usage.fiveHour >= (usage.weekly ?? 0) ? 'in this 5-hour window' : 'this week'}`),
     left != null && h('meter', { max: 100, value: left, 'aria-label': `${name} allowance left` }),
     facts([['5-hour window', finite(usage?.fiveHour) ? `${pct(Math.round(100 - usage.fiveHour))} left` : '—'], ['Resets', when(usage?.fiveHourResets)],
       ['This week', finite(usage?.weekly) ? `${pct(Math.round(100 - usage.weekly))} left` : '—'], ['Resets', when(usage?.weeklyResets)]]),
-    h('p', { class: 'muted' }, pace?.overPace == null ? 'Weekly pace is not recorded.' : pace.overPace ? 'Using allowance faster than the week is passing.' : 'Using allowance no faster than the week is passing.'));
+    h('p', { class: 'muted' }, pace?.overPace == null ? 'Weekly pace is not recorded.' : pace.overPace ? 'Using allowance faster than the week is passing.' : 'Using allowance no faster than the week is passing.'),
+    h('p', { class: 'muted' }, usageAge(usage), source && ` · ${source}`)),
+    usage?.error && h('p', { role: 'status' }, usage.error));
 }
 
 export function viewSystem(ctx) {
@@ -40,7 +44,9 @@ export function viewSystem(ctx) {
   const dispatcher = state.dispatcher?.running;
   const heartbeat = state.heartbeat;
   return [heading('System', 'Shared by all projects'),
-    block('Workers', h('div', { class: 'grid' }, ['claude', 'codex', 'ollama'].map(key => workerCard(key, state)))),
+    block('Workers', h('div', { class: 'grid' }, ['claude', 'codex', 'ollama'].map(key => workerCard(key, state))),
+      button(ctx.usageRefreshing ? 'Refreshing…' : 'Refresh now', ctx.refreshUsage,
+        { class: 'usage-refresh', disabled: ctx.usageRefreshing, 'aria-busy': String(Boolean(ctx.usageRefreshing)) })),
     block('Current work mode', h('div', { class: 'panel' }, h('strong', {}, modeWords[state.mode] ?? (state.mode ? readable(state.mode) : 'Not recorded')),
       h('p', {}, modeDetails[state.mode] ?? 'The crew’s routing explanation appears when the server reports a work mode.'),
       ctx.advanced && state.modeReason && h('small', {}, state.modeReason))),

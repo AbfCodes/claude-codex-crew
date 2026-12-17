@@ -150,11 +150,27 @@ function Get-CrewDashboardJob([string]$JobId) {
     errors = Read-CrewDashboardText (Join-Path $record.dir 'stderr.txt') -Tail; analysis = Protect-CrewControlRoomValue $analysis; slowCauses = $slowCauses }
 }
 
-function Get-CrewDashboardUsage($Usage, $Pace) {
+function Get-CrewDashboardUsage($Usage, $Pace, $Attempt) {
+  $age = Get-CrewUsageAge $Usage.asOf
   return @{
     fiveHour = $Usage.fiveHour; fiveHourResets = $Usage.fiveHourResets
     weekly = $Usage.weekly; weeklyResets = $Usage.weeklyResets; pace = $Pace
+    asOfTs = $(if ($Usage.asOf) { ([DateTimeOffset]$Usage.asOf).ToUnixTimeMilliseconds() })
+    ageMinutes = if ($null -ne $age) { [int][math]::Floor($age) }; source = $Usage.source
+    stale = $null -eq $age -or $age -gt 15; error = $Attempt.error
+    limitedUntil = $Usage.limitedUntil
   }
+}
+
+function Test-CrewDashboardUsageRefreshing {
+  if (Test-CrewUsageRefreshing) { return $true }
+  return [bool]($script:UsageRefreshPid -and (Get-Process -Id $script:UsageRefreshPid -ErrorAction SilentlyContinue))
+}
+
+function Start-CrewDashboardUsageRefresh([int]$Interval) {
+  if (-not $script:LastStatePoll -or [Environment]::TickCount64 - $script:LastStatePoll -ge 30000 -or (Test-CrewDashboardUsageRefreshing)) { return $false }
+  $script:UsageRefreshPid = Start-CrewUsageRefresh -Minutes $Interval
+  return [bool]$script:UsageRefreshPid
 }
 
 function Get-CrewDashboardState([string]$JobId, [string]$UpdateId, $Overrides) {
@@ -162,12 +178,17 @@ function Get-CrewDashboardState([string]$JobId, [string]$UpdateId, $Overrides) {
   $cfg = Read-CrewConfig
   $script:CrewApplyEnabled = Test-CrewApplyEnabled $cfg
   $tick = [Environment]::TickCount64
+  $refresh = Read-CrewUsageFile $script:UsageRefreshFile
+  $usageRevision = "$($refresh.claude.at)/$($refresh.codex.at)"
   if (-not $script:DashboardCache -or $tick - $script:DashboardCache.tick -ge 10000) {
-    $script:DashboardCache = @{ tick = $tick; claude = Get-ClaudeUsage; codex = Get-CodexUsage; models = Test-OllamaReady -Cfg $cfg -LoopbackOnly
+    $script:DashboardCache = @{ tick = $tick; models = Test-OllamaReady -Cfg $cfg -LoopbackOnly
       system = @(Read-CrewDashboardSample -Stream system -Lines 32 -Cutoff $now.AddMinutes(-30).ToUnixTimeMilliseconds() | ForEach-Object { ConvertTo-CrewComputer $_ })
       network = @(Read-CrewDashboardSample -Stream network -Lines 32 -Cutoff $now.AddHours(-1).ToUnixTimeMilliseconds()) }
   }
   $cache = $script:DashboardCache; $models = $cache.models
+  if ($cache.usageRevision -ne $usageRevision) {
+    $cache.claude = Get-ClaudeUsage; $cache.codex = Get-CodexUsage; $cache.usageRevision = $usageRevision
+  }
   $mode = Get-CrewMode -Claude $cache.claude -Codex $cache.codex -Cfg $cfg
   $tiers = [ordered]@{ local = $cfg.tiers.local.model; 'local-plus' = $cfg.tiers.'local-plus'.model }
   $jobsAvailable = $false
@@ -193,9 +214,10 @@ function Get-CrewDashboardState([string]$JobId, [string]$UpdateId, $Overrides) {
     mode = $mode.mode
     modeReason = $mode.advice
     usage = @{
-      claude = Get-CrewDashboardUsage -Usage $cache.claude -Pace $mode.claudePace
-      codex = Get-CrewDashboardUsage -Usage $cache.codex -Pace $mode.codexPace
+      claude = Get-CrewDashboardUsage -Usage $cache.claude -Pace $mode.claudePace -Attempt $refresh.claude
+      codex = Get-CrewDashboardUsage -Usage $cache.codex -Pace $mode.codexPace -Attempt $refresh.codex
     }
+    usageRefreshing = Test-CrewDashboardUsageRefreshing
     local = @{ up = ($null -ne $models); models = @($models | Where-Object { $_ -like 'crew-*' -or $_ -in $tiers.Values }); tiers = $tiers }
     dispatcher = @{
       running = Test-CrewDispatcherRunning -ReadOnly
@@ -279,6 +301,7 @@ if ($MyInvocation.InvocationName -ne '.') {
   try {
     $listener.Prefixes.Add($url)
     $listener.Start()
+    $lastUsageCheck = 0; $usageInterval = 3
     Write-Output "Crew Control Room: $url (Ctrl+C to stop)"
     if ($Open) {
       if ($IsWindows) { Start-Process -FilePath $url }
@@ -287,7 +310,14 @@ if ($MyInvocation.InvocationName -ne '.') {
     }
     while ($listener.IsListening) {
       $pending = $listener.GetContextAsync()
-      while (-not $pending.IsCompleted) { Start-Sleep -Milliseconds 20 }
+      while (-not $pending.IsCompleted) {
+        $tick = [Environment]::TickCount64
+        if ($script:LastStatePoll -and $tick - $script:LastStatePoll -lt 30000 -and $tick - $lastUsageCheck -ge 1000) {
+          $lastUsageCheck = $tick
+          $null = Start-CrewDashboardUsageRefresh -Interval $usageInterval
+        }
+        Start-Sleep -Milliseconds 20
+      }
       $context = $pending.GetAwaiter().GetResult()
       $request = $context.Request; $response = $context.Response
       $path = ($request.RawUrl -split '\?', 2)[0]; $hostHeader = $request.Headers['Host']
@@ -301,7 +331,7 @@ if ($MyInvocation.InvocationName -ne '.') {
           if ($hostHeader -notin $allowedHosts -or -not [Net.IPAddress]::IsLoopback($request.RemoteEndPoint.Address) -or
               -not [Net.IPAddress]::IsLoopback($request.LocalEndPoint.Address)) {
             $response.StatusCode = 403; $body = @{ error = 'Forbidden' }
-          } elseif ($request.HttpMethod -ceq 'POST' -and ($path -ceq '/api/alerts/dismiss' -or $path -cmatch "\A/api/projects/$projectPattern\z" -or $path -cmatch "\A/api/jobs/$jobPattern/(verdict|apply)\z")) {
+          } elseif ($request.HttpMethod -ceq 'POST' -and ($path -cin '/api/alerts/dismiss', '/api/usage/refresh' -or $path -cmatch "\A/api/projects/$projectPattern\z" -or $path -cmatch "\A/api/jobs/$jobPattern/(verdict|apply)\z")) {
             $project = if ($path -cmatch "\A/api/projects/($projectPattern)\z") { $Matches[1] }
             $jobRoute = if ($path -cmatch "\A/api/jobs/($jobPattern)/(verdict|apply)\z") { @{ id = $Matches[1]; action = $Matches[2] } }
             if ($request.Headers['X-Crew-App'] -cne '1' -or $request.Headers['Origin'] -cne "http://$hostHeader") {
@@ -315,7 +345,10 @@ if ($MyInvocation.InvocationName -ne '.') {
               catch [IO.InvalidDataException] { $response.StatusCode = 413; $body = @{ error = 'Body exceeds 16 KiB' } }
               catch { $response.StatusCode = 400; $body = @{ error = 'Invalid JSON body' } }
               if (-not $body) {
-                if ($jobRoute.action -ceq 'verdict') {
+                if ($path -ceq '/api/usage/refresh') {
+                  if ($inputObject.Count) { throw [ArgumentException]::new() }
+                  $body = @{ started = Start-CrewDashboardUsageRefresh -Interval 0 }
+                } elseif ($jobRoute.action -ceq 'verdict') {
                   if ($inputObject.result -isnot [string] -or ($null -ne $inputObject.reason -and $inputObject.reason -isnot [string]) -or
                       ($inputObject.Contains('testsPassed') -and $inputObject.testsPassed -isnot [bool]) -or
                       ($inputObject.Keys | Where-Object { $_ -cnotin 'result', 'reason', 'testsPassed' })) { throw [ArgumentException]::new() }
@@ -366,7 +399,9 @@ if ($MyInvocation.InvocationName -ne '.') {
             } elseif ($path -ceq '/api/events') { $body = Get-CrewEventView $since $project $jobId ($limit ?? 300) }
             else { $body = Get-CrewDashboardAnalytics $since $project }
           } elseif ($path -ceq '/api/state') {
+            $script:LastStatePoll = [Environment]::TickCount64
             $body = Get-CrewDashboardState -JobId $request.QueryString['job']
+            $usageInterval = if ($body.jobs | Where-Object status -eq 'running' | Select-Object -First 1) { 1 } else { 3 }
           } elseif ($path -cmatch "\A/api/jobs/($jobPattern)/apply\z") {
             if (-not (Test-CrewApplyEnabled (Read-CrewConfig))) { throw [UnauthorizedAccessException]::new() }
             $record = Get-CrewReviewRecord $Matches[1]

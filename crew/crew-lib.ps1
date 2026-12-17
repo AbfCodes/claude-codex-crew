@@ -4,6 +4,8 @@
 $script:CrewDir = $PSScriptRoot
 $script:RunsDir = Join-Path $PSScriptRoot 'runs'
 $script:ClaudeUsageFile = Join-Path $PSScriptRoot 'claude-usage.json'
+$script:CodexUsageFile = Join-Path $PSScriptRoot 'codex-usage.json'
+$script:UsageRefreshFile = Join-Path $PSScriptRoot 'locks' 'usage-refresh.json'
 $script:CodexLimitFile = Join-Path $PSScriptRoot 'codex-limited.json'
 . (Join-Path $PSScriptRoot 'crew-telemetry.ps1')
 
@@ -317,10 +319,61 @@ function Get-EffectivePercent($Percent, $ResetsAt) {
   return [double]$Percent
 }
 
+function Read-CrewUsageFile([string]$Path) {
+  try { Get-Content -LiteralPath $Path -Raw -ErrorAction Stop | ConvertFrom-Json -DateKind String -ErrorAction Stop }
+  catch { }
+}
+
+function Get-CrewUsageAge($AsOf) {
+  if ($AsOf) { return [math]::Max(0, ((Get-Date) - ([datetime]$AsOf).ToLocalTime()).TotalMinutes) }
+}
+
+function Format-CrewUsageAge($AsOf) {
+  $age = Get-CrewUsageAge $AsOf
+  if ($null -eq $age) { return 'no reading yet' }
+  return "$(if ($age -gt 15) { 'old reading, ' })$([math]::Floor($age)) min ago"
+}
+
+function Test-CrewUsageRefreshing {
+  $path = Join-Path $script:CrewDir 'locks' 'usage-refresh.lock'
+  try { [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite').Dispose() }
+  catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { }
+  catch [IO.IOException] { return $true }
+  return $false
+}
+
+function Test-CrewUsageDue([int]$Minutes = 0) {
+  $refresh = Read-CrewUsageFile $script:UsageRefreshFile
+  $now = [datetime]::UtcNow
+  foreach ($plan in 'codex', 'claude') {
+    $attempt = $refresh.$plan
+    if ($attempt.retryAt -and ([datetime]$attempt.retryAt).ToUniversalTime() -gt $now) { continue }
+    if (-not $attempt.at -or ([datetime]$attempt.at).ToUniversalTime().AddMinutes($Minutes) -le $now) { return $true }
+  }
+  return $false
+}
+
+function Start-CrewUsageRefresh([int]$Minutes = 0) {
+  if (-not (Test-CrewUsageRefreshing) -and (Test-CrewUsageDue $Minutes)) {
+    try { Start-CrewDetachedScript (Join-Path $script:CrewDir 'crew-usage-refresh.ps1') -ScriptArgs @('-Minutes', "$Minutes") -InheritEnvironment }
+    catch { }
+  }
+}
+
+function ConvertTo-CrewUsage($Reading) {
+  $fiveHourResets = if ($Reading.fiveHourResets) { ([datetime]$Reading.fiveHourResets).ToLocalTime() }
+  $weeklyResets = if ($Reading.weeklyResets) { ([datetime]$Reading.weeklyResets).ToLocalTime() }
+  [pscustomobject]@{
+    fiveHour = Get-EffectivePercent $Reading.fiveHour $fiveHourResets; fiveHourResets = $fiveHourResets
+    weekly = Get-EffectivePercent $Reading.weekly $weeklyResets; weeklyResets = $weeklyResets
+    asOf = if ($Reading.asOf) { ([datetime]$Reading.asOf).ToLocalTime() }; source = $Reading.source
+    reached = $Reading.reached; limitMarker = $null; limitedUntil = $null
+  }
+}
+
 # Codex writes its exact plan limits into each saved session log after every turn.
 function Get-CodexUsage {
-  $result = [ordered]@{ fiveHour = $null; fiveHourResets = $null; weekly = $null; weeklyResets = $null
-                        reached = $null; limitedUntil = $null; limitMarker = $null; asOf = $null }
+  $result = ConvertTo-CrewUsage (Read-CrewUsageFile $script:CodexUsageFile)
   $codexHome = if ($env:CODEX_HOME) { $env:CODEX_HOME } else { Join-Path $HOME '.codex' }
   $sessions = Join-Path $codexHome 'sessions'
   # Logs live in sessions/yyyy/MM/dd; look back a week instead of walking every folder.
@@ -338,33 +391,28 @@ function Get-CodexUsage {
     try {
       $evt = $hit.Line | ConvertFrom-Json -DateKind String
       $rl = $evt.payload.rate_limits
-      $result.fiveHourResets = ConvertFrom-Epoch $rl.primary.resets_at
-      $result.weeklyResets = ConvertFrom-Epoch $rl.secondary.resets_at
-      $result.fiveHour = Get-EffectivePercent $rl.primary.used_percent $result.fiveHourResets
-      $result.weekly = Get-EffectivePercent $rl.secondary.used_percent $result.weeklyResets
-      $result.reached = $rl.rate_limit_reached_type
-      $result.asOf = ([datetime]$evt.timestamp).ToLocalTime()
-      if ($result.reached) {
-        # "reached" in an old log stops counting once the window it refers to has reset.
-        $soonest = @($result.fiveHourResets, $result.weeklyResets) | Where-Object { $_ -and $_ -gt (Get-Date) } | Sort-Object | Select-Object -First 1
-        if (-not $soonest) { $result.reached = $null }
+      if (-not $evt.timestamp -or ($result.asOf -and ([datetime]$evt.timestamp).ToLocalTime() -le $result.asOf)) { continue }
+      $result = ConvertTo-CrewUsage @{
+        fiveHour = $rl.primary.used_percent; fiveHourResets = ConvertFrom-Epoch $rl.primary.resets_at
+        weekly = $rl.secondary.used_percent; weeklyResets = ConvertFrom-Epoch $rl.secondary.resets_at
+        reached = $rl.rate_limit_reached_type; asOf = $evt.timestamp; source = 'log'
       }
-      break
     } catch { }
   }
+  if ($result.reached -and -not (@($result.fiveHourResets, $result.weeklyResets) | Where-Object { $_ -and $_ -gt (Get-Date) })) { $result.reached = $null }
   $mark = Get-CodexLimitMarker
   $result.limitMarker = $mark
   if ($mark -and $mark.until -gt (Get-Date)) {
     $result.limitedUntil = $mark.until
   }
-  return [pscustomobject]$result
+  return $result
 }
 
 function Get-CodexLimitMarker {
   if (Test-Path -LiteralPath $script:CodexLimitFile) {
     try {
       $mark = Get-Content -LiteralPath $script:CodexLimitFile -Raw | ConvertFrom-Json -DateKind String
-      if ($mark.until) { return @{ until = [datetime]$mark.until; reason = $mark.reason } }
+      if ($mark.until) { return @{ until = [datetime]$mark.until; reason = $mark.reason; at = if ($mark.at) { ([datetime]$mark.at).ToLocalTime() } } }
     } catch { }
   }
 }
@@ -373,7 +421,7 @@ function Get-CodexLimitMarker {
 function Set-CodexLimited([datetime]$Until, [string]$Reason) {
   $lock = Enter-CrewLock -Name 'registry' -TimeoutMs 30000
   try {
-    $marker = [ordered]@{ until = $Until.ToString('s'); reason = $Reason; at = (Get-Date).ToString('s') }
+    $marker = [ordered]@{ until = $Until.ToString('s'); reason = $Reason; at = [datetime]::UtcNow.ToString('o') }
     Write-CrewFileAtomic -Path $script:CodexLimitFile -Text ($marker | ConvertTo-Json)
   } finally { Exit-CrewLock -Stream $lock }
 }
@@ -392,32 +440,27 @@ function ConvertFrom-CodexRetryTime([string]$Text, [datetime]$Now = (Get-Date)) 
   return $at
 }
 
-# Claude's numbers come from the status line (terminal sessions) or from Claude itself
-# reading the app's usage card (desktop sessions), saved by crew-usage.ps1 -SetClaude5h.
 function Get-ClaudeUsage {
-  $result = [ordered]@{ fiveHour = $null; fiveHourResets = $null; weekly = $null; weeklyResets = $null; asOf = $null; source = $null }
-  if (Test-Path -LiteralPath $script:ClaudeUsageFile) {
-    try {
-      $u = Get-Content -LiteralPath $script:ClaudeUsageFile -Raw | ConvertFrom-Json -DateKind String
-      $result.fiveHourResets = if ($u.fiveHourResets) { ([datetime]$u.fiveHourResets).ToLocalTime() } else { $null }
-      $result.weeklyResets = if ($u.weeklyResets) { ([datetime]$u.weeklyResets).ToLocalTime() } else { $null }
-      $result.fiveHour = Get-EffectivePercent $u.fiveHour $result.fiveHourResets
-      $result.weekly = Get-EffectivePercent $u.weekly $result.weeklyResets
-      $result.asOf = if ($u.asOf) { [datetime]$u.asOf } else { $null }
-      $result.source = $u.source
-    } catch { }
+  $result = ConvertTo-CrewUsage (Read-CrewUsageFile $script:ClaudeUsageFile)
+  foreach ($source in 'status-line', 'manual') {
+    $fallback = ConvertTo-CrewUsage (Read-CrewUsageFile (Join-Path $script:CrewDir 'locks' "usage-$source.json"))
+    if ($fallback.asOf -and (-not $result.asOf -or $fallback.asOf -gt $result.asOf)) { $result = $fallback }
   }
-  return [pscustomobject]$result
+  if ($result.source -eq 'status line') { $result.source = 'status-line' }
+  if ($result.source -eq 'desktop app') { $result.source = 'manual' }
+  return $result
 }
 
 function Save-ClaudeUsage($FiveHour, $FiveHourResets, $Weekly, $WeeklyResets, [string]$Source) {
   $toIso = { param($v) if ($v) { ([datetime]$v).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') } else { $null } }
+  $sourceName = if ($Source -eq 'status line') { 'status-line' } else { 'manual' }
   $usage = [ordered]@{
     fiveHour = $FiveHour; fiveHourResets = (& $toIso $FiveHourResets)
     weekly = $Weekly; weeklyResets = (& $toIso $WeeklyResets)
-    asOf = (Get-Date).ToString('s'); source = $Source
+    asOf = [datetime]::UtcNow.ToString('o'); source = $sourceName
   }
-  Write-CrewFileAtomic -Path $script:ClaudeUsageFile -Text ($usage | ConvertTo-Json)
+  $dir = [IO.Directory]::CreateDirectory((Join-Path $script:CrewDir 'locks'))
+  Write-CrewFileAtomic -Path (Join-Path $dir.FullName "usage-$sourceName.json") -Text ($usage | ConvertTo-Json)
 }
 
 function Test-CodexLimited($Codex, $Cfg) {
@@ -651,11 +694,14 @@ function Get-CrewHeadlessLaunch([string]$Pwsh, [string]$ScriptPath, [string[]]$S
 }
 
 # Start a windowless background script that outlives the session that started it.
-function Start-CrewDetachedScript([string]$ScriptPath, [string[]]$ScriptArgs = @()) {
+function Start-CrewDetachedScript([string]$ScriptPath, [string[]]$ScriptArgs = @(), [switch]$InheritEnvironment) {
   $pwsh = Get-PwshPath
   if ($IsWindows) {
-    $cmd = (Get-CrewHeadlessLaunch -Pwsh $pwsh -ScriptPath $ScriptPath -ScriptArgs $ScriptArgs).CommandLine
-    $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $cmd; CurrentDirectory = $script:CrewDir } -ErrorAction Stop
+    $launch = Get-CrewHeadlessLaunch -Pwsh $pwsh -ScriptPath $ScriptPath -ScriptArgs $ScriptArgs
+    if ($InheritEnvironment) {
+      return (Start-Process -FilePath $launch.FilePath -ArgumentList $launch.ArgumentList -WorkingDirectory $script:CrewDir -WindowStyle Hidden -PassThru -ErrorAction Stop).Id
+    }
+    $result = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $launch.CommandLine; CurrentDirectory = $script:CrewDir } -ErrorAction Stop
     if ($result.ReturnValue -ne 0) { throw "Could not start the background process (WMI code $($result.ReturnValue))." }
     return [int]$result.ProcessId
   }
@@ -758,7 +804,7 @@ function Stop-CrewProcessTree($Process) {
   try { $Process.Kill($true) } catch { }
 }
 
-function Get-CodexLaunch {
+function Get-CodexLaunch([int]$LookupTimeoutSeconds = 0) {
   if ($IsWindows) {
     $node = Get-Command node -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($node) {
@@ -774,8 +820,14 @@ function Get-CodexLaunch {
         if (Test-Path -LiteralPath $entry -PathType Leaf) { return @{ FilePath = $node.Source; PrefixArgs = @($entry) } }
       }
       if (Get-Command npm.cmd -ErrorAction SilentlyContinue) {
-        $root = & npm.cmd root -g 2>$null
-        if ($LASTEXITCODE -eq 0 -and $root) {
+        $root = if ($LookupTimeoutSeconds) {
+          $probe = Invoke-CrewProbe -Name npm.cmd -Arguments @('root', '-g') -TimeoutSeconds $LookupTimeoutSeconds
+          if ($probe.Ok) { $probe.Output.Trim() }
+        } else {
+          $npmRoot = & npm.cmd root -g 2>$null
+          if ($LASTEXITCODE -eq 0) { $npmRoot }
+        }
+        if ($root) {
           $entry = Join-Path $root '@openai' 'codex' 'bin' 'codex.js'
           if (Test-Path -LiteralPath $entry -PathType Leaf) { return @{ FilePath = $node.Source; PrefixArgs = @($entry) } }
         }

@@ -105,6 +105,8 @@ export const words = {
   'job.started': 'Task started', 'job.ended': 'Task ended', 'job.reviewed': 'Task reviewed', 'job.applied': 'Patch action recorded', 'phase.end': 'Step finished'
 };
 export const modeWords = { normal: 'Plenty of room', 'claude-saver': 'Saving Claude allowance', 'claude-critical': 'Preserving Claude allowance', 'claude-out': 'Claude allowance used', 'codex-saver': 'Saving Codex allowance', 'codex-out': 'Codex allowance used', 'both-low': 'Both plans are low', 'local-only': 'Using only Local AI', 'unknown-usage': 'Allowance not fully known' };
+export const usageAge = usage => Number.isFinite(usage?.ageMinutes)
+  ? `${usage.stale ? 'Old reading,' : 'Updated'} ${num(usage.ageMinutes)} min ago` : 'No reading yet';
 export const readable = value => typeof value === 'string' && value ? value.replace(/[-_.]+/g, ' ').replace(/^./, initial => initial.toUpperCase()) : 'Not recorded';
 export const phaseName = name => ({ lock_wait: 'Waiting for access', routing: 'Choosing a worker', model_ensure: 'Preparing the model', prompt_build: 'Preparing the brief', worktree_create: 'Preparing workspace', worker_run: 'Doing the work', collect: 'Collecting results', guard_check: 'Checking the brief’s boundaries', patch_write: 'Writing the patch' })[name] ?? readable(name);
 export const eventName = event => event.type === 'phase.end' && event.name ? `Step finished: ${phaseName(event.name).toLocaleLowerCase()}` : words[event.type] ?? readable(event.type);

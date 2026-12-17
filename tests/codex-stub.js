@@ -3,7 +3,38 @@ const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
 const args = process.argv.slice(2);
-if (args[0] === 'auth' && args[1] === 'status') {
+if (args[0] === 'app-server') {
+  const lines = require('node:readline').createInterface({ input: process.stdin });
+  lines.on('line', line => {
+    const message = JSON.parse(line);
+    const send = payload => console.log(JSON.stringify(payload));
+    if (message.method === 'initialize') send({ id: message.id, result: {} });
+    if (message.method === 'account/rateLimits/read') {
+      send({ method: 'account/rateLimits/unused', params: {} });
+      if (!['good', 'paid'].includes(process.env.STUB_USAGE)) send({ id: message.id, error: { message: 'Not signed in' } });
+      else {
+        const now = Math.floor(Date.now() / 1000);
+        send({ id: message.id, result: { rateLimits: {
+          primary: { usedPercent: 26, windowDurationMins: 10080, resetsAt: now + 86400 },
+          secondary: { usedPercent: 39, windowDurationMins: 300, resetsAt: now + 3600 }
+        } } });
+      }
+    }
+  });
+} else if (args[0] === '-p' && args[1] === '/usage') {
+  fs.readFileSync(0);
+  if (process.env.STUB_USAGE === 'good' && args.includes('--no-session-persistence')) {
+    console.error('unknown option --no-session-persistence');
+    process.exitCode = 1;
+  } else if (!['good', 'paid'].includes(process.env.STUB_USAGE)) {
+    console.error('Not logged in. Run /login.');
+    process.exitCode = 1;
+  } else {
+    const paid = process.env.STUB_USAGE === 'paid';
+    console.log(JSON.stringify({ num_turns: paid ? 1 : 0, total_cost_usd: paid ? 0.01 : 0,
+      result: 'Current session: 33% used\nCurrent week (all models): 27% used' }));
+  }
+} else if (args[0] === 'auth' && args[1] === 'status') {
   console.log(JSON.stringify({ loggedIn: true }));
 } else if (args[0] === 'login' && args[1] === 'status') {
   console.log('Logged in using ChatGPT (stub)');

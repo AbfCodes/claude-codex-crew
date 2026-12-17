@@ -469,6 +469,7 @@ function Get-CrewAlert($Jobs, $Projects, $Usage, $Mode, $Config, $Samples, [Date
   $codexCritical = $false
   foreach ($plan in 'claude', 'codex') {
     $reading = $Usage.$plan; $thresholdName = $plan + 'SaverAt'; $threshold = $Config.routing.$thresholdName
+    if ($reading.stale) { continue }
     foreach ($window in @(@{ name = '5-hour'; value = $reading.fiveHour; resets = $reading.fiveHourResets }, @{ name = 'weekly'; value = $reading.weekly; resets = $reading.weeklyResets })) {
       if ($null -eq $window.value) { continue }
       $evidence = "usage/$plan/$($window.name)"
@@ -484,11 +485,13 @@ function Get-CrewAlert($Jobs, $Projects, $Usage, $Mode, $Config, $Samples, [Date
       }
     }
   }
-  if (-not $codexCritical -and ($Mode.codexOut -or $Mode.mode -in 'codex-out', 'both-low')) {
-    $detail = if ($Mode.codexResets) { "New tasks wait until it resets at $(Format-At -When $Mode.codexResets)." } else { 'The reset time is unknown.' }
-    & $emit 'usage' $null 'critical' 'Codex has reached its allowance' $detail "limit/$($Mode.codexResets)" -Evidence 'usage/codex/limit'
+  $limit = $Usage.codex.limitedUntil
+  if (-not $codexCritical -and ($limit -or (-not $Usage.codex.stale -and ($Mode.codexOut -or $Mode.mode -in 'codex-out', 'both-low')))) {
+    $reset = $limit ?? $Mode.codexResets
+    $detail = if ($reset) { "New tasks wait until it resets at $(Format-At -When $reset)." } else { 'The reset time is unknown.' }
+    & $emit 'usage' $null 'critical' 'Codex has reached its allowance' $detail "limit/$reset" -Evidence 'usage/codex/limit'
   }
-  if ($Observation -and $null -ne $Usage.codex.fiveHour -and $null -ne $Usage.codex.weekly) { $Observation.available['usage/codex/limit'] = $true }
+  if ($Observation -and ($limit -or (-not $Usage.codex.stale -and $null -ne $Usage.codex.fiveHour -and $null -ne $Usage.codex.weekly))) { $Observation.available['usage/codex/limit'] = $true }
   if ($false -eq $Samples.local.up) { & $emit 'worker' $null 'info' 'Local AI is off' 'Start Ollama to run tasks on this computer. Codex still works.' 'offline' -Evidence 'worker' }
   elseif ($Samples.local.up) {
     if ($Observation) { $Observation.available.worker = $true }

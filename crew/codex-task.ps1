@@ -946,6 +946,7 @@ Save-CrewJob
     if ($collectTimer -and $collectTimer.IsRunning) { Stop-CrewPhase -Name 'collect' -Timer $collectTimer -JobId $id -Cfg $cfg }
     Complete-CrewJobTelemetry -Started
   } catch { }
+  if ($job.ended -or $job.status -eq 'queued') { $null = Start-CrewUsageRefresh }
 }
 
 # ---------- report back to the caller ----------
