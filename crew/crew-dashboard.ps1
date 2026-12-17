@@ -29,6 +29,7 @@ param(
 $script:DashboardHeartbeat = 'unknown'
 $script:DashboardHeartbeatChecked = $null
 $script:DashboardBuild = Get-CrewControlRoomBuild
+$script:CrewApplyEnabled = $false
 
 function Get-CrewDashboardHeartbeat {
   if (-not $IsWindows) { return 'unknown' }
@@ -96,7 +97,7 @@ function ConvertTo-CrewComputer($Sample) {
     diskFreeGB = $disk.Minimum; onAC = $Sample.power.onAC; batteryPct = $Sample.power.batteryPct }
 }
 
-function ConvertTo-CrewDashboardJob($Record, [string]$ProjectId, [DateTimeOffset]$Now, [switch]$IncludeGuard) {
+function ConvertTo-CrewDashboardJob($Record, [string]$ProjectId, [DateTimeOffset]$Now, [switch]$IncludeGuard, [bool]$ApplyEnabled = $script:CrewApplyEnabled) {
   $job = $Record | Select-Object -Property id, name, session, status, provider, tier, fallbackFrom, model, effort, mode, reason,
     routingReason, started, ended, durationSec, tokens, filesChanged, patch, worktree, gitTop, cleaned, outOfScope, bomStripped, allowedFiles,
     category, queuedAt, exitCode, branch, linesAdded, linesRemoved
@@ -109,9 +110,9 @@ function ConvertTo-CrewDashboardJob($Record, [string]$ProjectId, [DateTimeOffset
       if ($startTs -and $null -eq $job.durationSec) { $job.durationSec = [int](($Now.ToUnixTimeMilliseconds() - $startTs) / 1000) }
     } else { $job.status = 'lost'; $endTs = $endTs ?? $startTs }
   }
-  $hasPatch = $job.mode -eq 'write' -and $job.status -eq 'done' -and (Test-Path -LiteralPath (Join-Path $Record.dir 'changes.patch'))
-  $needsReview = $hasPatch -and -not $job.cleaned
-  if (-not $hasPatch -and $job.mode -eq 'write' -and $job.status -eq 'done') { $hasPatch = Test-Path -LiteralPath (Join-Path $Record.dir 'apply-journal') }
+  $hasPatch = $ApplyEnabled -and $job.mode -eq 'write' -and $job.status -eq 'done' -and (Test-Path -LiteralPath (Join-Path $Record.dir 'changes.patch'))
+  $needsReview = $job.mode -eq 'write' -and $job.status -eq 'done' -and -not $job.cleaned -and (Test-Path -LiteralPath (Join-Path $Record.dir 'changes.patch'))
+  if ($ApplyEnabled -and -not $hasPatch -and $job.mode -eq 'write' -and $job.status -eq 'done') { $hasPatch = Test-Path -LiteralPath (Join-Path $Record.dir 'apply-journal') }
   foreach ($field in 'name', 'reason', 'routingReason') { $job.$field = Protect-CrewControlRoomText $job.$field }
   $extra = @{ projectId = $ProjectId; startTs = $startTs; endTs = $endTs; queuedTs = $Record.telemetry.queuedTs ?? (ConvertTo-CrewAnalyticsTimestamp $Record.queuedAt)
     needsReview = $needsReview; hasPatch = $hasPatch; verdict = $(if ($Record.verdict) { @{ result = $Record.verdict.result; reason = Protect-CrewControlRoomText $Record.verdict.reason
@@ -131,6 +132,7 @@ function Get-CrewDashboardRun([string]$JobId, $Records) {
 }
 
 function Get-CrewDashboardJob([string]$JobId) {
+  $script:CrewApplyEnabled = Test-CrewApplyEnabled (Read-CrewConfig)
   $records = @(Read-CrewJobs); $record = Get-CrewDashboardRun $JobId $records
   if (-not $record) { throw [Collections.Generic.KeyNotFoundException]::new() }
   $model = Get-CrewProjectModel $records
@@ -158,6 +160,7 @@ function Get-CrewDashboardUsage($Usage, $Pace) {
 function Get-CrewDashboardState([string]$JobId, [string]$UpdateId, $Overrides) {
   $now = [DateTimeOffset]::Now
   $cfg = Read-CrewConfig
+  $script:CrewApplyEnabled = Test-CrewApplyEnabled $cfg
   $tick = [Environment]::TickCount64
   if (-not $script:DashboardCache -or $tick - $script:DashboardCache.tick -ge 10000) {
     $script:DashboardCache = @{ tick = $tick; claude = Get-ClaudeUsage; codex = Get-CodexUsage; models = Test-OllamaReady -Cfg $cfg -LoopbackOnly
@@ -323,6 +326,8 @@ if ($MyInvocation.InvocationName -ne '.') {
                     $model = Get-CrewProjectModel @(Read-CrewJobs)
                     $body = @{ job = ConvertTo-CrewDashboardJob -Record $record -ProjectId ($model.jobs[$record.id] ?? 'unassigned') -Now ([DateTimeOffset]::Now) }
                   }
+                } elseif ($jobRoute.action -ceq 'apply' -and -not (Test-CrewApplyEnabled (Read-CrewConfig))) {
+                  $response.StatusCode = 403; $body = @{ error = 'Applying patches from the app is turned off.' }
                 } elseif ($jobRoute.action -ceq 'apply') {
                   if ($inputObject.Count -ne 2 -or $inputObject.patchHash -isnot [string] -or $inputObject.patchHash -cnotmatch '\A[0-9a-f]{64}\z' -or
                       $inputObject.action -isnot [string] -or $inputObject.action -cnotin 'apply', 'undo', 'recover') { throw [ArgumentException]::new() }
@@ -363,6 +368,7 @@ if ($MyInvocation.InvocationName -ne '.') {
           } elseif ($path -ceq '/api/state') {
             $body = Get-CrewDashboardState -JobId $request.QueryString['job']
           } elseif ($path -cmatch "\A/api/jobs/($jobPattern)/apply\z") {
+            if (-not (Test-CrewApplyEnabled (Read-CrewConfig))) { throw [UnauthorizedAccessException]::new() }
             $record = Get-CrewReviewRecord $Matches[1]
             if (-not $record) { throw [Collections.Generic.KeyNotFoundException]::new() }
             $body = (Get-CrewReviewCheck $record).view
@@ -372,7 +378,8 @@ if ($MyInvocation.InvocationName -ne '.') {
             if ($jobId -cnotmatch "\A$jobPattern\z") { throw [ArgumentException]::new() }
             $body = Get-CrewDashboardJob $jobId
           } else { throw [Collections.Generic.KeyNotFoundException]::new() }
-        } catch [Collections.Generic.KeyNotFoundException] { $response.StatusCode = 404; $body = @{ error = 'Not found' } }
+        } catch [UnauthorizedAccessException] { $response.StatusCode = 403; $body = @{ error = 'Applying patches from the app is turned off.' } }
+        catch [Collections.Generic.KeyNotFoundException] { $response.StatusCode = 404; $body = @{ error = 'Not found' } }
         catch [ArgumentException] { $response.StatusCode = 400; $body = @{ error = 'Invalid request' } }
         catch { $response.StatusCode = 500; $body = @{ error = 'Control Room data unavailable' } }
         if ($null -eq $bytes) { $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $body -Depth 20 -Compress)) }

@@ -141,6 +141,9 @@ Body: `{result, reason, testsPassed}`. Same rules and effect as `crew verdict`. 
 
 ### `GET /api/jobs/<id>/apply`
 
+Applying is off until `"controlRoom": { "applyPatches": true }` is set in crew.json; while off, both apply routes answer 403 and jobs report `hasPatch: false`.
+
+
 Whether the patch can be applied now. Changes nothing.
 
 ```

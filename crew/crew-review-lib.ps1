@@ -1,5 +1,8 @@
 $script:CrewReviewIdPattern = '[0-9]{4}-[0-9]{6}-[0-9a-f]{4}'
 
+# Applying patches stays off until it is switched on in crew.json (controlRoom.applyPatches).
+function Test-CrewApplyEnabled($Cfg) { return $Cfg.controlRoom.applyPatches -eq $true }
+
 function Get-CrewReviewRecord([string]$JobId) {
   if ($JobId -cnotmatch '\A[a-zA-Z0-9][a-zA-Z0-9_-]*\z') { return }
   $folder = Join-Path $script:RunsDir $JobId

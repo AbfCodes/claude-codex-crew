@@ -1,7 +1,7 @@
 # End-to-end tests for the crew scripts. Use run.sh or run.ps1 to set up an isolated home folder.
 param([string]$Pkg)
 $ErrorActionPreference = 'Continue'
-$expectedChecks = if ($IsWindows) { 290 } else { 287 }
+$expectedChecks = if ($IsWindows) { 291 } else { 288 }
 $pass = 0; $fail = 0
 $checksRun = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
@@ -1109,6 +1109,10 @@ foreach ($stream in @{ events = $analyticsEvents; system = $analyticsSystem; net
   $lines = $stream.Value | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 5 }
   [IO.File]::AppendAllLines((Join-Path $telemetryDir "$($stream.Key)-$analyticsDay.jsonl"), [string[]]$lines)
 }
+Check 'applying patches is off unless crew.json turns it on' (-not (Test-CrewApplyEnabled (Read-CrewConfig)) -and (Test-CrewApplyEnabled ([pscustomobject]@{ controlRoom = @{ applyPatches = $true } })))
+$applyConfig = Get-Content -LiteralPath (Join-Path $crew 'crew.json') -Raw | ConvertFrom-Json -AsHashtable
+$applyConfig['controlRoom'] = @{ applyPatches = $true }
+Write-CrewFileAtomic (Join-Path $crew 'crew.json') ($applyConfig | ConvertTo-Json -Depth 20)
 $server = Start-Process @dashboardProcess
 try {
   $httpState = $null
