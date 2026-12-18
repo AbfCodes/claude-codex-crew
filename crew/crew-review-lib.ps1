@@ -51,7 +51,7 @@ function Invoke-CrewReviewGit([string]$Folder, [string[]]$Arguments, [byte[]]$Pa
     if ($key -cnotmatch '^filter\.([^\x00-\x1f]+)\.[^.]+$') { throw [IO.InvalidDataException]::new('An unsupported Git filter is configured.') }
     foreach ($setting in 'process', 'clean', 'smudge') { '-c'; "filter.$($Matches[1]).$setting=" }
   })
-  if ($config.code -eq 0 -and $Arguments[0] -cne 'rev-parse') {
+  if ($config.code -eq 0) {
     throw [IO.InvalidDataException]::new('Git filter drivers are configured. Apply this patch manually.')
   }
   Invoke-CrewReviewGitProcess -Folder $Folder -Arguments ($options + $Arguments) -Patch $Patch -Isolated:$Isolated -BeforeInput $BeforeInput
@@ -67,11 +67,12 @@ function Invoke-CrewReviewGitProcess([string]$Folder, [string[]]$Arguments, [byt
   $start.Environment['GIT_TERMINAL_PROMPT'] = '0'; $start.Environment['GIT_OPTIONAL_LOCKS'] = '0'
   $start.Environment['GIT_LITERAL_PATHSPECS'] = '1'; $start.Environment['GIT_NO_LAZY_FETCH'] = '1'
   if ($Isolated) { $start.Environment['GIT_CEILING_DIRECTORIES'] = [IO.Path]::GetDirectoryName($Folder) }
-  foreach ($argument in @('-c', "core.hooksPath=$(if ($IsWindows) { 'NUL' } else { '/dev/null' })", '-c', 'core.fsmonitor=false',
-      '-c', 'core.trustctime=true', '-c', 'core.checkStat=default', '-c', 'apply.ignoreWhitespace=false',
-      '-c', 'core.protectNTFS=true', '-c', 'core.protectHFS=true', '-c', "core.attributesFile=$(if ($IsWindows) { 'NUL' } else { '/dev/null' })") + $Arguments) { $start.ArgumentList.Add($argument) }
-  $process = [Diagnostics.Process]::Start($start)
+  $emptyAttributes = [IO.Path]::GetTempFileName(); $process = $null
   try {
+    foreach ($argument in @('-c', "core.hooksPath=$(if ($IsWindows) { 'NUL' } else { '/dev/null' })", '-c', 'core.fsmonitor=false',
+        '-c', 'core.trustctime=true', '-c', 'core.checkStat=default', '-c', 'apply.ignoreWhitespace=false',
+        '-c', 'core.protectNTFS=true', '-c', 'core.protectHFS=true', '-c', "core.attributesFile=$emptyAttributes") + $Arguments) { $start.ArgumentList.Add($argument) }
+    $process = [Diagnostics.Process]::Start($start)
     $stdout = $process.StandardOutput.ReadToEndAsync(); $stderr = $process.StandardError.BaseStream.CopyToAsync([IO.Stream]::Null)
     if ($BeforeInput) { & $BeforeInput $process }
     try {
@@ -84,8 +85,8 @@ function Invoke-CrewReviewGitProcess([string]$Folder, [string[]]$Arguments, [byt
     if (-not $process.WaitForExit((Get-CrewReviewTime 5000)) -or -not $stdout.Wait((Get-CrewReviewTime 1000)) -or -not $stderr.Wait((Get-CrewReviewTime 1000))) { throw [TimeoutException]::new() }
     return @{ code = $process.ExitCode; text = $stdout.Result }
   } finally {
-    try { if (-not $process.HasExited) { $process.Kill($true); $null = $process.WaitForExit(5000) } }
-    finally { $process.Dispose() }
+    try { if ($process -and -not $process.HasExited) { $process.Kill($true); $null = $process.WaitForExit(1000) } }
+    finally { if ($process) { $process.Dispose() }; [IO.File]::Delete($emptyAttributes) }
   }
 }
 
@@ -96,7 +97,7 @@ function Get-CrewReviewHash([byte[]]$Bytes) {
 function Test-CrewReviewPath([string]$Path) {
   if (-not $Path -or $Path -match '[\\:"<>|?*\x00-\x1f\x7f]' -or [IO.Path]::IsPathRooted($Path)) { return $false }
   foreach ($part in $Path.Split('/')) {
-    if (-not $part -or $part -in '.', '..', '.git' -or $part -match '[. ]$|~[0-9]|^(?:CON|PRN|AUX|NUL|COM[0-9¹²³]|LPT[0-9¹²³])(?:\.|$)') { return $false }
+    if (-not $part -or $part -in '.', '..', '.git' -or $part -match '[. ]$|~[0-9]|^(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:COM|LPT)[0-9\u00b9\u00b2\u00b3]) *(?:\.|$)') { return $false }
   }
   return $true
 }
@@ -115,7 +116,7 @@ function ConvertFrom-CrewQuotedPath([string]$Name) {
 function Read-CrewReviewPatch([byte[]]$Bytes) {
   $text = [Text.UTF8Encoding]::new($false, $true).GetString($Bytes)
   if ($text.Contains([char]0) -or -not $text.EndsWith([char]10)) { throw [ArgumentException]::new() }
-  $files = [Collections.Generic.List[object]]::new(); $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+  $files = [Collections.Generic.List[object]]::new(); $paths = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
   $file = $null; $oldLeft = $newLeft = 0; $secret = $false
   foreach ($raw in $text.Substring(0, $text.Length - 1).Split([char]10)) {
     $null = Get-CrewReviewTime
@@ -241,16 +242,22 @@ function Test-CrewReviewFile($Before, $After) {
 }
 
 function Copy-CrewReviewFile([string]$Source, [string]$Destination, [int]$Mode) {
+  $null = Get-CrewReviewTime
   $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($Destination))
   $reader = [IO.File]::Open($Source, 'Open', 'Read', 'ReadWrite')
   try {
     $options = [IO.FileStreamOptions]::new()
     $options.Mode = 'CreateNew'; $options.Access = 'Write'; $options.Share = 'None'
     if (-not $IsWindows) { $options.UnixCreateMode = [IO.UnixFileMode]($Mode -band 511) }
+    if ($reader.Length -gt 64MB) { throw [IO.InvalidDataException]::new('Affected file content exceeds the 64 MiB review budget.') }
     $writer = [IO.File]::Open($Destination, $options)
     try {
       $buffer = [byte[]]::new(128KB)
-      while (($count = $reader.Read($buffer, 0, $buffer.Length))) { $null = Get-CrewReviewTime; $writer.Write($buffer, 0, $count) }
+      while (($count = $reader.Read($buffer, 0, $buffer.Length))) {
+        $null = Get-CrewReviewTime
+        if ($writer.Length + $count -gt 64MB) { throw [IO.InvalidDataException]::new('Affected file content exceeds the 64 MiB review budget.') }
+        $writer.Write($buffer, 0, $count)
+      }
       $writer.Flush($true)
     } finally { $writer.Dispose() }
   } finally { $reader.Dispose() }
@@ -336,19 +343,24 @@ function Set-CrewReviewBlock($View, [string]$Code, [string]$Message) {
   $View.blockers += @{ code = $Code; message = $Message }
 }
 
-function Assert-CrewReviewInventory([string]$Repo, [string[]]$Paths, [long]$ExtraBytes, $SavedSizes) {
+function Assert-CrewReviewInventory([string]$Repo, [string[]]$Paths, [long]$ExtraBytes, $SavedSizes, [switch]$MayGrow, $UnsafePaths) {
   if ($Paths.Count -gt 300) { throw [IO.InvalidDataException]::new('More than 300 files would be affected.') }
   $names = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::OrdinalIgnoreCase)
   foreach ($path in $Paths) {
     if (-not (Test-CrewReviewPath $path)) { throw [IO.IOException]::new() }
-    $target = Get-CrewReviewTarget $Repo $path
     $size = 0L
-    if ([IO.File]::Exists($target)) {
-      $size = [IO.FileInfo]::new($target).Length
-      Assert-CrewReviewMetadata $target
+    try {
+      $target = Get-CrewReviewTarget $Repo $path
+      if ([IO.File]::Exists($target)) {
+        $size = [IO.FileInfo]::new($target).Length
+        Assert-CrewReviewMetadata $target
+      }
+    } catch [IO.InvalidDataException], [IO.IOException], [UnauthorizedAccessException] {
+      if ($null -eq $UnsafePaths) { throw }
+      $UnsafePaths[$path] = if ($_.Exception -is [IO.InvalidDataException]) { $_.Exception.Message } else { 'This file or its path cannot be verified safely.' }
     }
     if ($null -ne $SavedSizes -and $SavedSizes.ContainsKey($path)) { $size = [Math]::Max($size, $SavedSizes[$path]) }
-    $ExtraBytes += $size
+    $ExtraBytes += $(if ($MayGrow) { 2L * $size } else { $size })
     if ($ExtraBytes -gt 64MB) { throw [IO.InvalidDataException]::new('Affected file content exceeds the 64 MiB review budget.') }
     for ($prefix = $path; $prefix; $prefix = [IO.Path]::GetDirectoryName($prefix).Replace('\', '/')) {
       $key = $prefix.Normalize()
@@ -362,7 +374,13 @@ function Assert-CrewReviewInventory([string]$Repo, [string[]]$Paths, [long]$Extr
     $null = Get-CrewReviewTime
     for ($prefix = $name; $prefix; $prefix = [IO.Path]::GetDirectoryName($prefix).Replace('\', '/')) {
       $key = $prefix.Normalize()
-      if ($names.ContainsKey($key) -and -not [string]::Equals($names[$key], $prefix, [StringComparison]::Ordinal)) { throw [IO.InvalidDataException]::new('A path differs in case or Unicode spelling from the Git index.') }
+      if ($names.ContainsKey($key) -and -not [string]::Equals($names[$key], $prefix, [StringComparison]::Ordinal)) {
+        $reason = 'A path differs in case or Unicode spelling from the Git index.'
+        if ($null -eq $UnsafePaths) { throw [IO.InvalidDataException]::new($reason) }
+        foreach ($path in $Paths) {
+          if ($path -ceq $names[$key] -or $path.StartsWith($names[$key] + '/', [StringComparison]::Ordinal)) { $UnsafePaths[$path] = $reason }
+        }
+      }
     }
   }
   $attrs = Invoke-CrewReviewGit $Repo (@('check-attr', '-z', 'filter', 'working-tree-encoding', '--') + $Paths)
@@ -428,8 +446,11 @@ function Get-CrewReviewCheck($Record, [string]$Action = 'apply', [switch]$Rechec
     }
     $reader = [IO.BinaryReader]::new([IO.File]::Open($patchPath, 'Open', 'Read', 'Read'))
     try { $check.bytes = $reader.ReadBytes(5MB + 1) } finally { $reader.Dispose() }
-    if (-not $check.bytes.Length -or $check.bytes.Length -gt 5MB) {
-      Set-CrewReviewBlock $view 'not-a-patch' -Message 'The patch is empty or exceeds 5 MiB. Review a smaller patch instead.'; return $check
+    if (-not $check.bytes.Length) {
+      Set-CrewReviewBlock $view 'not-a-patch' -Message 'The patch is empty. Review a new patch instead.'; return $check
+    }
+    if ($check.bytes.Length -gt 5MB) {
+      Set-CrewReviewBlock $view 'too-large' -Message 'Too large to review here; apply it yourself after reading it'; return $check
     }
     $view.patchHash = Get-CrewReviewHash $check.bytes
     if ($job.applied.action -cne 'apply' -or $job.applied.patchHash -cne $view.patchHash) {
@@ -448,11 +469,15 @@ function Get-CrewReviewCheck($Record, [string]$Action = 'apply', [switch]$Rechec
       return $check
     }
     if ($patch.secret) { Set-CrewReviewBlock $view 'secret' -Message 'The patch may contain a secret. Remove it and generate a new patch.'; return $check }
-    $check.extraBytes = $check.bytes.Length
+    $check.extraBytes = 2L * $check.bytes.Length
     foreach ($file in $patch.files) {
-      if ($file.movedFrom -eq 'copy') { $check.extraBytes += [IO.FileInfo]::new((Get-CrewReviewTarget $repo $file.old)).Length }
+      if ($file.movedFrom) {
+        $source = if ($file.movedFrom -eq 'rename' -and $job.applied.action -ceq 'apply' -and $job.applied.patchHash -ceq $view.patchHash) { $file.path } else { $file.old }
+        $sourcePath = Get-CrewReviewTarget $repo $source
+        if ([IO.File]::Exists($sourcePath)) { $check.extraBytes += 2L * [IO.FileInfo]::new($sourcePath).Length }
+      }
     }
-    Assert-CrewReviewInventory $repo $patch.paths -ExtraBytes $check.extraBytes
+    Assert-CrewReviewInventory $repo $patch.paths -ExtraBytes $check.extraBytes -MayGrow:($job.applied.action -cne 'apply' -or $job.applied.patchHash -cne $view.patchHash)
     if (-not (Test-CrewReviewPatchInventory $repo $patch -Bytes $check.bytes) -or ($patch.paths -match '(?:^|/)\.gitattributes$')) { throw [IO.IOException]::new() }
     $check.paths = $patch.paths
     $view.files = @($patch.files | ForEach-Object { @{ path = $_.path; oldPath = $_.old; added = $_.added; removed = $_.removed } })
@@ -488,9 +513,9 @@ function Get-CrewReviewCheck($Record, [string]$Action = 'apply', [switch]$Rechec
     $fit = Invoke-CrewReviewGit -Folder $repo -Arguments ($check.gitArgs + @('--check', '-')) -Patch $check.bytes
     if ($wasApplied) {
       $view.state = 'applied'
-      $unchanged = $null -ne $job.appliedFiles -and $job.appliedFiles.psbase.Count -eq $patch.paths.Count
+      $unchanged = $job.appliedFiles -is [Collections.IDictionary] -and $job.appliedFiles.psbase.Count -eq $patch.paths.Count
       foreach ($path in $patch.paths) {
-        if (-not $unchanged -or -not $job.appliedFiles[$path] -or
+        if (-not $unchanged -or -not $job.appliedFiles.ContainsKey($path) -or
             -not (Test-CrewReviewFile $job.appliedFiles[$path] (Get-CrewReviewFile (Get-CrewReviewTarget $repo $path)))) { $unchanged = $false; break }
       }
       $check.undo = Get-CrewReviewUndo $Record $repoKey -Hash $view.patchHash
@@ -502,7 +527,7 @@ function Get-CrewReviewCheck($Record, [string]$Action = 'apply', [switch]$Rechec
     else {
       $view.state = 'ready'
     }
-    if ($view.state -eq 'ready' -and $PSBoundParameters.ContainsKey('PreviewHash') -and $PreviewHash -cne $view.patchHash) {
+    if ($view.state -eq 'ready' -and -not $Recheck -and $PreviewHash -cne $view.patchHash) {
       Set-CrewReviewBlock $view 'preview-changed' -Message 'The patch changed since you looked at it'; return $check
     }
     if ($view.state -eq 'ready') { Set-CrewReviewConfirmation $Record $check -Action apply -Recheck:$Recheck }
@@ -563,6 +588,10 @@ public static class CrewReviewStorage {
     if (!MoveFileExW(source, destination, 8)) throw new Win32Exception(Marshal.GetLastWin32Error());
   }
 
+  public static void ReplaceDurably(string source, string destination) {
+    if (!MoveFileExW(source, destination, 9)) throw new Win32Exception(Marshal.GetLastWin32Error());
+  }
+
   public static void SyncDirectory(string path) {
     int descriptor = open(path, 0);
     if (descriptor < 0) throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -581,6 +610,7 @@ function Move-CrewReviewJournal([string]$Source, [string]$Destination) {
 }
 
 function Close-CrewReviewJournal([string]$Run) {
+  $null = Get-CrewReviewTime
   $retired = Join-Path $Run ('.apply-retired-' + [guid]::NewGuid().ToString('N'))
   Move-CrewReviewJournal (Join-Path $Run 'apply-journal') $retired
   if (-not $IsWindows) {
@@ -592,6 +622,7 @@ function Close-CrewReviewJournal([string]$Run) {
 
 # Keep the saved originals after an apply: undo puts those exact bytes back instead of asking git to rebuild them.
 function Save-CrewReviewUndo([string]$Run) {
+  $null = Get-CrewReviewTime
   $undo = Join-Path $Run 'apply-undo'
   if ($null -ne (Get-CrewReviewEntry $undo)) {
     $retired = Join-Path $Run ('.apply-retired-' + [guid]::NewGuid().ToString('N'))
@@ -599,7 +630,10 @@ function Save-CrewReviewUndo([string]$Run) {
     try { Remove-CrewReviewDirectory $Run $retired } catch { }
   }
   Move-CrewReviewJournal (Join-Path $Run 'apply-journal') $undo
-  if (-not $IsWindows) { [CrewReviewStorage]::SyncDirectory($Run) }
+  if (-not $IsWindows) {
+    try { [CrewReviewStorage]::SyncDirectory($Run) }
+    catch { Move-CrewReviewJournal $undo (Join-Path $Run 'apply-journal'); throw }
+  }
 }
 
 function Get-CrewReviewUndo($Record, [string]$RepoKey, [string]$Hash) {
@@ -607,8 +641,8 @@ function Get-CrewReviewUndo($Record, [string]$RepoKey, [string]$Hash) {
   $attributes = Get-CrewReviewEntry $folder
   if ($null -eq $attributes -or ($attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
   try { $manifest = Get-Content -LiteralPath (Get-CrewReviewTarget $folder 'manifest.json') -Raw -ErrorAction Stop | ConvertFrom-Json -AsHashtable -DateKind String } catch { return }
-  if ($manifest.patchHash -ceq $Hash -and $manifest.jobId -ceq $Record.job.id -and (Get-CrewProjectPathKey $manifest.repo) -ceq $RepoKey) {
-    return @{ folder = $folder; manifest = $manifest }
+  if ($manifest.patchHash -ceq $Hash -and $manifest.jobId -ceq $Record.job.id -and $manifest.repo -ceq $Record.job.gitTop -and (Get-CrewProjectPathKey $manifest.repo) -ceq $RepoKey) {
+    return @{ folder = $folder; manifest = $manifest; record = $Record }
   }
 }
 
@@ -629,8 +663,8 @@ function Invoke-CrewReviewUndo($Record, $Check) {
       Close-CrewReviewJournal $Record.folder
       return $true
     }
-  } catch [IO.InvalidDataException] { $view.conflicts = @(@{ message = $_.Exception.Message }) }
-  catch { $view.conflicts = @(@{ message = 'The undo could not be completed or verified. Keep the saved copies for recovery.' }) }
+  } catch [IO.InvalidDataException] { $view.conflicts += @(@{ message = $_.Exception.Message }) }
+  catch { $view.conflicts += @(@{ message = 'The undo could not be completed or verified. Keep the saved copies for recovery.' }) }
   $view.state = 'recovery'; $view.canRecover = $true; $view.canUndo = $false
   $view.blockers += @{ code = 'recovery'; message = 'The undo was interrupted. Restore your files before trying again.' }
   return $false
@@ -666,7 +700,8 @@ function Restore-CrewReviewJournal($Journal, [switch]$ValidateOnly) {
     if ($entry.backup -cnotmatch '\A[0-9]+\.bak\z') { throw [IO.InvalidDataException]::new() }
     if ($entry.before.hash) { $savedSizes[$entry.path] = [IO.FileInfo]::new((Get-CrewReviewTarget $folder $entry.backup)).Length }
   }
-  Assert-CrewReviewInventory $repo $manifest.files.path -SavedSizes $savedSizes
+  $unsafePaths = [Collections.Generic.Dictionary[string,string]]::new([StringComparer]::Ordinal)
+  Assert-CrewReviewInventory $repo $manifest.files.path -SavedSizes $savedSizes -UnsafePaths $unsafePaths
   foreach ($entry in $manifest.files) {
     if (-not (Test-CrewReviewPath $entry.path) -or -not $names.Add($entry.path) -or $entry.backup -cnotmatch '\A[0-9]+\.bak\z') { throw [IO.InvalidDataException]::new() }
     if (Test-CrewReviewProtectedPath (Join-Path $repo $entry.path) $protected) { throw [IO.InvalidDataException]::new() }
@@ -682,37 +717,44 @@ function Restore-CrewReviewJournal($Journal, [switch]$ValidateOnly) {
         -not ($manifest.files.path.Where({ $_.StartsWith($directory.path + '/', [StringComparison]::Ordinal) }, 'First').Count)) { throw [IO.InvalidDataException]::new() }
   }
   if ($ValidateOnly) { return }
+  $conflicts = [Collections.Generic.List[object]]::new()
   foreach ($entry in $manifest.files) {
     $backup = if ($entry.before.hash) { Join-Path $folder $entry.backup }
+    if ($unsafePaths.ContainsKey($entry.path)) {
+      $conflicts.Add(@{ path = $entry.path; savedCopy = $backup; message = $unsafePaths[$entry.path] }); continue
+    }
     try {
       $target = Get-CrewReviewTarget $repo $entry.path
       $current = Get-CrewReviewFile $target
       if (Test-CrewReviewFile $entry.before $current) { continue }
       if (-not (Test-CrewReviewFile $entry.after $current)) {
-        @{ path = $entry.path; savedCopy = $backup; message = 'This file changed after the interruption and was left alone.' }; continue
+        $conflicts.Add(@{ path = $entry.path; savedCopy = $backup; message = 'This file changed after the interruption and was left alone.' }); continue
       }
       if ($backup) {
         $temporary = Join-Path ([IO.Path]::GetDirectoryName($target)) ('.crew-restore-' + [guid]::NewGuid().ToString('N'))
         try {
           Copy-CrewReviewFile $backup $temporary -Mode $entry.before.mode
           if (-not (Test-CrewReviewFile $current (Get-CrewReviewFile $target))) { throw [IO.IOException]::new() }
-          [IO.File]::Move($temporary, $target, $true)
+          if ($IsWindows) { Initialize-CrewReviewStorage; [CrewReviewStorage]::ReplaceDurably($temporary, $target) }
+          else { [IO.File]::Move($temporary, $target, $true) }
         } finally { if ([IO.File]::Exists($temporary)) { Remove-Item -LiteralPath $temporary -Force -ErrorAction SilentlyContinue } }
       } else {
         if (-not (Test-CrewReviewFile $current (Get-CrewReviewFile $target))) { throw [IO.IOException]::new() }
         [IO.File]::Delete($target)
       }
       if (-not (Test-CrewReviewFile $entry.before (Get-CrewReviewFile $target))) { throw [IO.IOException]::new() }
-    } catch { @{ path = $entry.path; savedCopy = $backup; message = 'This file could not be restored and verified. Keep the saved copy.' } }
+    } catch { $conflicts.Add(@{ path = $entry.path; savedCopy = $backup; message = 'This file could not be restored and verified. Keep the saved copy.' }) }
   }
   foreach ($directory in ($manifest.dirs | Sort-Object { $_.path.Length } -Descending)) {
+    if ($conflicts | Where-Object { $_.path -and $_.path.StartsWith($directory.path + '/', [StringComparison]::Ordinal) } | Select-Object -First 1) { continue }
     try {
       $target = Get-CrewReviewTarget $repo $directory.path -Directory
       if ($directory.existed) { $null = [IO.Directory]::CreateDirectory($target) }
       elseif ([IO.Directory]::Exists($target) -and -not ([IO.Directory]::EnumerateFileSystemEntries($target) | Select-Object -First 1)) { [IO.Directory]::Delete($target) }
-    } catch { @{ path = $directory.path; savedCopy = $null; message = 'This folder could not be restored.' } }
+    } catch { $conflicts.Add(@{ path = $directory.path; savedCopy = $null; message = 'This folder could not be restored.' }) }
   }
-  Sync-CrewReviewRestore $repo $manifest
+  if (-not $conflicts.Count) { Sync-CrewReviewRestore $repo $manifest }
+  return $conflicts.ToArray()
 }
 
 # The rehearsal must convert line endings exactly like the real repository, or its result cannot be compared.
@@ -743,6 +785,7 @@ function Save-CrewReviewAction($Record, [string]$Action, [string]$Hash, $Files) 
 }
 
 function Write-CrewReviewJournalFile([string]$Path, $Data) {
+  $null = Get-CrewReviewTime
   $bytes = [Text.Encoding]::UTF8.GetBytes(($Data | ConvertTo-Json -Depth 12))
   $stream = [IO.File]::Open($Path, 'CreateNew', 'Write', 'None')
   try { $stream.Write($bytes, 0, $bytes.Length); $stream.Flush($true) } finally { $stream.Dispose() }
@@ -756,7 +799,7 @@ function Invoke-CrewReviewTransaction($Record, $Check) {
   $manifest = @{ version = 1; journalId = $suffix; repo = $repo; jobId = $Record.job.id; patchHash = $view.patchHash; files = @(); dirs = @() }
   $journal.manifest = $manifest; $directories = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal); $published = $false; $writeStarted = $false
   try {
-    Assert-CrewReviewInventory $repo $Check.paths -ExtraBytes $Check.extraBytes
+    Assert-CrewReviewInventory $repo $Check.paths -ExtraBytes $Check.extraBytes -MayGrow
     foreach ($folder in $scratch, $prepare) {
       if ($IsWindows) { $null = [IO.Directory]::CreateDirectory($folder) }
       else { $null = [IO.Directory]::CreateDirectory($folder, [IO.UnixFileMode]448) }
@@ -795,7 +838,7 @@ function Invoke-CrewReviewTransaction($Record, $Check) {
     Move-CrewReviewJournal $prepare $journal.folder
     $published = $true
     if (-not $IsWindows) { [CrewReviewStorage]::SyncDirectory($run) }
-    Assert-CrewReviewInventory $repo $Check.paths -ExtraBytes $Check.extraBytes
+    Assert-CrewReviewInventory $repo $Check.paths -ExtraBytes $Check.extraBytes -MayGrow
     $status = Invoke-CrewReviewGit $repo $Check.statusArgs
     if ($status.code -or $status.text) { throw [IO.IOException]::new() }
     foreach ($entry in $manifest.files) {
@@ -858,6 +901,9 @@ function Invoke-CrewReviewAction([string]$JobId, [string]$Action, [string]$Hash,
   $initial = Get-CrewReviewRecord $JobId
   if (-not $initial) { throw [Collections.Generic.KeyNotFoundException]::new() }
   $repoKey = if (Test-CrewLocalProjectPath $initial.job.gitTop -SyntaxOnly) { Get-CrewProjectPathKey $initial.job.gitTop } else { '' }
+  $ticket = if ($Confirmation) { $script:CrewReviewTokens[$Confirmation] }
+  if ($Confirmation) { $null = $script:CrewReviewTokens.Remove($Confirmation) }
+  foreach ($token in @($script:CrewReviewTokens.psbase.Keys)) { if ($script:CrewReviewTokens[$token].repo -ceq $repoKey) { $null = $script:CrewReviewTokens.Remove($token) } }
   $repoLock = $registryLock = $null
   try {
     $lockKey = Get-CrewReviewHash ([Text.Encoding]::UTF8.GetBytes($repoKey))
@@ -865,9 +911,11 @@ function Invoke-CrewReviewAction([string]$JobId, [string]$Action, [string]$Hash,
     $registryLock = Enter-CrewLock -Name registry -TimeoutMs (Get-CrewReviewTime)
     $record = Get-CrewReviewRecord $JobId
     if (-not $record) { throw [Collections.Generic.KeyNotFoundException]::new() }
-    $ticket = if ($Confirmation) { $script:CrewReviewTokens[$Confirmation] }
-    if ($Confirmation) { $null = $script:CrewReviewTokens.Remove($Confirmation) }
-    foreach ($token in @($script:CrewReviewTokens.psbase.Keys)) { if ($script:CrewReviewTokens[$token].repo -ceq $repoKey) { $null = $script:CrewReviewTokens.Remove($token) } }
+    if ($record.job.gitTop -cne $initial.job.gitTop) {
+      $view = @{ files = @(); blockers = @(); warnings = @(); repo = $record.job.gitTop }
+      Set-CrewReviewBlock $view 'repo-changed' -Message 'The recorded repository changed. Check again before confirming.'
+      return @{ status = 409; view = $view }
+    }
     $check = Get-CrewReviewCheck $record $Action -Recheck; $view = $check.view
     if ($view.state -eq 'blocked') { return @{ status = 409; view = $view } }
     if ((Get-CrewProjectPathKey $record.job.gitTop) -cne $repoKey -or $Hash -cne $view.patchHash) {
@@ -875,7 +923,7 @@ function Invoke-CrewReviewAction([string]$JobId, [string]$Action, [string]$Hash,
       else { Set-CrewReviewBlock $view 'does-not-fit' -Message 'The patch or repository changed. Refresh the check and review it again.' }
       return @{ status = 409; view = $view }
     }
-    if (-not $ticket -or $ticket.action -cne $Action -or $ticket.expires -le [Environment]::TickCount64 -or $ticket.binding -cne $check.binding) {
+    if (-not $ticket -or $ticket.repo -cne $repoKey -or $ticket.action -cne $Action -or $ticket.expires -le [Environment]::TickCount64 -or $ticket.binding -cne $check.binding) {
       $view.blockers += @{ code = 'does-not-fit'; message = 'This confirmation is missing, expired, or no longer matches. Check again before confirming.' }
       if ($view.state -ne 'recovery') { $view.state = 'blocked' }; $view.canUndo = $false; $view.canRecover = $false
       return @{ status = 409; view = $view }

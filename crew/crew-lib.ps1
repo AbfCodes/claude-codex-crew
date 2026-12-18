@@ -84,17 +84,20 @@ function ConvertTo-CrewRemote([string]$Remote) {
 function Test-CrewLocalProjectPath([string]$Path, [switch]$SyntaxOnly) {
   if (-not $Path -or -not [IO.Path]::IsPathFullyQualified($Path) -or $Path -match '[\x00-\x1f]|(?:^|[\\/])\.{1,2}(?:[\\/]|$)') { return $false }
   if (-not $IsWindows) { return -not $Path.Contains('//') }
-  if ($Path -notmatch '^[a-z]:[\\/]' -or $Path.Substring(2) -match '[:<>"|?*]|(?:[\\/])(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:LPT|COM)[0-9¹²³])(?:[.\\/]|$)|[. ](?:[\\/]|$)') { return $false }
+  if ($Path -notmatch '^[a-z]:[\\/]' -or $Path.Substring(2) -match '[:<>"|?*]|(?:[\\/])(?:CON|PRN|AUX|NUL|CONIN\$|CONOUT\$|(?:LPT|COM)[0-9\u00b9\u00b2\u00b3]) *(?:[.\\/]|$)|[. ](?:[\\/]|$)') { return $false }
   return $SyntaxOnly -or [IO.DriveInfo]::new($Path.Substring(0, 1)).DriveType -eq [IO.DriveType]::Fixed
 }
 
-function Test-CrewRegisteredProject($Job, $Registry) {
-  if ($Registry.version -ne 1 -or -not $Job.id -or -not $Job.projectKey -or $Job.gitTop -isnot [string] -or
-      -not (Test-CrewLocalProjectPath $Job.gitTop -SyntaxOnly) -or $Registry.jobs -isnot [Collections.IDictionary] -or -not $Registry.jobs.Contains($Job.id)) { return $false }
+function Test-CrewRegisteredProject($Job, $Registry, [switch]$IncludeNonGit) {
+  $location = $Job.gitTop
+  if ($IncludeNonGit -and -not $location) { $location = $Job.repo }
+  if ($Registry.version -ne 1 -or -not $Job.id -or $location -isnot [string] -or
+      -not (Test-CrewLocalProjectPath $location -SyntaxOnly) -or $Registry.projects -isnot [Collections.IDictionary] -or
+      $Registry.jobs -isnot [Collections.IDictionary] -or -not $Registry.jobs.Contains($Job.id)) { return $false }
   $entry = $Registry.projects[$Registry.jobs[$Job.id]]
-  if (-not [string]::Equals($entry.key, $Job.projectKey, [StringComparison]::Ordinal)) { return $false }
+  if (-not $entry -or -not $entry.key -or (($Job.gitTop -or $Job.projectKey) -and -not [string]::Equals($entry.key, $Job.projectKey, [StringComparison]::Ordinal))) { return $false }
   foreach ($path in $entry.paths) {
-    if ([string]::Equals($path, $Job.gitTop, [StringComparison]::Ordinal)) { return Test-CrewLocalProjectPath $path }
+    if ([string]::Equals($path, $location, [StringComparison]::Ordinal)) { return Test-CrewLocalProjectPath $path }
   }
   return $false
 }
@@ -436,7 +439,10 @@ function Get-CodexUsage {
       }
     } catch { }
   }
-  if ($result.reached -and -not (@($result.fiveHourResets, $result.weeklyResets) | Where-Object { $_ -and $_ -gt (Get-Date) })) { $result.reached = $null }
+  # A reached limit belongs to the window that was full: once the 5-hour window has reset and the week has room, it no longer applies.
+  $fiveHourPassed = $result.fiveHourResets -and $result.fiveHourResets -le (Get-Date)
+  if ($result.reached -and (-not (@($result.fiveHourResets, $result.weeklyResets) | Where-Object { $_ -and $_ -gt (Get-Date) }) -or
+      ($fiveHourPassed -and $result.weekly -lt [double](Read-CrewConfig).routing.codexStopAt))) { $result.reached = $null }
   $mark = Get-CodexLimitMarker
   $result.limitMarker = $mark
   if ($mark -and $mark.until -gt (Get-Date)) {

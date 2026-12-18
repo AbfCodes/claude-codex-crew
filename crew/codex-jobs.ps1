@@ -175,7 +175,9 @@ function Remove-OldCrewJobs([int]$Days, [switch]$Preview) {
           ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'not a regular job folder inside runs' }
       $checkSaved = {
         foreach ($name in 'apply-journal', 'apply-undo') {
-          if (Test-Path -LiteralPath (Join-Path $folder.FullName $name) -ErrorAction Stop) { throw "the task still needs its saved files ($name)" }
+          try { $null = [IO.File]::GetAttributes((Join-Path $folder.FullName $name)) }
+          catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { continue }
+          throw "the task still needs its saved files ($name)"
         }
       }
       & $checkSaved

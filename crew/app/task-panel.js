@@ -71,7 +71,7 @@ function applySection(job, ctx, state) {
   const reviewed = !changed && !detail.patchTruncated && state.reviewed === detail.patchHash;
   const quote = path => `'${path.replace(/'/g, "''")}'`;
   const submit = async (action, snapshot) => {
-    if (!snapshot.confirmation || state.applying || (action === 'apply' && (!reviewed || reviewPanel?.ctx.detail?.patchHash !== snapshot.patchHash))) return;
+    if (!snapshot.confirmation || state.applying || (action === 'apply' && (!reviewed || reviewPanel?.ctx.detail?.patchTruncated || reviewPanel?.ctx.detail?.patchHash !== snapshot.patchHash))) return;
     state.applying = true; state.applyError = null; redrawReview(job.id);
     try {
       const { ok, result } = await requestJobReview(job.id, 'apply', { action, patchHash: snapshot.patchHash }, snapshot.confirmation);
@@ -108,9 +108,9 @@ function applySection(job, ctx, state) {
     entries(view.blockers).some(item => item.code === 'dirty') && command('git status --short', ctx.toast, 'Run in the repository to inspect changes'),
     view.state === 'applied' && h('p', {}, 'Applied. Review and commit it yourself.'),
     h('div', { class: 'actions' },
-      view.state === 'ready' && button(applyLabel, confirmApply, { disabled: busy || !reviewed }),
-      view.state === 'applied' && button('Undo', () => submit('undo', view), { disabled: busy || !view.canUndo }),
-      view.state === 'recovery' && view.canRecover && button('Restore my files', () => submit('recover', view), { disabled: busy }))), refreshButton);
+      view.state === 'ready' && button(applyLabel, confirmApply, { disabled: busy || !reviewed || !view.confirmation }),
+      view.state === 'applied' && button('Undo', () => submit('undo', view), { disabled: busy || !view.canUndo || !view.confirmation }),
+      view.state === 'recovery' && view.canRecover && button('Restore my files', () => submit('recover', view), { disabled: busy || !view.confirmation }))), refreshButton);
 }
 const nextSteps = {
   running: 'Check back when the worker finishes.', waiting: 'The task will start when a worker is available.',

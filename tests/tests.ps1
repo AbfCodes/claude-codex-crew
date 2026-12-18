@@ -1,7 +1,7 @@
 # End-to-end tests for the crew scripts. Use run.sh or run.ps1 to set up an isolated home folder.
 param([string]$Pkg)
 $ErrorActionPreference = 'Continue'
-$expectedChecks = if ($IsWindows) { 335 } else { 329 }
+$expectedChecks = if ($IsWindows) { 339 } else { 333 }
 $pass = 0; $fail = 0
 $checksRun = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
@@ -200,6 +200,11 @@ try {
   Check 'Codex live usage ignores notifications and picks windows by duration' ($liveCodex.fiveHour -eq 39 -and $liveCodex.weekly -eq 26 -and $liveCodex.source -eq 'live')
   Check 'Claude live usage retries the rejected persistence flag' ($liveClaude.fiveHour -eq 33 -and $liveClaude.weekly -eq 27 -and $liveClaude.source -eq 'live')
   Check 'a newer below-limit live reading clears a Codex marker' (-not (Get-CodexLimitMarker))
+  $liveText = [IO.File]::ReadAllText($script:CodexUsageFile)
+  Write-CrewFileAtomic $script:CodexUsageFile (@{ fiveHour = 100; weekly = 40; reached = $true; source = 'live'; asOf = [datetime]::UtcNow.ToString('o')
+    fiveHourResets = [datetime]::UtcNow.AddMinutes(-5).ToString('o'); weeklyResets = [datetime]::UtcNow.AddDays(3).ToString('o') } | ConvertTo-Json)
+  Check 'a reached limit stops counting once its 5-hour window has reset' (-not (Get-CodexUsage).reached -and -not (Test-CodexLimited (Get-CodexUsage) (Read-CrewConfig)))
+  Write-CrewFileAtomic $script:CodexUsageFile $liveText
   Save-ClaudeUsage 41 $null 27 $null 'desktop app'
   $manual = Get-ClaudeUsage
   $logEvent = ($usageText -split '\r?\n' | Where-Object { $_ -match '"used_percent"' } | Select-Object -Last 1) | ConvertFrom-Json -DateKind String
@@ -1426,6 +1431,8 @@ try {
     Check 'patch check returns hash, branch and line counts from the fixed path' ($readyPatch.state -eq 'ready' -and $readyPatch.patchHash -match '^[0-9a-f]{64}$' -and
       $readyPatch.branch -eq 'main' -and $readyPatch.sourceBranch -eq 'main' -and $readyPatch.files.Count -eq 2 -and ($readyPatch.files.added | Measure-Object -Sum).Sum -eq 2)
     $applyRequest = @{ action = 'apply'; patchHash = $readyPatch.patchHash }
+    $unseen = Invoke-RestMethod -Uri "$reviewUri/apply" @dashboardWeb
+    Check 'a check without a preview hash cannot authorize apply' ($unseen.state -eq 'blocked' -and 'preview-changed' -in $unseen.blockers.code -and -not $unseen.confirmation)
     $noProbes = & {
       $seen = [Collections.Generic.List[string]]::new()
       function Get-CrewLocalProjectState([string]$Path) { $seen.Add($Path); return 'repo-missing' }
@@ -1439,7 +1446,7 @@ try {
     }
     Check 'unregistered locations and mismatched project keys never probe the repository' ($noProbes -and -not (Test-CrewLocalProjectPath '//remote/repo') -and -not (Test-CrewLocalProjectPath 'relative'))
     if ($IsWindows) {
-      Check 'device paths, UNC and reserved Windows names are rejected' (-not (@('\\?\C:\work', '\\.\C:\work', '\\server\share', 'C:\work\NUL.txt') | Where-Object { Test-CrewLocalProjectPath $_ }))
+      Check 'device paths, UNC and reserved Windows names are rejected' (-not (@('\\?\C:\work', '\\.\C:\work', '\\server\share', 'C:\work\NUL.txt', 'C:\work\COM1 .txt') | Where-Object { Test-CrewLocalProjectPath $_ }))
     }
     $preview = Invoke-RestMethod -Uri "$dashboardUrl/api/job?id=$reviewId" @dashboardWeb
     Check 'the detail preview hash identifies the same UTF-8 bytes' ($preview.patch -ceq $reviewPatch -and -not $preview.patchTruncated -and $preview.patchHash -ceq $readyPatch.patchHash)
@@ -1448,7 +1455,7 @@ try {
     $stale = Invoke-TestReviewPost apply $applyRequest -Confirmation $secondTicket
     Check 'tokens are random and a later repository action invalidates earlier checks' ($missing.status -eq 409 -and $stale.status -eq 409 -and $readyPatch.confirmation -and $secondTicket -cne $readyPatch.confirmation)
     $expired = & {
-      $ticket = (Get-CrewReviewCheck (Get-CrewReviewRecord $reviewId)).view.confirmation
+      $ticket = (Get-CrewReviewCheck (Get-CrewReviewRecord $reviewId) -PreviewHash $applyRequest.patchHash).view.confirmation
       $script:CrewReviewTokens[$ticket].expires = [Environment]::TickCount64 - 1
       Invoke-CrewReviewAction $reviewId 'apply' -Hash $readyPatch.patchHash -Confirmation $ticket
     }
@@ -1480,6 +1487,11 @@ try {
     try { $writer.SetLength(64MB + 1) } finally { $writer.Dispose() }
     try { $tooBig = try { Assert-CrewReviewInventory $reviewRepo @('oversize'); $false } catch [IO.InvalidDataException] { $_.Exception.Message -match '64 MiB' } }
     finally { [IO.File]::Delete($bigFile) }
+    $writer = [IO.File]::Create($bigFile)
+    try { $writer.SetLength(32MB + 1) } finally { $writer.Dispose() }
+    try { $growthBlocked = try { Assert-CrewReviewInventory $reviewRepo @('oversize') -MayGrow; $false } catch [IO.InvalidDataException] { $_.Exception.Message -match '64 MiB' } }
+    finally { [IO.File]::Delete($bigFile) }
+    Check 'the possible line ending expansion is budgeted before any copies' $growthBlocked
     $tooSlow = & { $reviewDeadline = [Environment]::TickCount64 - 1; try { $null = Get-CrewReviewTime; $false } catch [TimeoutException] { $true } }
     Check 'file, content and time budgets refuse excess work' ($tooMany -and $tooBig -and $tooSlow)
     if ($IsWindows) {
@@ -1561,7 +1573,7 @@ try {
         }
         & $realReviewGit -Folder $Folder -Arguments $Arguments -Patch $Patch -Isolated:$Isolated -BeforeInput $BeforeInput
       }
-      $ticket = (Get-CrewReviewCheck (Get-CrewReviewRecord $reviewId)).view.confirmation
+      $ticket = (Get-CrewReviewCheck (Get-CrewReviewRecord $reviewId) -PreviewHash $applyRequest.patchHash).view.confirmation
       Invoke-CrewReviewAction $reviewId 'apply' -Hash $applyRequest.patchHash -Confirmation $ticket
     }
     $reviewJournal = Join-Path $reviewFolder 'apply-journal'
@@ -1579,7 +1591,7 @@ try {
         if ($fault.written -and $Arguments[0] -ceq 'symbolic-ref') { return @{ code = 0; text = "other`n" } }
         & $realReviewGit -Folder $Folder -Arguments $Arguments -Patch $Patch -Isolated:$Isolated -BeforeInput $BeforeInput
       }
-      $ticket = (Get-CrewReviewCheck (Get-CrewReviewRecord $reviewId)).view.confirmation
+      $ticket = (Get-CrewReviewCheck (Get-CrewReviewRecord $reviewId) -PreviewHash $applyRequest.patchHash).view.confirmation
       Invoke-CrewReviewAction $reviewId 'apply' -Hash $applyRequest.patchHash -Confirmation $ticket
     }
     Check 'a branch change after the write fails and restores only attributable edits' ($raced.status -eq 409 -and $raced.view.blockers.message -match 'checkout changed' -and
@@ -1593,6 +1605,13 @@ try {
     Check 'recover restores safe files and leaves later edits with their saved copies' ($recovered.status -eq 409 -and $recovered.view.state -eq 'recovery' -and
       $recovered.view.conflicts[0].path -eq 'second.txt' -and (Test-Path -LiteralPath $recovered.view.conflicts[0].savedCopy) -and
       [IO.File]::ReadAllText((Join-Path $reviewRepo 'first.txt')) -ceq "before`n" -and [IO.File]::ReadAllText((Join-Path $reviewRepo 'second.txt')) -ceq "user edit`n")
+    $secondTarget = Join-Path $reviewRepo 'second.txt'
+    [IO.File]::Delete($secondTarget); $null = [IO.Directory]::CreateDirectory($secondTarget)
+    try {
+      $unsafeRecovery = Invoke-TestReviewPost apply @{ action = 'recover'; patchHash = $applyRequest.patchHash }
+      Check 'a changed file type is left alone and reported with its saved copy' ($unsafeRecovery.status -eq 409 -and
+        $unsafeRecovery.view.conflicts[0].path -ceq 'second.txt' -and [IO.File]::Exists($unsafeRecovery.view.conflicts[0].savedCopy) -and [IO.Directory]::Exists($secondTarget))
+    } finally { [IO.Directory]::Delete($secondTarget) }
     [IO.File]::WriteAllText((Join-Path $reviewRepo 'second.txt'), "before`n")
     $syncFailure = & {
       function Sync-CrewReviewRestore { throw [IO.IOException]::new('fixture sync failure') }

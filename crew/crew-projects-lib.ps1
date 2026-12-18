@@ -134,7 +134,7 @@ function Get-CrewProjectModel($Records, [DateTimeOffset]$Now = [DateTimeOffset]:
     try { [IO.File]::ReadAllText($file) | ConvertFrom-Json -AsHashtable -DateKind String -ErrorAction Stop } catch { }
   }
   $ordered = @(foreach ($record in $Records | Where-Object id | Sort-Object id) {
-    if (-not $Register -and -not (Test-CrewRegisteredProject $record $snapshot)) { continue }
+    if (-not $Register -and -not (Test-CrewRegisteredProject $record $snapshot -IncludeNonGit)) { continue }
     if (-not (Test-CrewLocalProjectPath ($record.gitTop ?? $record.repo))) { continue }
     $path = Get-CrewProjectPath $record
     @{ record = $record; path = $path; pathKey = Get-CrewProjectPathKey $path }
@@ -186,7 +186,7 @@ function Get-CrewProjectModel($Records, [DateTimeOffset]$Now = [DateTimeOffset]:
       }
     }
     $jobs = $registry.jobs; $updated = @{}; $known = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
-    if (-not $Register) { $ordered = @($ordered | Where-Object { Test-CrewRegisteredProject $_.record $registry }) }
+    if (-not $Register) { $ordered = @($ordered | Where-Object { Test-CrewRegisteredProject $_.record $registry -IncludeNonGit }) }
     $sources = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
     foreach ($pathKey in $paths.Keys) {
       $location = $paths[$pathKey]
