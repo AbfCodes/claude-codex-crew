@@ -1,7 +1,7 @@
 # End-to-end tests for the crew scripts. Use run.sh or run.ps1 to set up an isolated home folder.
 param([string]$Pkg)
 $ErrorActionPreference = 'Continue'
-$expectedChecks = if ($IsWindows) { 339 } else { 333 }
+$expectedChecks = if ($IsWindows) { 332 } else { 328 }
 $pass = 0; $fail = 0
 $checksRun = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
@@ -1390,6 +1390,8 @@ try {
     git -C $reviewRepo init -q -b main
     $reviewRepo = [IO.Path]::GetFullPath((& git -C $reviewRepo rev-parse --show-toplevel)) # Git resolves linked temp folders, as the runner records them.
     git -C $reviewRepo config core.autocrlf false
+    git -C $reviewRepo config user.name 'Crew test'
+    git -C $reviewRepo config user.email 'crew@example.invalid'
     git -C $reviewRepo remote add origin https://example.invalid/crew/review.git
     foreach ($name in 'first.txt', 'second.txt', 'unrelated.txt') { [IO.File]::WriteAllText((Join-Path $reviewRepo $name), "before`n") }
     git -C $reviewRepo add -- first.txt second.txt unrelated.txt
@@ -1429,8 +1431,8 @@ try {
     Check 'HTTP verdict rejects invalid values and unfinished jobs' ($badResult.status -eq 400 -and $badType.status -eq 400 -and $activeReview.status -eq 409)
     $readyPatch = Get-TestReviewCheck
     Check 'patch check returns hash, branch and line counts from the fixed path' ($readyPatch.state -eq 'ready' -and $readyPatch.patchHash -match '^[0-9a-f]{64}$' -and
-      $readyPatch.branch -eq 'main' -and $readyPatch.sourceBranch -eq 'main' -and $readyPatch.files.Count -eq 2 -and ($readyPatch.files.added | Measure-Object -Sum).Sum -eq 2)
-    $applyRequest = @{ action = 'apply'; patchHash = $readyPatch.patchHash }
+      $readyPatch.branch -eq 'crew/http-review-acde' -and $readyPatch.baseCommit -eq $reviewRecord.baseCommit -and $readyPatch.sourceBranch -eq 'main' -and $readyPatch.files.Count -eq 2 -and ($readyPatch.files.added | Measure-Object -Sum).Sum -eq 2)
+    $applyRequest = @{ action = 'branch'; patchHash = $readyPatch.patchHash }
     $unseen = Invoke-RestMethod -Uri "$reviewUri/apply" @dashboardWeb
     Check 'a check without a preview hash cannot authorize apply' ($unseen.state -eq 'blocked' -and 'preview-changed' -in $unseen.blockers.code -and -not $unseen.confirmation)
     $noProbes = & {
@@ -1457,201 +1459,138 @@ try {
     $expired = & {
       $ticket = (Get-CrewReviewCheck (Get-CrewReviewRecord $reviewId) -PreviewHash $applyRequest.patchHash).view.confirmation
       $script:CrewReviewTokens[$ticket].expires = [Environment]::TickCount64 - 1
-      Invoke-CrewReviewAction $reviewId 'apply' -Hash $readyPatch.patchHash -Confirmation $ticket
+      Invoke-CrewReviewAction $reviewId 'branch' -Hash $readyPatch.patchHash -Confirmation $ticket
     }
     Check 'expired tokens cannot authorize a write' ($expired.status -eq 409 -and $expired.view.blockers.message -match 'expired')
     $longPatch = $reviewPatch + (' ' * 200001)
     Write-CrewFileAtomic $reviewPatchPath $longPatch
     $longPreview = Invoke-RestMethod -Uri "$dashboardUrl/api/job?id=$reviewId" @dashboardWeb
     $largeCheck = Get-TestReviewCheck
-    Check 'shortened previews cannot authorize apply' ($longPreview.patchTruncated -and $longPreview.patchHash -ceq $largeCheck.patchHash -and
-      'too-large' -in $largeCheck.blockers.code -and -not $largeCheck.confirmation)
-    Write-CrewFileAtomic $reviewPatchPath $reviewPatch
-    $filterResults = foreach ($scope in '--local', '--global', '--system') {
-      git -C $reviewRepo config $scope filter.review.required true
-      try { (Get-TestReviewCheck).blockers.message -match 'filter drivers' } finally { git -C $reviewRepo config $scope --unset filter.review.required }
-    }
-    Check 'unused drivers at every Git configuration scope block review' (@($filterResults).Count -eq 3 -and $false -notin $filterResults)
-    $attributesPath = Join-Path $reviewRepo '.gitattributes'
-    [IO.File]::WriteAllText($attributesPath, "first.txt -filter`n")
-    try { $unsetFilter = Get-TestReviewCheck } finally { [IO.File]::Delete($attributesPath) }
-    Check 'even an explicitly unset filter attribute blocks review' ($unsetFilter.state -eq 'blocked' -and $unsetFilter.blockers.message -match 'filter attribute')
-    $aliasBlocked = try { Assert-CrewReviewInventory $reviewRepo @('FIRST.txt'); $false } catch [IO.InvalidDataException] { $_.Exception.Message -match 'case or Unicode' }
-    git -C $reviewRepo update-index --add --cacheinfo "100644,$(& git -C $reviewRepo rev-parse HEAD:first.txt),caf$([char]0xe9).txt"
-    try {
-      $indexAlias = try { Assert-CrewReviewInventory $reviewRepo @("cafe$([char]0x301).txt"); $false } catch [IO.InvalidDataException] { $_.Exception.Message -match 'Git index' }
-    } finally { git -C $reviewRepo restore --staged -- 'café.txt' }
-    Check 'disk and index spelling must agree, including normalization' ($aliasBlocked -and $indexAlias)
-    $tooMany = try { Assert-CrewReviewInventory $reviewRepo (@('missing') * 301); $false } catch [IO.InvalidDataException] { $_.Exception.Message -match '300' }
-    $bigFile = Join-Path $reviewRepo 'oversize'; $writer = [IO.File]::Create($bigFile)
-    try { $writer.SetLength(64MB + 1) } finally { $writer.Dispose() }
-    try { $tooBig = try { Assert-CrewReviewInventory $reviewRepo @('oversize'); $false } catch [IO.InvalidDataException] { $_.Exception.Message -match '64 MiB' } }
-    finally { [IO.File]::Delete($bigFile) }
-    $writer = [IO.File]::Create($bigFile)
-    try { $writer.SetLength(32MB + 1) } finally { $writer.Dispose() }
-    try { $growthBlocked = try { Assert-CrewReviewInventory $reviewRepo @('oversize') -MayGrow; $false } catch [IO.InvalidDataException] { $_.Exception.Message -match '64 MiB' } }
-    finally { [IO.File]::Delete($bigFile) }
-    Check 'the possible line ending expansion is budgeted before any copies' $growthBlocked
-    $tooSlow = & { $reviewDeadline = [Environment]::TickCount64 - 1; try { $null = Get-CrewReviewTime; $false } catch [TimeoutException] { $true } }
-    Check 'file, content and time budgets refuse excess work' ($tooMany -and $tooBig -and $tooSlow)
-    if ($IsWindows) {
-      $target = Join-Path $reviewRepo 'first.txt'
-      [IO.File]::WriteAllText("${target}:review", 'fixture')
-      try { $streamCheck = Get-TestReviewCheck } finally { Remove-Item -LiteralPath $target -Stream review }
-      Check 'alternate data streams block apply' ($streamCheck.state -eq 'blocked' -and $streamCheck.blockers.message -match 'alternate data streams')
-      $originalAcl = Get-Acl -LiteralPath $target; $acl = Get-Acl -LiteralPath $target
-      $acl.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.WindowsIdentity]::GetCurrent().User, 'Read', 'Allow'))
-      try { Set-Acl -LiteralPath $target -AclObject $acl; $aclCheck = Get-TestReviewCheck } finally { Set-Acl -LiteralPath $target -AclObject $originalAcl }
-      Check 'explicit file access rules block apply' ($aclCheck.state -eq 'blocked' -and $aclCheck.blockers.message -match 'explicit access rules')
-    }
-    [IO.File]::WriteAllText((Join-Path $reviewRepo 'first.txt'), "dirty`n")
-    $dirtyReview = Invoke-TestReviewPost apply $applyRequest
-    Check 'apply refuses a dirty target file' ($dirtyReview.status -eq 409 -and 'dirty' -in $dirtyReview.view.blockers.code)
-    [IO.File]::WriteAllText((Join-Path $reviewRepo 'first.txt'), "before`n")
-    [IO.File]::WriteAllText((Join-Path $reviewRepo 'unrelated.txt'), "unrelated edit`n")
+    Check 'shortened previews cannot authorize a branch' ($longPreview.patchTruncated -and -not $longPreview.patchHash -and 'too-large' -in $largeCheck.blockers.code -and -not $largeCheck.confirmation)
     Write-CrewFileAtomic $reviewPatchPath ($reviewPatch.Replace('+after', '+different'))
     $mismatch = Invoke-RestMethod -Uri "$reviewUri/apply?patchHash=$($preview.patchHash)" @dashboardWeb
-    Check 'a stale preview cannot issue an apply confirmation' ('preview-changed' -in $mismatch.blockers.code -and -not $mismatch.confirmation)
-    $changedPatch = Invoke-TestReviewPost apply $applyRequest
-    Check 'apply refuses a changed patch hash' ($changedPatch.status -eq 409 -and $changedPatch.view.patchHash -ne $applyRequest.patchHash)
-    Write-CrewFileAtomic $reviewPatchPath $reviewPatch
-    $appliedReview = Invoke-TestReviewPost apply $applyRequest
-    Check 'apply leaves unstaged edits and does not block or overwrite unrelated dirt' ($appliedReview.status -eq 200 -and $appliedReview.view.state -eq 'applied' -and
-      $appliedReview.view.canUndo -and (-not (& git -C $reviewRepo diff --cached --name-only)) -and
-      (& git -C $reviewRepo diff --name-only).Count -eq 3 -and [IO.File]::ReadAllText((Join-Path $reviewRepo 'unrelated.txt')) -ceq "unrelated edit`n")
-    git -C $reviewRepo add -- first.txt
-    $stagedUndo = Invoke-TestReviewPost apply @{ action = 'undo'; patchHash = $applyRequest.patchHash }
-    Check 'undo refuses currently staged changes in patch files' ($stagedUndo.status -eq 409 -and 'dirty' -in $stagedUndo.view.blockers.code)
-    git -C $reviewRepo restore --staged -- first.txt
-    $undoReview = Invoke-TestReviewPost apply @{ action = 'undo'; patchHash = $applyRequest.patchHash }
-    Check 'undo restores all patch files without staging them' ($undoReview.status -eq 200 -and
-      [IO.File]::ReadAllText((Join-Path $reviewRepo 'first.txt')) -ceq "before`n" -and [IO.File]::ReadAllText((Join-Path $reviewRepo 'second.txt')) -ceq "before`n" -and
-      (-not (& git -C $reviewRepo diff --cached --name-only)))
+    Check 'a changed preview cannot authorize a branch' ('preview-changed' -in $mismatch.blockers.code -and -not $mismatch.confirmation)
+    Write-CrewFileAtomic $reviewPatchPath ($reviewPatch.Replace('-before', '-missing'))
+    Check 'a patch that does not fit the base is blocked' ('does-not-fit' -in (Get-TestReviewCheck).blockers.code)
+    $hiddenLine = '-Authorization: Basic ' + 'fixture'
+    Write-CrewFileAtomic $reviewPatchPath ($reviewPatch.Replace('-before', $hiddenLine))
+    $hiddenPreview = Invoke-RestMethod -Uri "$dashboardUrl/api/job?id=$reviewId" @dashboardWeb
+    $hiddenCheck = Get-TestReviewCheck
+    Check 'redacted patch lines cannot authorize a branch' (-not $hiddenPreview.patchHash -and $hiddenCheck.state -eq 'blocked' -and $hiddenCheck.blockers.message -contains 'This patch contains text that is hidden for safety; review and apply it yourself.')
     Write-CrewFileAtomic $reviewPatchPath ($reviewPatch.Replace('+after', ('+token = "' + 'fixture-not-a-real-secret"')))
-    $secretReview = Invoke-RestMethod -Uri "$reviewUri/apply" @dashboardWeb
-    $secretApply = Invoke-TestReviewPost apply @{ action = 'apply'; patchHash = $secretReview.patchHash }
-    Check 'apply check and POST block newly added secret-like text' ($secretReview.state -eq 'blocked' -and $secretApply.status -eq 409 -and
-      'secret' -in $secretReview.blockers.code -and 'secret' -in $secretApply.view.blockers.code)
+    $secretCheck = Get-TestReviewCheck
+    Check 'fresh secret scan blocks branch creation' ('secret' -in $secretCheck.blockers.code -and (Invoke-TestReviewPost apply @{ action = 'branch'; patchHash = $secretCheck.patchHash }).status -eq 409)
     Write-CrewFileAtomic $reviewPatchPath $reviewPatch
-    git -C $reviewRepo remote set-url origin https://example.invalid/crew/replacement.git
-    $wrongOrigin = Invoke-TestReviewPost apply $applyRequest
-    git -C $reviewRepo remote set-url origin https://example.invalid/crew/review.git
-    $otherReviewRepo = Join-Path $work 'dashboard-review-replacement'; $originalReviewGit = Join-Path $reviewRepo '.git-original'
-    $null = New-Item -ItemType Directory -Path $otherReviewRepo
-    git -C $otherReviewRepo init -q -b main
-    git -C $otherReviewRepo remote add origin https://example.invalid/crew/review.git
-    $reviewGit = [IO.Path]::GetFullPath((Join-Path $reviewRepo '.git')); $replacementGit = [IO.Path]::GetFullPath((Join-Path $otherReviewRepo '.git'))
-    if ([IO.Path]::GetDirectoryName($reviewGit) -cne $reviewRepo -or [IO.Path]::GetDirectoryName($replacementGit) -cne $otherReviewRepo -or
-        [IO.Path]::GetDirectoryName([IO.Path]::GetFullPath($originalReviewGit)) -cne $reviewRepo) { throw 'Unexpected review fixture path' }
-    Move-Item -LiteralPath $reviewGit -Destination $originalReviewGit
-    try {
-      Move-Item -LiteralPath $replacementGit -Destination $reviewGit
-      $wrongRepo = Invoke-TestReviewPost apply $applyRequest
-    } finally {
-      if (Test-Path -LiteralPath $reviewGit) { Move-Item -LiteralPath $reviewGit -Destination $replacementGit }
-      Move-Item -LiteralPath $originalReviewGit -Destination $reviewGit
+    $savedRecord = Get-Content -LiteralPath $reviewRecordPath -Raw | ConvertFrom-Json -AsHashtable
+    $changedRecord = $savedRecord.Clone(); $changedRecord.blockedSecrets = @('fixture')
+    Write-CrewFileAtomic $reviewRecordPath ($changedRecord | ConvertTo-Json)
+    Check 'recorded blocked secrets prevent branch creation' ('secret' -in (Get-TestReviewCheck).blockers.code)
+    $changedRecord = $savedRecord.Clone(); $changedRecord.baseCommit = '0' * 40
+    Write-CrewFileAtomic $reviewRecordPath ($changedRecord | ConvertTo-Json)
+    Check 'a missing base commit is blocked' ('base-missing' -in (Get-TestReviewCheck).blockers.code)
+    Write-CrewFileAtomic $reviewRecordPath ($savedRecord | ConvertTo-Json)
+    $filtersDisabled = & {
+      function Invoke-CrewReviewGitProcess($Folder, $Arguments, $Patch, $IndexPath, [switch]$PrivateWorktree) {
+        if ($Arguments[0] -ceq 'config') { return @{ code = 0; text = "filter.one.clean`0filter.two.required`0" } }
+        return @{ code = 0; text = ($Arguments -join ' ') }
+      }
+      $probe = Invoke-CrewReviewGit $reviewRepo @('status')
+      $probe.text -match 'filter.one.process= .*filter.one.clean= .*filter.one.smudge= .*filter.one.required=false' -and
+        $probe.text -match 'filter.two.process= .*filter.two.clean= .*filter.two.smudge= .*filter.two.required=false'
     }
-    Check 'apply refuses a changed origin or a replacement repository at the same path' ($wrongOrigin.status -eq 409 -and 'repo-changed' -in $wrongOrigin.view.blockers.code -and
-      $wrongRepo.status -eq 409 -and 'repo-changed' -in $wrongRepo.view.blockers.code)
+    Check 'configured filter drivers are disabled on Git calls' $filtersDisabled
+    $manyPaths = (1..301 | ForEach-Object { "diff --git a/file$_ b/file$_`n--- a/file$_`n+++ b/file$_`n@@ -1 +1 @@`n-before`n+after`n" }) -join ''
+    $tooMany = try { $null = Read-CrewReviewPatch ([Text.Encoding]::UTF8.GetBytes($manyPaths)); $false } catch [IO.InvalidDataException] { $true }
+    $tooLarge = & {
+      function Invoke-CrewReviewGit($Folder, $Arguments, $Patch, $IndexPath) { @{ code = 0; text = "100644 blob $('a' * 40) 33554432`tfirst.txt`0" } }
+      try { Assert-CrewReviewBase @{ job = $savedRecord } @{ bytes = [byte[]]@(1); paths = @('first.txt') }; $false } catch [IO.InvalidDataException] { $true }
+    }
+    $tooSlow = & {
+      $reviewDeadline = [Environment]::TickCount64 - 1
+      try { $null = Get-CrewReviewTime; $false } catch [TimeoutException] { $reviewDeadline -lt [Environment]::TickCount64 }
+    }
+    Check 'file, content and time budgets refuse excess work' ($tooMany -and $tooLarge -and $tooSlow)
     foreach ($unsafe in @(
       @{ label = 'parent traversal'; patch = $reviewPatch.Replace('first.txt', '../first.txt') },
       @{ label = 'Git metadata'; patch = $reviewPatch.Replace('first.txt', '.git/config') },
       @{ label = 'symlink mode'; patch = "diff --git a/link b/link`nnew file mode 120000`n--- /dev/null`n+++ b/link`n@@ -0,0 +1 @@`n+first.txt`n" })) {
       Write-CrewFileAtomic $reviewPatchPath $unsafe.patch
-      $unsafeReview = Invoke-RestMethod -Uri "$reviewUri/apply" @dashboardWeb
-      $unsafeApply = Invoke-TestReviewPost apply @{ action = 'apply'; patchHash = $unsafeReview.patchHash }
-      Check "apply check and POST block $($unsafe.label)" ($unsafeReview.state -eq 'blocked' -and $unsafeApply.status -eq 409 -and
-        'does-not-fit' -in $unsafeReview.blockers.code -and 'does-not-fit' -in $unsafeApply.view.blockers.code)
+      $unsafeCheck = Get-TestReviewCheck
+      Check "branch check and POST block $($unsafe.label)" ($unsafeCheck.state -eq 'blocked' -and 'does-not-fit' -in $unsafeCheck.blockers.code -and
+        (Invoke-TestReviewPost apply @{ action = 'branch'; patchHash = $unsafeCheck.patchHash }).status -eq 409)
     }
     Write-CrewFileAtomic $reviewPatchPath $reviewPatch
-    $failedReview = & {
-      $realReviewGit = ${function:Invoke-CrewReviewGit}
-      function Invoke-CrewReviewGit([string]$Folder, [string[]]$Arguments, [byte[]]$Patch, [switch]$Isolated, [scriptblock]$BeforeInput) {
-        if ($Folder -eq $reviewRepo -and $BeforeInput) {
-          [IO.File]::WriteAllText((Join-Path $Folder 'first.txt'), "after`n")
-          return @{ code = 1; text = '' }
-        }
-        & $realReviewGit -Folder $Folder -Arguments $Arguments -Patch $Patch -Isolated:$Isolated -BeforeInput $BeforeInput
-      }
-      $ticket = (Get-CrewReviewCheck (Get-CrewReviewRecord $reviewId) -PreviewHash $applyRequest.patchHash).view.confirmation
-      Invoke-CrewReviewAction $reviewId 'apply' -Hash $applyRequest.patchHash -Confirmation $ticket
+    $branchRef = "refs/heads/$($readyPatch.branch)"
+    git -C $reviewRepo update-ref $branchRef $savedRecord.baseCommit
+    Check 'an existing branch name is blocked' ('branch-exists' -in (Get-TestReviewCheck).blockers.code)
+    git -C $reviewRepo update-ref -d $branchRef $savedRecord.baseCommit
+    [IO.File]::WriteAllText((Join-Path $reviewRepo 'first.txt'), "staged edit`n")
+    git -C $reviewRepo add -- first.txt
+    [IO.File]::WriteAllText((Join-Path $reviewRepo 'second.txt'), "unstaged edit`n")
+    [IO.File]::WriteAllText((Join-Path $reviewRepo 'untracked.txt'), "untracked edit`n")
+    $nestedFolder = [IO.Directory]::CreateDirectory((Join-Path $reviewRepo 'untracked-folder'))
+    [IO.File]::WriteAllText((Join-Path $nestedFolder.FullName 'nested.txt'), "nested edit`n")
+    function Get-TestReviewSnapshot {
+      $paths = @(Get-ChildItem -LiteralPath $reviewRepo -Force | Where-Object Name -cne '.git' | ForEach-Object {
+        $_
+        if ($_.PSIsContainer) { Get-ChildItem -LiteralPath $_.FullName -Force -Recurse }
+      } | Sort-Object FullName | ForEach-Object {
+        if ($_.PSIsContainer) { "directory:$($_.FullName)" } else { "$($_.FullName):$((Get-FileHash -LiteralPath $_.FullName).Hash)" }
+      })
+      $paths += (Get-FileHash -LiteralPath (Join-Path $reviewRepo '.git/index')).Hash
+      $paths += (Get-FileHash -LiteralPath (Join-Path $reviewRepo '.git/HEAD')).Hash
+      $paths += (& git -C $reviewRepo rev-parse HEAD)
+      $paths -join '|'
     }
-    $reviewJournal = Join-Path $reviewFolder 'apply-journal'
-    Check 'a simulated partial write restores every file and retires the journal' ($failedReview.status -eq 409 -and $failedReview.view.blockers.message -match 'restored and verified' -and
-      (-not (Test-Path -LiteralPath $reviewJournal)) -and [IO.File]::ReadAllText((Join-Path $reviewRepo 'first.txt')) -ceq "before`n" -and
-      [IO.File]::ReadAllText((Join-Path $reviewRepo 'second.txt')) -ceq "before`n")
-    $raced = & {
-      $fault = @{ written = $false }; $realReviewGit = ${function:Invoke-CrewReviewGit}
-      function Invoke-CrewReviewGit([string]$Folder, [string[]]$Arguments, [byte[]]$Patch, [switch]$Isolated, [scriptblock]$BeforeInput) {
-        if ($Folder -ceq $reviewRepo -and $BeforeInput) {
-          [IO.File]::WriteAllText((Join-Path $Folder 'first.txt'), "after`n")
-          [IO.File]::WriteAllText((Join-Path $Folder 'second.txt'), "user edit`n")
-          $fault.written = $true; return @{ code = 0; text = '' }
-        }
-        if ($fault.written -and $Arguments[0] -ceq 'symbolic-ref') { return @{ code = 0; text = "other`n" } }
-        & $realReviewGit -Folder $Folder -Arguments $Arguments -Patch $Patch -Isolated:$Isolated -BeforeInput $BeforeInput
-      }
-      $ticket = (Get-CrewReviewCheck (Get-CrewReviewRecord $reviewId) -PreviewHash $applyRequest.patchHash).view.confirmation
-      Invoke-CrewReviewAction $reviewId 'apply' -Hash $applyRequest.patchHash -Confirmation $ticket
+    $before = Get-TestReviewSnapshot
+    git -C $reviewRepo config commit.gpgsign true
+    git -C $reviewRepo config gpg.format openpgp
+    git -C $reviewRepo config gpg.program (Join-Path $reviewFolder 'missing-signer')
+    try { $unsigned = Invoke-TestReviewPost apply $applyRequest } finally {
+      git -C $reviewRepo config --unset commit.gpgsign
+      git -C $reviewRepo config --unset gpg.format
+      git -C $reviewRepo config --unset gpg.program
     }
-    Check 'a branch change after the write fails and restores only attributable edits' ($raced.status -eq 409 -and $raced.view.blockers.message -match 'checkout changed' -and
-      $raced.view.conflicts[0].path -ceq 'second.txt' -and [IO.File]::Exists($raced.view.conflicts[0].savedCopy) -and [IO.Directory]::Exists($reviewJournal) -and
-      [IO.File]::ReadAllText((Join-Path $reviewRepo 'first.txt')) -ceq "before`n" -and [IO.File]::ReadAllText((Join-Path $reviewRepo 'second.txt')) -ceq "user edit`n")
-    $recoveryView = Invoke-RestMethod -Uri "$reviewUri/apply" @dashboardWeb
-    $recoveryBlock = Invoke-TestReviewPost apply $applyRequest
-    Check 'an interrupted journal advertises recovery and blocks apply' ($recoveryView.state -eq 'recovery' -and $recoveryView.canRecover -and
-      $recoveryBlock.status -eq 409 -and $recoveryBlock.view.state -eq 'recovery')
-    $recovered = Invoke-TestReviewPost apply @{ action = 'recover'; patchHash = $applyRequest.patchHash }
-    Check 'recover restores safe files and leaves later edits with their saved copies' ($recovered.status -eq 409 -and $recovered.view.state -eq 'recovery' -and
-      $recovered.view.conflicts[0].path -eq 'second.txt' -and (Test-Path -LiteralPath $recovered.view.conflicts[0].savedCopy) -and
-      [IO.File]::ReadAllText((Join-Path $reviewRepo 'first.txt')) -ceq "before`n" -and [IO.File]::ReadAllText((Join-Path $reviewRepo 'second.txt')) -ceq "user edit`n")
-    $secondTarget = Join-Path $reviewRepo 'second.txt'
-    [IO.File]::Delete($secondTarget); $null = [IO.Directory]::CreateDirectory($secondTarget)
+    Check 'a signing failure leaves no branch or private worktree' ($unsigned.status -eq 409 -and $unsigned.view.blockers.message -contains 'Git could not sign the commit; create the branch yourself' -and
+      -not (Test-Path -LiteralPath (Join-Path $reviewFolder 'branch-wt')) -and -not (& git -C $reviewRepo branch --list $readyPatch.branch))
+    $created = Invoke-TestReviewPost apply $applyRequest
+    $createdRecord = Get-Content -LiteralPath $reviewRecordPath -Raw | ConvertFrom-Json -AsHashtable
+    Check 'branch creation commits the patch on the base and removes its worktree' ($created.status -eq 200 -and $created.view.state -eq 'branched' -and
+      $createdRecord.branched.commit -eq (& git -C $reviewRepo rev-parse $branchRef) -and $createdRecord.branched.patchHash -eq $applyRequest.patchHash -and
+      (& git -C $reviewRepo rev-parse "$branchRef^") -eq $savedRecord.baseCommit -and (& git -C $reviewRepo show "${branchRef}:first.txt") -eq 'after' -and
+      (& git -C $reviewRepo log -1 --format=%s $branchRef) -eq "HTTP review (crew $reviewId)" -and -not (Test-Path -LiteralPath (Join-Path $reviewFolder 'branch-wt')))
+    Check 'creating a branch leaves working files, index and HEAD identical' ((Get-TestReviewSnapshot) -ceq $before)
+    $deleteRequest = @{ action = 'delete-branch'; patchHash = $applyRequest.patchHash }
+    $inUseFolder = Join-Path $reviewFolder 'in-use-wt'
+    git -C $reviewRepo worktree add $inUseFolder $readyPatch.branch
     try {
-      $unsafeRecovery = Invoke-TestReviewPost apply @{ action = 'recover'; patchHash = $applyRequest.patchHash }
-      Check 'a changed file type is left alone and reported with its saved copy' ($unsafeRecovery.status -eq 409 -and
-        $unsafeRecovery.view.conflicts[0].path -ceq 'second.txt' -and [IO.File]::Exists($unsafeRecovery.view.conflicts[0].savedCopy) -and [IO.Directory]::Exists($secondTarget))
-    } finally { [IO.Directory]::Delete($secondTarget) }
-    [IO.File]::WriteAllText((Join-Path $reviewRepo 'second.txt'), "before`n")
-    $syncFailure = & {
-      function Sync-CrewReviewRestore { throw [IO.IOException]::new('fixture sync failure') }
-      $ticket = (Get-CrewReviewCheck (Get-CrewReviewRecord $reviewId)).view.confirmation
-      Invoke-CrewReviewAction $reviewId 'recover' -Hash $applyRequest.patchHash -Confirmation $ticket
+      $inUse = Get-TestReviewCheck
+      Check 'a checked-out branch cannot be deleted' ($inUse.state -eq 'branched' -and -not $inUse.canDelete -and -not $inUse.confirmation)
+    } finally { git -C $reviewRepo worktree remove --force $inUseFolder }
+    $deleteTicket = (Get-TestReviewCheck).confirmation
+    git -C $reviewRepo update-ref $branchRef $savedRecord.baseCommit $createdRecord.branched.commit
+    $moved = Invoke-TestReviewPost apply $deleteRequest -Confirmation $deleteTicket
+    Check 'a moved branch is not deleted' ($moved.status -eq 409 -and (& git -C $reviewRepo rev-parse $branchRef) -eq $savedRecord.baseCommit)
+    git -C $reviewRepo update-ref $branchRef $createdRecord.branched.commit $savedRecord.baseCommit
+    $deleted = Invoke-TestReviewPost apply $deleteRequest
+    $deletedRecord = Get-Content -LiteralPath $reviewRecordPath -Raw | ConvertFrom-Json -AsHashtable
+    Check 'deletion removes only the recorded branch and records the action' ($deleted.status -eq 200 -and $deleted.view.state -eq 'ready' -and
+      -not $deletedRecord.branched -and $deletedRecord.branchDeleted.commit -eq $createdRecord.branched.commit -and -not (& git -C $reviewRepo branch --list $readyPatch.branch))
+    Check 'deleting a branch leaves working files, index and HEAD identical' ((Get-TestReviewSnapshot) -ceq $before)
+    $null = [IO.Directory]::CreateDirectory((Join-Path $reviewFolder 'apply-journal'))
+    $legacy = Invoke-RestMethod -Uri "$dashboardUrl/api/job?id=$reviewId" @dashboardWeb
+    Check 'legacy saved files are reported and untouched' ($legacy.savedFiles -contains "An earlier version left saved files in $(Join-Path $reviewFolder 'apply-journal'); nothing will be done with them." -and
+      (Test-Path -LiteralPath (Join-Path $reviewFolder 'apply-journal')) -and 'saved-files' -in (Get-TestReviewCheck).blockers.code)
+    $applyConfig.controlRoom.applyPatches = $false
+    Write-CrewFileAtomic (Join-Path $crew 'crew.json') ($applyConfig | ConvertTo-Json -Depth 20)
+    try {
+      $offGet = Invoke-WebRequest -Uri "$reviewUri/apply" -SkipHttpErrorCheck @dashboardWeb
+      $offPost = Invoke-TestReviewPost apply $applyRequest -Confirmation ''
+      Check 'disabled branch routes return 403' ($offGet.StatusCode -eq 403 -and $offPost.status -eq 403)
+    } finally {
+      $applyConfig.controlRoom.applyPatches = $true
+      Write-CrewFileAtomic (Join-Path $crew 'crew.json') ($applyConfig | ConvertTo-Json -Depth 20)
     }
-    Check 'a failed durability barrier preserves the journal' ($syncFailure.status -eq 409 -and [IO.Directory]::Exists($reviewJournal))
-    $completedRecovery = Invoke-TestReviewPost apply @{ action = 'recover'; patchHash = $applyRequest.patchHash }
-    Check 'verified recovery retires the journal after conflicts are resolved' ($completedRecovery.status -eq 200 -and $completedRecovery.view.state -eq 'ready' -and
-      -not (Test-Path -LiteralPath $reviewJournal) -and (Get-Content -LiteralPath $reviewRecordPath -Raw | ConvertFrom-Json).applied.action -eq 'recover')
-
-    # A realistic change: Windows line endings, an LF-only file, a deletion, new files, a space and brackets in names.
-    git -C $reviewRepo config core.autocrlf true
-    [IO.File]::WriteAllText((Join-Path $reviewRepo '.gitattributes'), "*.sh text eol=lf`n")
-    [IO.File]::WriteAllText((Join-Path $reviewRepo 'windows.txt'), "one`r`ntwo`r`nthree`r`n"); [IO.File]::WriteAllText((Join-Path $reviewRepo 'unix.sh'), "one`ntwo`n")
-    git -C $reviewRepo add -A 2>$null; git -C $reviewRepo commit -q -m 'mixed line endings'
-    $mixedTree = Join-Path $work 'dashboard-review-tree'
-    git -C $reviewRepo worktree add -q --detach $mixedTree 2>$null
-    [IO.File]::WriteAllText((Join-Path $mixedTree 'windows.txt'), "one`r`nchanged`r`nthree`r`nfour`r`n"); [IO.File]::WriteAllText((Join-Path $mixedTree 'unix.sh'), "one`nchanged`n")
-    Remove-Item -LiteralPath (Join-Path $mixedTree 'second.txt')
-    $null = [IO.Directory]::CreateDirectory((Join-Path $mixedTree 'app' '[locale]'))
-    [IO.File]::WriteAllText((Join-Path $mixedTree 'app' '[locale]' 'new page.txt'), "new`r`n")
-    foreach ($name in 'café.txt', 'Keys') { [IO.File]::WriteAllText((Join-Path $mixedTree $name), "new`n") }
-    git -C $mixedTree add -A 2>$null
-    git -C $mixedTree -c core.quotePath=true diff --cached --no-color "--output=$reviewPatchPath"
-    git -C $reviewRepo worktree remove --force $mixedTree
-    $mixedRecord = Get-Content -LiteralPath $reviewRecordPath -Raw | ConvertFrom-Json; $mixedRecord.baseCommit = & git -C $reviewRepo rev-parse HEAD
-    Write-CrewFileAtomic $reviewRecordPath ($mixedRecord | ConvertTo-Json -Depth 20)
-    $mixedFiles = 'windows.txt', 'unix.sh', 'second.txt'
-    $mixedBefore = $mixedFiles | ForEach-Object { (Get-FileHash -LiteralPath (Join-Path $reviewRepo $_)).Hash }
-    $mixedCheck = Get-TestReviewCheck
-    $mixedApply = Invoke-TestReviewPost apply @{ action = 'apply'; patchHash = $mixedCheck.patchHash }
-    Check 'apply handles several files, mixed line endings, deletions and unusual names' ($mixedApply.status -eq 200 -and $mixedApply.view.state -eq 'applied' -and
-      [IO.File]::ReadAllText((Join-Path $reviewRepo 'windows.txt')) -ceq "one`r`nchanged`r`nthree`r`nfour`r`n" -and [IO.File]::ReadAllText((Join-Path $reviewRepo 'unix.sh')) -ceq "one`nchanged`n" -and
-      -not (Test-Path -LiteralPath (Join-Path $reviewRepo 'second.txt')) -and (Test-Path -LiteralPath (Join-Path $reviewRepo 'app' '[locale]' 'new page.txt'))) ($mixedApply.view | ConvertTo-Json -Depth 5 -Compress)
-    $mixedUndo = Invoke-TestReviewPost apply @{ action = 'undo'; patchHash = $mixedCheck.patchHash }
-    Check 'quoted UTF-8 paths and a file named Keys round trip through apply and undo' ($mixedApply.status -eq 200 -and 'café.txt' -cin $mixedCheck.files.path -and 'Keys' -cin $mixedCheck.files.path -and
-      $mixedUndo.status -eq 200 -and -not [IO.File]::Exists((Join-Path $reviewRepo 'Keys')) -and -not [IO.File]::Exists((Join-Path $reviewRepo 'café.txt')))
-    $mixedAfter = $mixedFiles | ForEach-Object { (Get-FileHash -LiteralPath (Join-Path $reviewRepo $_)).Hash }
-    Check 'undo restores that change byte for byte' ($mixedUndo.status -eq 200 -and "$mixedBefore" -ceq "$mixedAfter" -and -not (& git -C $reviewRepo status --porcelain)) ($mixedUndo.view | ConvertTo-Json -Depth 5 -Compress)
   }
 } catch {
   Check 'dashboard HTTP checks complete' $false $_.Exception.Message

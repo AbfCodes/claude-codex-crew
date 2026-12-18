@@ -1,5 +1,5 @@
 import { block, button, chip, command, copy, empty, facts, iconButton, layer, modelBadge, pill, row, table } from './components.js';
-import { duration, entries, eventName, finite, h, jobDuration, jobGroup, jobName, jobStatus, jobTime, latency, list, matches, num, pct, phaseName, projectName, readable, requestJobReview, text, timeLabel, tokens, when, words, worker } from './lib.js';
+import { duration, entries, eventName, finite, h, jobDuration, jobGroup, jobName, jobStatus, jobTime, latency, list, matches, num, pct, phaseName, readable, requestJobReview, text, timeLabel, tokens, when, words, worker } from './lib.js';
 
 const tabs = ['Overview', 'Timeline', 'Changes', 'Logs', 'Record'];
 const verdicts = { accepted: 'Accept', 'accepted-with-fixes': 'Accept with fixes', rejected: 'Send back' };
@@ -56,61 +56,60 @@ async function checkApply(job, state) {
 }
 
 function applySection(job, ctx, state) {
-  if (!state.checking && !state.applying && (!state.checkedAt || Date.now() - state.checkedAt > 20000) && !state.applyView?.conflicts?.length) checkApply(job, state);
+  if (!state.checking && !state.applying && (!state.checkedAt || Date.now() - state.checkedAt > 20000)) checkApply(job, state);
   const view = state.applyView;
-  const refreshCheck = () => { checkApply(job, state); redrawReview(job.id); };
+  const refreshCheck = () => { state.checkedAt = 0; checkApply(job, state); redrawReview(job.id); };
   const refreshButton = button('Check again', refreshCheck, { disabled: state.checking || state.applying });
-  if (!view) return block('Apply changes', h('p', { role: 'status' }, state.applyError ?? 'Checking the patch and working folder…'), refreshButton);
+  if (!view) return block('Create a branch', h('p', { role: 'status' }, state.applyError ?? 'Checking the patch and base commit…'), refreshButton);
   const files = entries(view.files);
   const paths = file => file.oldPath && file.oldPath !== file.path ? `${file.oldPath} → ${file.path}` : file.path;
-  const name = projectName(ctx.byId.get(job.projectId));
-  const applyLabel = `Apply to ${name}`;
+  const branchLabel = `Create branch ${view.branch}`;
   const busy = state.checking || state.applying;
   const detail = ctx.detail;
-  const changed = view.patchHash && view.state !== 'recovery' && view.patchHash !== detail.patchHash;
-  const reviewed = !changed && !detail.patchTruncated && state.reviewed === detail.patchHash;
-  const quote = path => `'${path.replace(/'/g, "''")}'`;
+  const changed = view.patchHash && detail.patchHash && view.patchHash !== detail.patchHash;
+  const reviewed = !changed && !detail.patchTruncated && detail.patchHash && state.reviewed === detail.patchHash;
   const submit = async (action, snapshot) => {
-    if (!snapshot.confirmation || state.applying || (action === 'apply' && (!reviewed || reviewPanel?.ctx.detail?.patchTruncated || reviewPanel?.ctx.detail?.patchHash !== snapshot.patchHash))) return;
+    if (!snapshot.confirmation || state.applying || reviewPanel?.ctx.detail?.patchHash !== snapshot.patchHash || (action === 'branch' && !reviewed)) return;
     state.applying = true; state.applyError = null; redrawReview(job.id);
     try {
       const { ok, result } = await requestJobReview(job.id, 'apply', { action, patchHash: snapshot.patchHash }, snapshot.confirmation);
       state.applyView = result; state.checkedAt = Date.now();
-      if (ok) ctx.toast({ apply: 'Applied. Review and commit it yourself.', undo: 'Patch undone', recover: 'Files restored' }[action]);
+      if (ok) ctx.toast(action === 'branch' ? 'Branch created' : 'Branch deleted');
     } catch {
       state.applyView = null; state.checkedAt = Date.now();
-      state.applyError = 'Could not confirm the result. Check the working folder and check again before retrying.';
+      state.applyError = 'Could not confirm the result. Check the branch before retrying.';
     } finally { state.applying = false; redrawReview(job.id); }
   };
-  const confirmApply = () => {
+  const confirmBranch = action => {
+    const label = action === 'branch' ? branchLabel : 'Delete branch';
     const cancel = button('Cancel', () => dialog.close());
-    const dialog = layer(ctx.layers, applyLabel, h('div', { class: 'dialog-body' },
-      facts([['Folder', view.repo], ['Branch', view.branch ?? 'Detached HEAD']]),
+    const dialog = layer(ctx.layers, label, h('div', { class: 'dialog-body' },
+      facts([['Repository', view.repo], ['Base commit', view.baseCommit], ['Branch', view.branch]]),
       h('ul', {}, files.map(file => h('li', {}, paths(file)))),
-      h('p', {}, 'Nothing is committed. The changes are left unstaged for you to review.'),
-      h('div', { class: 'actions' }, cancel, button(applyLabel, () => { dialog.close(); submit('apply', view); }, { class: 'primary' }))), { initialFocus: cancel });
+      h('p', {}, action === 'branch' ? 'The changes are committed to a new branch. Your working folder is not touched.' : 'Only the branch created by this task is deleted. Your working folder is not touched.'),
+      h('div', { class: 'actions' }, cancel, button(label, () => { dialog.close(); submit(action, view); }, { class: 'primary' }))), { initialFocus: cancel });
   };
-  const notices = (items, label) => entries(items).map(item => h('p', {}, h('strong', {}, `${label}: `), item.message,
+  const notices = (items, label) => entries(items).filter(item => item.code !== 'saved-files').map(item => h('p', {}, h('strong', {}, `${label}: `), item.message,
     ctx.advanced && h('code', {}, ` (${item.code})`)));
-  return block('Apply changes', h('div', { class: 'stack' },
-    facts([['Repository', view.repo], ['Branch', view.branch ?? (view.repo ? 'Not recorded / detached' : '—')],
+  const current = typeof view.currentBranch === 'string' && /^[a-zA-Z0-9_./-]+$/.test(view.currentBranch) && !view.currentBranch.startsWith('-') ? view.currentBranch : 'HEAD';
+  return block('Create a branch', h('div', { class: 'stack' },
+    h('p', {}, 'The changes are committed to a new branch. Your working folder is not touched.'),
+    facts([['Repository', view.repo], ['Base commit', view.baseCommit], ['Branch', view.branch],
       ['Changes', `${num(files.length)} files · +${num(files.reduce((sum, file) => sum + file.added, 0))} / −${num(files.reduce((sum, file) => sum + file.removed, 0))}`],
+      ...(ctx.advanced && view.commit ? [['Commit', h('code', {}, view.commit)]] : []),
       ...(ctx.advanced && view.patchHash ? [['Patch hash', h('code', {}, view.patchHash)]] : [])]),
-    h('p', {}, view.sourceBranch ? `Source branch: ${view.sourceBranch}` : 'Source branch not recorded'),
     notices(view.warnings, 'Check'), notices(view.blockers, 'Note'),
     changed && h('p', { role: 'alert' }, 'The patch changed since you looked at it. Refresh and read the new diff.'),
-    detail.patchTruncated && h('div', {}, 'Too large to review here; apply it yourself after reading it',
-      view.repo && command(`git -C ${quote(view.repo)} apply --3way ${quote(detail.patchPath)}`, ctx.toast, 'Apply manually after reading the patch')),
+    detail.patchTruncated && h('p', {}, 'Too large to review here; apply it yourself after reading it'),
     view.state === 'ready' && !changed && !detail.patchTruncated && (reviewed ? h('pre', {}, detail.patch) :
       button('Review the patch', () => { state.reviewed = detail.patchHash; redrawReview(job.id); })),
-    entries(view.conflicts).map(item => h('p', {}, item.path && h('code', {}, item.path, ': '), item.message,
-      item.savedCopy && command(item.savedCopy, ctx.toast, 'Saved copy'))),
-    entries(view.blockers).some(item => item.code === 'dirty') && command('git status --short', ctx.toast, 'Run in the repository to inspect changes'),
-    view.state === 'applied' && h('p', {}, 'Applied. Review and commit it yourself.'),
+    view.state === 'branched' && h('div', { class: 'stack' },
+      command(`git log --stat ${view.branch} -1`, ctx.toast, 'Review the commit'),
+      command(`git diff ${current}...${view.branch}`, ctx.toast, 'Review the changes'),
+      command(`git merge ${view.branch}`, ctx.toast, 'Merge when ready')),
     h('div', { class: 'actions' },
-      view.state === 'ready' && button(applyLabel, confirmApply, { disabled: busy || !reviewed || !view.confirmation }),
-      view.state === 'applied' && button('Undo', () => submit('undo', view), { disabled: busy || !view.canUndo || !view.confirmation }),
-      view.state === 'recovery' && view.canRecover && button('Restore my files', () => submit('recover', view), { disabled: busy || !view.confirmation }))), refreshButton);
+      view.state === 'ready' && button(branchLabel, () => confirmBranch('branch'), { disabled: busy || !reviewed || !view.confirmation }),
+      view.state === 'branched' && button('Delete branch', () => confirmBranch('delete-branch'), { disabled: busy || !view.canDelete || !view.confirmation }))), refreshButton);
 }
 const nextSteps = {
   running: 'Check back when the worker finishes.', waiting: 'The task will start when a worker is available.',
@@ -166,15 +165,12 @@ function overview(job, detail, ctx) {
   const group = jobGroup(job);
   const message = group === 'review' || group === 'finished' ? `${worker(job.provider)} finished the task.`
     : group === 'running' ? `${worker(job.provider)} is working on the task.` : group === 'waiting' ? 'The task is waiting to start.' : `The task did not finish. ${words[job.status] ?? 'No status was recorded.'}`;
-  const canApply = [job.gitTop, detail.patchPath].every(path => typeof path === 'string' && path && !/[\r\n\x00]/.test(path));
-  const quote = path => `'${path.replace(/'/g, "''")}'`;
   return [block('What was asked', first ? h('div', { class: 'stack' }, markdown(first), rest.length && h('details', {}, h('summary', {}, 'Read full brief'), markdown(rest.join('\n\n'))))
     : empty('No brief recorded', 'A task started with a brief shows the request here.')),
   block('What happened', h('div', { class: 'stack' }, h('p', {}, message), detail.result ? markdown(detail.result)
     : empty('No result recorded', 'The worker’s written result appears here when available.'))),
   block('What to do next', h('div', { class: 'stack' }, h('p', {}, nextSteps[group]), (group === 'problems' || group === 'waiting') && h('p', {}, text(job.reason, 'No reason recorded. Check the task details for more information.')),
     id && command(`crew show ${id}`, ctx.toast, 'Inspect this task in the terminal'),
-    group === 'review' && canApply && command(`git -C ${quote(job.gitTop)} apply --3way ${quote(detail.patchPath)}`, ctx.toast, 'Run this after you have reviewed the changes'),
     id && !job.verdict?.result && ['finished', 'review'].includes(group) && command(`crew verdict ${id} -Result accepted`, ctx.toast, 'Record an accepted verdict'))),
   block('Task facts', facts([['Worker', worker(job.provider)], ['Model', modelBadge(job, ctx.advanced)], ['When', when(jobTime(job))], ['Duration', duration(jobDuration(job))],
     ...(ctx.advanced ? [['ID', h('code', {}, text(job.id))], ['Tier', readable(job.tier)], ['Branch', text(job.branch)],
@@ -272,8 +268,8 @@ export function taskPanel(ctx) {
   if (['Overview', 'Changes'].includes(tab) && job && ctx.detail && !['starting', 'running', 'queued', 'lost'].includes(job.status)) {
     if (!drafts.has(id)) drafts.set(id, {});
     const state = drafts.get(id);
-    if (opening && !state.applyView?.conflicts?.length) state.checkedAt = 0;
-    body = [...body, verdictSection(job, ctx, state), job.hasPatch && applySection(job, ctx, state)];
+    if (opening) state.checkedAt = 0;
+    body = [...body, ...entries(detail.savedFiles).map(message => h('p', {}, message)), verdictSection(job, ctx, state), job.hasPatch && applySection(job, ctx, state)];
   }
   return h('aside', { class: `task-panel${ctx.advanced ? ' advanced' : ''}`, 'data-key': 'task-panel', 'aria-label': 'Task details' },
     h('div', { class: 'resize-handle', onpointerdown: resize, 'aria-hidden': 'true' }),

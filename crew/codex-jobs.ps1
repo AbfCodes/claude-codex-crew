@@ -177,8 +177,9 @@ function Remove-OldCrewJobs([int]$Days, [switch]$Preview) {
         foreach ($name in 'apply-journal', 'apply-undo') {
           try { $null = [IO.File]::GetAttributes((Join-Path $folder.FullName $name)) }
           catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { continue }
-          throw "the task still needs its saved files ($name)"
+          throw "An earlier version left saved files in $(Join-Path $folder.FullName $name); nothing will be done with them."
         }
+        if (Get-Item -LiteralPath (Join-Path $folder.FullName 'branch-wt') -Force -ErrorAction SilentlyContinue) { throw 'the private branch worktree still exists' }
       }
       & $checkSaved
       $size = [long](Get-ChildItem -LiteralPath $folder.FullName -Recurse -Force -File | Measure-Object -Property Length -Sum).Sum

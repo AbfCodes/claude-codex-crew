@@ -103,7 +103,7 @@ export const words = {
   critical: 'Critical', warning: 'Warning', info: 'Good to know',
   development: 'Development', staging: 'Staging', production: 'Production', none: 'None', high: 'High', normal: 'Normal', low: 'Low', quiet: 'Quiet', dormant: 'Dormant', active: 'Active',
   'job.requested': 'Task requested', 'job.queued': 'Task queued', 'job.dispatched': 'Task sent to a worker',
-  'job.started': 'Task started', 'job.ended': 'Task ended', 'job.cancelled': 'Task cancelled', 'job.reviewed': 'Task reviewed', 'job.applied': 'Patch action recorded', 'phase.end': 'Step finished'
+    'job.started': 'Task started', 'job.ended': 'Task ended', 'job.cancelled': 'Task cancelled', 'job.reviewed': 'Task reviewed', 'job.branched': 'Branch created', 'job.branch-deleted': 'Branch deleted', 'phase.end': 'Step finished'
 };
 const tierWords = { standard: 'Standard', normal: 'Standard', hard: 'Hard', review: 'Review', bulk: 'Bulk', local: 'Local', 'local-plus': 'Local plus' };
 const effortWords = { medium: 'normal effort', high: 'high effort', xhigh: 'extra high effort', low: 'low effort' };

@@ -57,15 +57,15 @@ function Read-CrewDashboardText([string]$Path, [int]$Limit = 20000, [switch]$Tai
         $preview = [IO.MemoryStream]::new()
         try {
           $buffer = [byte[]]::new(64KB)
-          while (($count = $stream.Read($buffer, 0, $buffer.Length))) {
+          while ($preview.Length -le 5MB -and ($count = $stream.Read($buffer, 0, $buffer.Length))) {
             $digest.AppendData($buffer, 0, $count)
             if ($preview.Length -le 5MB) { $preview.Write($buffer, 0, $count) }
           }
-          $PatchHash.Value = [Convert]::ToHexStringLower($digest.GetHashAndReset())
           if ($preview.Length -gt 5MB) { $Truncated.Value = $true; return '' }
-          $raw = [Text.Encoding]::UTF8.GetString($preview.ToArray())
+          $raw = [Text.UTF8Encoding]::new($false, $true).GetString($preview.ToArray())
           $text = Protect-CrewControlRoomText $raw
           $Truncated.Value = $raw.Length -gt $Limit -or $text.Length -gt $Limit
+          if (-not $Truncated.Value -and $raw -ceq $text) { $PatchHash.Value = [Convert]::ToHexStringLower($digest.GetHashAndReset()) }
           return $text.Substring(0, [Math]::Min($text.Length, $Limit))
         } finally { $digest.Dispose(); $preview.Dispose() }
       }
@@ -129,7 +129,6 @@ function ConvertTo-CrewDashboardJob($Record, [string]$ProjectId, [DateTimeOffset
   if ($job.status -eq 'canceled') { $job.status = 'cancelled' }
   $hasPatch = $ApplyEnabled -and $job.mode -eq 'write' -and $job.status -eq 'done' -and (Test-Path -LiteralPath (Join-Path $Record.dir 'changes.patch'))
   $needsReview = $job.mode -eq 'write' -and $job.status -eq 'done' -and -not $job.cleaned -and (Test-Path -LiteralPath (Join-Path $Record.dir 'changes.patch'))
-  if ($ApplyEnabled -and -not $hasPatch -and $job.mode -eq 'write' -and $job.status -eq 'done') { $hasPatch = Test-Path -LiteralPath (Join-Path $Record.dir 'apply-journal') }
   foreach ($field in 'name', 'reason', 'routingReason') { $job.$field = Protect-CrewControlRoomText $job.$field }
   $extra = @{ projectId = $ProjectId; startTs = $startTs; endTs = $endTs; queuedTs = $Record.telemetry.queuedTs ?? (ConvertTo-CrewAnalyticsTimestamp $Record.queuedAt)
     needsReview = $needsReview; hasPatch = $hasPatch; verdict = $(if ($Record.verdict) { @{ result = $Record.verdict.result; reason = Protect-CrewControlRoomText $Record.verdict.reason
@@ -159,6 +158,10 @@ function Get-CrewDashboardJob([string]$JobId) {
   $patchTruncated = $false
   $patchHash = $null; $patchPath = Join-Path $record.dir 'changes.patch'
   $patch = Read-CrewDashboardText $patchPath -Limit 200000 -Truncated ([ref]$patchTruncated) -PatchHash ([ref]$patchHash)
+  $savedFiles = @(foreach ($name in 'apply-journal', 'apply-undo') {
+    $saved = Join-Path $record.dir $name
+    if (Get-Item -LiteralPath $saved -Force -ErrorAction SilentlyContinue) { "An earlier version left saved files in $saved; nothing will be done with them." }
+  })
   $projectId = $model.jobs[$JobId] ?? 'unassigned'
   $median = if ($statistics.model -and $statistics.tokensPerSec) {
     ((Get-CrewDashboardAnalytics -Since '7d' -ProjectId $projectId).tokensPerSec | Where-Object model -ceq $statistics.model | Select-Object -First 1).median
@@ -166,7 +169,7 @@ function Get-CrewDashboardJob([string]$JobId) {
   $slowCauses = @(Get-CrewSlowCause -Job $statistics -ModelMedian $median -System $analysis.system -Network $analysis.network -Cfg (Read-CrewConfig))
   return @{ job = ConvertTo-CrewDashboardJob -Record $record -ProjectId $projectId -Now ([DateTimeOffset]::Now)
     brief = Read-CrewDashboardText (Join-Path $record.dir 'brief.md'); result = Read-CrewDashboardText (Join-Path $record.dir 'result.md')
-    patch = $patch; patchHash = $patchHash; patchPath = $patchPath; patchTruncated = $patchTruncated; log = Read-CrewDashboardText (Join-Path $record.dir 'log.txt') -Tail
+    patch = $patch; patchHash = $patchHash; patchPath = $patchPath; patchTruncated = $patchTruncated; savedFiles = $savedFiles; log = Read-CrewDashboardText (Join-Path $record.dir 'log.txt') -Tail
     errors = Read-CrewDashboardText (Join-Path $record.dir 'stderr.txt') -Tail; analysis = Protect-CrewControlRoomValue $analysis; slowCauses = $slowCauses }
 }
 
@@ -455,10 +458,10 @@ if ($MyInvocation.InvocationName -ne '.') {
                     $body = @{ job = ConvertTo-CrewDashboardJob -Record $record -ProjectId ($model.jobs[$record.id] ?? 'unassigned') -Now ([DateTimeOffset]::Now) }
                   }
                 } elseif ($jobRoute.action -ceq 'apply' -and -not (Test-CrewApplyEnabled (Read-CrewConfig))) {
-                  $response.StatusCode = 403; $body = @{ error = 'Applying patches from the app is turned off.' }
+                  $response.StatusCode = 403; $body = @{ error = 'Creating branches from the app is turned off.' }
                 } elseif ($jobRoute.action -ceq 'apply') {
                   if ($inputObject.Count -ne 2 -or $inputObject.patchHash -isnot [string] -or $inputObject.patchHash -cnotmatch '\A[0-9a-f]{64}\z' -or
-                      $inputObject.action -isnot [string] -or $inputObject.action -cnotin 'apply', 'undo', 'recover') { throw [ArgumentException]::new() }
+                      $inputObject.action -isnot [string] -or $inputObject.action -cnotin 'branch', 'delete-branch') { throw [ArgumentException]::new() }
                   $confirmation = $request.Headers['X-Crew-Review']
                   $result = Invoke-CrewReviewAction $jobRoute.id $inputObject.action -Hash $inputObject.patchHash -Confirmation $confirmation
                   $response.StatusCode = $result.status; $body = $result.view
@@ -506,7 +509,7 @@ if ($MyInvocation.InvocationName -ne '.') {
             if ($jobId -cnotmatch "\A$jobPattern\z") { throw [ArgumentException]::new() }
             $body = Get-CrewDashboardJob $jobId
           } else { throw [Collections.Generic.KeyNotFoundException]::new() }
-        } catch [UnauthorizedAccessException] { $response.StatusCode = 403; $body = @{ error = 'Applying patches from the app is turned off.' } }
+        } catch [UnauthorizedAccessException] { $response.StatusCode = 403; $body = @{ error = 'Creating branches from the app is turned off.' } }
         catch [Collections.Generic.KeyNotFoundException] { $response.StatusCode = 404; $body = @{ error = 'Not found' } }
         catch [ArgumentException] { $response.StatusCode = 400; $body = @{ error = 'Invalid request' } }
         catch { $response.StatusCode = 500; $body = @{ error = 'Control Room data unavailable' } }

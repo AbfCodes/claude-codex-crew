@@ -12,6 +12,8 @@
 
 ### Changed
 
+- Replace Control Room in-place patch application with confirmed branch creation on the job's base commit in a private worktree. The user's working folder, index and HEAD are left untouched; the app offers review, merge and guarded branch deletion.
+
 - Serve the Control Room from files under a strict content security policy. Its only writes are project details and dismissed alerts.
 - Count an endpoint as reachable when it answers with any HTTP status below 500.
 

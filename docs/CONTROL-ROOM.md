@@ -46,7 +46,7 @@ Name, purpose, owner, technology and colour get defaults from the repository. Yo
 
 **Who did what is visible.** The Tasks page starts with the crew: one card each for Claude, Codex and Local AI with tasks, working time, tokens and how often the work was accepted first time. Claude's tokens are not recorded anywhere, so its card shows reviews and allowance instead of inventing a number.
 
-**You decide, the app carries it out.** The app can record a verdict and, after an explicit confirmation, apply a finished patch to your working folder. It never commits, pushes, runs jobs or changes crew settings. A failed apply restores only files still matching their before or after state, and an applied change can be undone while the files are unchanged.
+**You decide, the app carries it out.** The app can record a verdict and, after explicit confirmation, commit a finished patch to a new branch on its recorded base. It never touches your working folder, index or HEAD, and never pushes, merges, runs jobs or changes crew settings.
 
 ## Addresses
 
@@ -105,7 +105,7 @@ jobIds      [id]     count     sinceTs    dismissed  true | false
 
 ### `GET /api/job?id=<id>`
 
-`{job, brief, result, patch, patchHash, patchPath, patchTruncated, log, errors, analysis, slowCauses}`. `job` is the projected job. Credential values are masked before text is capped: brief and result 20,000 characters, patch 200,000, `log` and `errors` the last 20,000, excluding a partial first line. `patchHash` is the SHA-256 of the same bytes used for the preview. A truncated patch cannot be applied from the panel: it offers a copyable manual command instead. `analysis` is the result of `Get-CrewJobAnalysis` without `job`. 404 for an unknown ID, 400 for a malformed one.
+`{job, brief, result, patch, patchHash, patchPath, patchTruncated, savedFiles, log, errors, analysis, slowCauses}`. `job` is the projected job. Credential values are masked before text is capped: brief and result 20,000 characters, patch 200,000, `log` and `errors` the last 20,000, excluding a partial first line. `patchHash` is the SHA-256 of the exact complete UTF-8 preview bytes, or null when the patch is truncated, redacted or invalid. Such a patch cannot authorize branch creation. `savedFiles` lists notices for legacy saved folders. `analysis` is the result of `Get-CrewJobAnalysis` without `job`. 404 for an unknown ID, 400 for a malformed one.
 
 ### `GET /api/analytics?since=<n>h|<n>d[&project=<id>]`
 
@@ -147,32 +147,33 @@ Body: `{result, reason, testsPassed}`. Same rules and effect as `crew verdict`. 
 
 ### `GET /api/jobs/<id>/apply?patchHash=<preview-hash>`
 
-Applying is off until `"controlRoom": { "applyPatches": true }` is set in crew.json; while off, both apply routes answer 403 and jobs report `hasPatch: false`.
+Branch creation is off until `"controlRoom": { "applyPatches": true }` is set in crew.json; while off, both routes answer 403 and jobs report `hasPatch: false`.
 
-
-Whether the patch can be applied now. Changes no repository files. A ready check requires the hash from the shown preview. When the hashes differ, the panel says "The patch changed since you looked at it" and requires a fresh look. A truncated preview says "Too large to review here; apply it yourself after reading it".
+Checks whether a finished patch can be committed to a new branch on its recorded base. The server checks against a temporary index, never the user's index or working folder. A confirmation requires the hash of the exact, complete UTF-8 preview. Changed hashes require a fresh review. A truncated preview says "Too large to review here; apply it yourself after reading it". If redaction changes any patch text, the server refuses: "This patch contains text that is hidden for safety; review and apply it yourself."
 
 ```
-{state: "ready" | "applied" | "blocked" | "recovery", patchHash, repo, branch, sourceBranch, files: [{path, added, removed}],
- blockers: [{code, message}], warnings: [{code, message}], canUndo, canRecover, confirmation, conflicts: [{path, savedCopy, message}]}
+{state: "ready" | "branched" | "blocked", patchHash, repo, branch, baseCommit, currentBranch, sourceBranch, commit?,
+ files: [{path, oldPath, added, removed}], blockers: [{code, message}], warnings: [{code, message}], canDelete, confirmation}
 ```
 
-Blockers: `not-finished`, `not-a-patch` (not a write job, no patch, empty), `secret`, `repo-missing`, `repo-changed` (unregistered or unsafe path, wrong project or changed repository identity), `busy` (a write-inplace job runs there), `dirty` (a file in the patch has uncommitted changes), `preview-changed`, `too-large`, `recovery`, `does-not-fit`. Warnings: `out-of-scope`, `encoding`, `large-deletes`, `not-reviewed`, `other-branch`, `rejected`.
+Blockers: `not-finished`, `not-a-patch`, `secret`, `redacted`, `repo-missing`, `repo-changed`, `base-missing`, `branch-exists`, `busy`, `preview-changed`, `too-large`, `does-not-fit`, `saved-files`. Warnings: `out-of-scope`, `encoding`, `large-deletes`, `not-reviewed`, `other-branch`, `rejected`, `branch-in-use`, `saved-files`. A branch is `branched` only while it points at the commit recorded for the task and patch. A checked-out branch cannot be deleted by the app.
 
-The recorded repository must be a fully qualified local path registered against that job and its exact project key before the server probes it. On Windows it must be on a fixed drive, not a network or device path. On Unix doubled slashes are refused. Paths must match the Git index and disk spelling exactly, including case and Unicode normalization. Any configured Git filter driver or any filter attribute other than `unspecified` blocks the operation; so do Windows alternate data streams and explicit ACL entries. Checks and actions are limited to 300 affected files, 64 MiB of content (including a conservative allowance for growth), and 20 seconds of work. When a limit or safety check cannot be verified, the app refuses rather than guessing.
+The repository must be a fully qualified local path registered against the exact job and project key before any repository probe. Network and device paths, unsafe patch paths, symlinks, submodules, gitlinks, binary patches, Git attribute changes, filter attributes and unsupported encoding conversions are refused. Git uses argument lists, no prompts, bounded timeouts, disabled hooks and fsmonitor, and disabled configured filter drivers. Checks use a maximum of 300 patch paths, 5 MiB patch bytes, a 200,000-character preview, 64 MiB content budget including the private checkout, at most 10,000 base and patch paths, and 20 seconds of review work plus a bounded cleanup allowance.
 
 ### `POST /api/jobs/<id>/apply`
 
-Body: `{patchHash, action: "apply" | "undo" | "recover"}`. Header: `X-Crew-Review: <confirmation>` from the successful check for that action. The random, single-use confirmation is held in server memory for five minutes, binds the action, patch hash, HEAD, branch, job applied state and journal identity, and is invalidated by a later action on that repository. Missing or stale confirmations are refused; there is no fallback to a previous check. The server repeats every check under repository and registry locks. It runs `git apply` without staging, so the change shows up as ordinary uncommitted edits. Success records `applied: {ts, action, patchHash}` in job.json and a `job.applied` event.
+Body: `{patchHash, action: "branch" | "delete-branch"}`. Header: `X-Crew-Review: <confirmation>` from the successful check for that action. The single-use confirmation expires after five minutes, binds the repository, job, patch hash, base, branch and recorded branch state, and is invalidated by a later repository action. The server repeats its checks under repository and registry locks.
 
-`git apply` checks the whole patch before writing but writes files one at a time, so the app keeps a journal. Before the first repository write it publishes `apply-journal/` under the registry lock, with flushed copies, paths, before/after hashes and which files did not exist. HEAD and branch are read immediately before and after the write; any mismatch fails the action. Failed apply and recovery restore only files whose content and mode match the before or after state; other files stay untouched and are reported with the path of their saved copy. A conflict, incomplete restore, timeout or failed durability check leaves the journal for recovery. After verified success the journal becomes `apply-undo/`, so undo restores the exact original bytes. Restored files are flushed, and affected directories are synced on Unix, before retiring a journal. On Windows restored content is flushed before a write-through replacement. Prune holds the registry lock and skips any run with either saved folder. If a journal is found later (a crash or power cut), the state is `recovery`: nothing else can be applied to that repository until `action: "recover"` completes the restore.
+Creation registers `runs/<id>/branch-wt` detached without checkout, then checks out the base in that private worktree with the filter options resolved for its Git directory, applies the exact patch bytes with `git apply --index --whitespace=nowarn` (no three-way merge), and commits as `<task name> (crew <id>)` with the configured Git identity and signing settings. The committed parent and tree must match the base and a cached application of the reviewed bytes. The private worktree is removed even on failure. A signing failure refuses creation. The app creates `refs/heads/crew/<slug>-<last 4 of id>` atomically only if absent, then records `branched: {ts, branch, commit, patchHash}` and emits `job.branched` with IDs and file count only. No changes are pushed or merged. Delete checks that the branch is not checked out in any worktree and conditionally deletes it only at the recorded commit; success records `branchDeleted` and emits `job.branch-deleted`. The user's working folder, index and HEAD are not touched.
+
+Runs with an earlier `apply-journal` or `apply-undo` are never pruned or used to create branches. The panel reports "An earlier version left saved files in <path>; nothing will be done with them." The app never reads or restores their contents.
 
 ## Phases
 
 | Phase | What | State |
 | --- | --- | --- |
 | 1 | Project model, alerts, app shell, Simple and Advanced, scoped views, task panel, `crew app` and Start menu shortcut | Done |
-| 2 | Crew figures on the Tasks page, verdicts and patch apply from the task panel, live plan usage, desktop notifications for critical alerts, saved views | In progress |
+| 2 | Crew figures on the Tasks page, verdicts and branch creation from the task panel, live plan usage, desktop notifications for critical alerts, saved views | In progress |
 | 3 | Read from the planned SQLite event log, so history scales beyond run folders; task replay and search | After v0.4 |
 | Postponed | Custom dashboards, team sharing, remote workers, automatic dependency detection | Only if people ask |
 
