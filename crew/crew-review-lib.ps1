@@ -215,7 +215,7 @@ function Get-CrewReviewTarget([string]$Folder, [string]$Path, [switch]$Directory
   return $target
 }
 
-function Assert-CrewReviewMetadata([string]$Path) {
+function Assert-CrewReviewEntryState([string]$Path) {
   if (-not $IsWindows) { return }
   if (Get-Item -LiteralPath $Path -Stream * -ErrorAction Stop | Where-Object Stream -cne ':$DATA') { throw [IO.InvalidDataException]::new('A file has alternate data streams that undo cannot restore.') }
   if ((Get-Acl -LiteralPath $Path -ErrorAction Stop).GetAccessRules($true, $false, [Security.Principal.SecurityIdentifier]).Count) { throw [IO.InvalidDataException]::new('A file has explicit access rules that undo cannot restore.') }
@@ -225,7 +225,7 @@ function Get-CrewReviewFile([string]$Path) {
   $attributes = Get-CrewReviewEntry $Path
   if ($null -eq $attributes) { return @{ hash = $null; mode = $null } }
   if ($attributes -band ([IO.FileAttributes]::Directory -bor [IO.FileAttributes]::ReparsePoint)) { throw [IO.IOException]::new() }
-  Assert-CrewReviewMetadata $Path
+  Assert-CrewReviewEntryState $Path
   $stream = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite')
   try {
     if ($stream.Length -gt 64MB) { throw [IO.InvalidDataException]::new('Affected file content exceeds the 64 MiB review budget.') }
@@ -353,7 +353,7 @@ function Assert-CrewReviewInventory([string]$Repo, [string[]]$Paths, [long]$Extr
       $target = Get-CrewReviewTarget $Repo $path
       if ([IO.File]::Exists($target)) {
         $size = [IO.FileInfo]::new($target).Length
-        Assert-CrewReviewMetadata $target
+        Assert-CrewReviewEntryState $target
       }
     } catch [IO.InvalidDataException], [IO.IOException], [UnauthorizedAccessException] {
       if ($null -eq $UnsafePaths) { throw }
@@ -896,7 +896,9 @@ function Assert-CrewReviewCheckout($Check) {
       -not [string]::Equals($branch.text.TrimEnd([char]13, [char]10), [string]$Check.view.branch, [StringComparison]::Ordinal)) { throw [IO.InvalidDataException]::new('The branch or checkout changed.') }
 }
 
-function Invoke-CrewReviewAction([string]$JobId, [string]$Action, [string]$Hash, [string]$Confirmation) {
+function Invoke-CrewReviewAction {
+  [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseDeclaredVarsMoreThanAssignments', 'reviewDeadline', Justification = 'Helpers read the action deadline through dynamic scope.')]
+  param([string]$JobId, [string]$Action, [string]$Hash, [string]$Confirmation)
   $reviewDeadline = [Environment]::TickCount64 + 20000
   $initial = Get-CrewReviewRecord $JobId
   if (-not $initial) { throw [Collections.Generic.KeyNotFoundException]::new() }
