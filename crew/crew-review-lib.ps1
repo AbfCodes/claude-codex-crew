@@ -51,9 +51,7 @@ function Invoke-CrewReviewGit([string]$Folder, [string[]]$Arguments, [byte[]]$Pa
     if ($key -cnotmatch '^filter\.([^\x00-\x1f]+)\.[^.]+$') { throw [IO.InvalidDataException]::new('An unsupported Git filter is configured.') }
     foreach ($setting in 'process', 'clean', 'smudge') { '-c'; "filter.$($Matches[1]).$setting=" }
   })
-  if ($config.code -eq 0) {
-    throw [IO.InvalidDataException]::new('Git filter drivers are configured. Apply this patch manually.')
-  }
+  # Configured drivers (Git LFS is installed globally by Git for Windows) are disabled above for every call; files that use a filter are refused by the attribute check.
   Invoke-CrewReviewGitProcess -Folder $Folder -Arguments ($options + $Arguments) -Patch $Patch -Isolated:$Isolated -BeforeInput $BeforeInput
 }
 
