@@ -14,6 +14,7 @@
 
 ### Changed
 
+- Control Room review fixes: the Crew board lists three waiting tasks per worker and folds the rest away so task lists stay in view; task and Running now tables keep their column names on narrow screens; the not-connected banner is announced and has a **Retry now** button; the browser tab title names the section and project; chart axes no longer repeat the same date or cut two model names to the same text; and category names such as UI keep their capitals.
 - Replace Control Room in-place patch application with confirmed branch creation on the job's base commit in a private worktree. The user's working folder, index and HEAD are left untouched; the app offers review, merge and guarded branch deletion.
 
 - Serve the Control Room from files under a strict content security policy. Its only writes are project details and dismissed alerts.

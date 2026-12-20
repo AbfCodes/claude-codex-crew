@@ -43,7 +43,7 @@ export function viewHome(ctx) {
     ctx.advanced && figures(ctx),
     ctx.advanced && block('Tasks per day', h('div', { class: 'panel' }, dailyChart(list(ctx.analytics?.daily), 7))),
     alerts.length > 0 && block('Needs you', h('div', { class: 'panel rows' }, alerts.slice(0, 5).map(alert => alertRow(alert, ctx))),
-      h('a', { href: ctx.href(ctx.projectId, 'alerts') }, alerts.length > 5 ? `See all ${num(alerts.length)}` : 'Open alerts')),
+      h('a', { href: ctx.href(ctx.projectId, 'alerts') }, alerts.length > 5 ? `See all ${num(alerts.length)} alerts` : 'Open alerts')),
     !ctx.projectId && block('Projects', projects.length ? ctx.advanced ? projectTable(projects, ctx) : h('div', { class: 'grid' }, projects.map(project => projectCard(project, ctx)))
       : empty('No active projects', 'Start a task in a repository to add it here.'), h('a', { href: ctx.href(null, 'projects', { archived: '1' }) }, 'Browse including archived')),
     ...(ctx.project ? dependencies(ctx.project, ctx) : [])].filter(Boolean);

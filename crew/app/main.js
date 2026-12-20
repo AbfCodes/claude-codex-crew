@@ -46,6 +46,7 @@ let jumpPending = false;
 let searchSession = null;
 let jobRequest = null;
 let refreshing = false;
+let retrying = false;
 let lastRefresh = null;
 const feeds = createFeeds();
 const resources = new Map();
@@ -268,10 +269,18 @@ function topbar(ctx) {
     iconButton('settings', 'Settings', event => settings(event.currentTarget), { 'aria-haspopup': 'dialog' }));
 }
 
+async function retryNow() {
+  if (retrying) return;
+  retrying = true;
+  render();
+  try { await pollState(); } finally { retrying = false; render(); }
+}
+
 function connection() {
   if (!failures) return null;
-  return h('p', { class: 'connection', 'data-key': 'connection' }, lastConnected ? `Not connected. Showing data from ${timeLabel(lastConnected, { hour: '2-digit', minute: '2-digit' })}. ` : 'Not connected. ',
-    'Run ', h('code', {}, 'crew app'), ' to reconnect.');
+  return h('div', { class: 'connection', role: 'status', 'data-key': 'connection' }, h('p', {}, lastConnected ? `Not connected. Showing data from ${timeLabel(lastConnected, { hour: '2-digit', minute: '2-digit' })}. ` : 'Not connected. ',
+    'Run ', h('code', {}, 'crew app'), ' to reconnect. This page keeps trying.'),
+  button(retrying ? 'Retrying…' : 'Retry now', retryNow, { disabled: retrying }));
 }
 
 function awayNotice() {
@@ -284,6 +293,7 @@ function awayNotice() {
 
 function render() {
   const ctx = context();
+  document.title = [sectionLabel(ctx.section), ctx.projectId && projectName(ctx.project), 'Crew Control Room'].filter(Boolean).join(' · ');
   const viewId = `${ctx.projectId ?? 'all'}/${ctx.section}`;
   const task = ctx.params.get('task');
   if (task && !previousTask) taskTrigger = document.activeElement;

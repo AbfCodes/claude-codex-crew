@@ -1,6 +1,6 @@
 import { block, button, empty, heading, refreshBar, row, table } from './components.js';
 import { chart } from './charts.js';
-import { duration, finite, h, jobDuration, jobName, jobTime, latency, list, num, pct, phaseName, plainCause, quantile, ratio, readable, text, timeLabel, timestamp, worker } from './lib.js';
+import { duration, finite, h, jobDuration, jobName, jobTime, latency, list, num, pct, phaseName, plainCause, quantile, ratio, readable, shortName, text, timeLabel, timestamp, worker } from './lib.js';
 
 const ranges = [['24h', '24 hours'], ['7d', '7 days'], ['30d', '30 days']];
 const hours = { '24h': 24, '7d': 168, '30d': 720 };
@@ -75,7 +75,7 @@ function advanced(ctx, data, jobs) {
   plot('Recent task phases', chart('Recent task phases', phases.map(task => ({ text: jobName(ctx.jobs.find(job => job.id === task.jobId) ?? { name: task.jobId }), short: text(task.jobId, 'Task').slice(-4) })),
     [...new Set(phases.flatMap(task => Object.keys(task.phases ?? {})))].map(name => ({ label: phaseName(name), values: phases.map(task => task.phases?.[name]) })), { format: duration })),
   plot('Queue wait', timeseries('Queue wait', list(data.queueWait), [['Wait', sample => sample.ms]], { format: duration })),
-  plot('Tokens per second, including prompt', chart('Model throughput', list(data.tokensPerSec).map(item => ({ text: text(item.model), short: text(item.model).slice(0, 11) })),
+  plot('Tokens per second, including prompt', chart('Model throughput', list(data.tokensPerSec).map(item => ({ text: text(item.model), short: shortName(text(item.model)) })),
     [{ label: 'Tokens per second', values: list(data.tokensPerSec).map(item => item.median) }])),
   block('Model scorecard', scorecard(data, jobs)),
   h('h2', { 'data-key': 'shared-heading' }, 'Shared by all projects'),

@@ -98,11 +98,14 @@ class CrewChart extends HTMLElement {
         });
       });
     let lastTick = -Infinity;
+    let lastText;
     const ticks = labels.map((label, index) => {
       const position = pointX(index);
-      if (position - lastTick < 72) return null;
+      const shown = label.short ?? label.text;
+      if (position - lastTick < 72 || (timed && shown === lastText)) return null;
       lastTick = position;
-      return svg('text', { x: Math.min(width - 37, position), y: 166, 'text-anchor': 'middle', class: 'chart-text' }, label.short ?? label.text);
+      lastText = shown;
+      return svg('text', { x: Math.min(width - 37, position), y: 166, 'text-anchor': 'middle', class: 'chart-text' }, shown);
     });
     const directLabels = direct ? series.map(item => ({ label: item.label, index: item.values.findLastIndex(finite), item })).filter(item => item.index >= 0)
       .sort((first, second) => second.item.values[second.index] - first.item.values[first.index]) : [];

@@ -104,9 +104,10 @@ function advanceActivity(now) {
 }
 const alert = (id, projectId, severity, kind, title, detail, label, command = null, jobId = null) =>
   ({ id, projectId, severity, kind, title, detail, action: { label, command }, jobIds: jobId ? [jobId] : [], count: 1, sinceTs: started - 42 * minute, dismissed: false, technical: `${kind}: condition observed in the last sample` });
+const failedIn = projectId => jobs.find(job => job.projectId === projectId && ['failed', 'timeout', 'lost'].includes(job.status))?.id ?? jobs.find(job => job.projectId === projectId)?.id;
 const jobIn = (projectId, status) => jobs.find(job => job.projectId === projectId && (!status || job.status === status))?.id;
 const alerts = blank ? [] : [
-  alert('import', 'sortpilot', 'critical', 'task-failed', 'The import check did not finish', 'The task touched a file outside its brief.', 'Inspect the changes and narrow the brief.', `crew show ${jobIn('sortpilot', 'failed')}`, jobIn('sortpilot', 'failed')),
+  alert('import', 'sortpilot', 'critical', 'task-failed', 'The import check did not finish', 'The task touched a file outside its brief.', 'Inspect the changes and narrow the brief.', `crew show ${failedIn('sortpilot')}`, failedIn('sortpilot')),
   alert('queue', 'ledger', 'warning', 'queue-stuck', 'A billing task is still waiting', 'No worker slot has opened for this task.', 'Check which workers have room.', 'crew jobs', jobIn('ledger')),
   alert('review', 'crochet', 'info', 'review-waiting', 'A patch is ready to review', 'The worker has written up its changes.', 'Open the task and read the result.', null, jobs.find(job => job.projectId === 'crochet' && job.needsReview)?.id),
   alert('disk', null, 'critical', 'computer', 'Worktree storage is nearly full', 'The computer has less than 8 GB free on the work drive.', 'Free some disk space before starting more work.'),

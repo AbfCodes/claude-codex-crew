@@ -97,3 +97,14 @@ test('a superseded request changes nothing', async () => {
   assert.deepEqual(feeds.list()[0], { ...feeds.list()[0], at: null, stale: false });
   assert.equal(outcome.ok, true);
 });
+
+test('chart names keep both ends so models that share a prefix stay distinct', async () => {
+  const { shortName, readable } = await import('../crew/app/lib.js');
+  assert.equal(shortName('gpt-6.2-sol'), 'gpt-6.2-sol');
+  assert.notEqual(shortName('crew-qwen3.5-4b:latest'), shortName('crew-qwen3.5-9b:latest'));
+  assert.ok(shortName('crew-qwen3.5-4b:latest').length <= 11);
+  assert.equal(shortName(null), '');
+  assert.equal(readable('ui'), 'UI');
+  assert.equal(readable('local-plus'), 'Local plus');
+  assert.equal(readable(''), 'Not recorded');
+});
