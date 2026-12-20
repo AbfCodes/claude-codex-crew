@@ -1,4 +1,4 @@
-import { button, chip, empty, facts, heading, search, select } from './components.js';
+import { button, chip, empty, facts, heading, refreshBar, search, select } from './components.js';
 import { duration, eventName, h, list, matches, num, readable, text, timeLabel, when, words } from './lib.js';
 
 function fieldValue(key, value) {
@@ -15,7 +15,7 @@ export function viewEvents(ctx) {
   const type = ctx.params.get('type') ?? '';
   const types = [...new Set(events.map(event => event.type).filter(Boolean))].sort();
   const shown = events.filter(event => (!type || event.type === type) && matches(query, event.type, event.jobId, event.jobName, ctx.byId.get(event.projectId)?.name, JSON.stringify(event)));
-  return [heading('Event log', 'A chronological record of what the crew did.'),
+  return [heading('Event log', 'A chronological record of what the crew did.', refreshBar(ctx)),
     h('div', { class: 'toolbar', 'data-key': 'filters' }, search('Search events', query, input => ctx.set({ q: input }, true)), select('Type', type,
       [['', 'All event types'], ...types.map(key => [key, words[key] ?? readable(key)])], input => ctx.set({ type: input }))),
     ctx.resourceError && h('p', { class: 'connection' }, ctx.resourceError),

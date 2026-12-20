@@ -249,7 +249,7 @@ function analytics(now, since, cutoff, projectId) {
 }
 
 const policy = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-const assets = new Set('index.html styles.css icon.svg manifest.webmanifest main.js lib.js charts.js components.js task-panel.js view-home.js view-tasks.js view-alerts.js view-insights.js view-projects.js view-system.js view-events.js'.split(' '));
+const assets = new Set('index.html styles.css icon.svg manifest.webmanifest main.js lib.js charts.js components.js task-panel.js view-home.js view-tasks.js view-alerts.js view-insights.js view-projects.js view-system.js view-events.js view-running.js running.js telemetry.js'.split(' '));
 const media = { html: 'text/html; charset=utf-8', css: 'text/css; charset=utf-8', svg: 'image/svg+xml', webmanifest: 'application/manifest+json', js: 'text/javascript; charset=utf-8' };
 const json = (response, status, body) => { response.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' }); response.end(JSON.stringify(body)); };
 const fail = (response, status, error) => json(response, status, { error });

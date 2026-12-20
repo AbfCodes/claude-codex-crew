@@ -384,7 +384,7 @@ if ($MyInvocation.InvocationName -ne '.') {
   $ErrorActionPreference = 'Stop'
   $files = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
   $files['/'] = @{ name = 'index.html'; type = 'text/html; charset=utf-8' }
-  foreach ($name in 'main.js', 'lib.js', 'charts.js', 'components.js', 'task-panel.js', 'view-home.js', 'view-tasks.js', 'view-alerts.js', 'view-insights.js', 'view-projects.js', 'view-system.js', 'view-events.js') {
+  foreach ($name in 'main.js', 'lib.js', 'charts.js', 'components.js', 'task-panel.js', 'view-home.js', 'view-tasks.js', 'view-alerts.js', 'view-insights.js', 'view-projects.js', 'view-system.js', 'view-events.js', 'view-running.js', 'running.js', 'telemetry.js') {
     $files["/app/$name"] = @{ name = $name; type = 'text/javascript; charset=utf-8' }
   }
   $files['/app/styles.css'] = @{ name = 'styles.css'; type = 'text/css; charset=utf-8' }

@@ -83,6 +83,7 @@ const paths = {
   alerts: 'M8 2l7 12H1z M8 6v3m0 2v1', insights: 'M2 2v12h12M5 11V8m4 3V5m4 6V3',
   projects: 'M2 4h5l2 2h5v7H2z', system: 'M2 3h12v8H2z M5 14h6m-3-3v3',
   events: 'M3 2h10v12H3z M5 5h6m-6 3h6m-6 3h4', search: 'M11 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0zm-1 3 4 4',
+  running: 'M1 8h3l2-5 3 10 2-5h4', refresh: 'M13 3v4H9 M13 7A5 5 0 1 0 12 11',
   menu: 'M2 4h12M2 8h12M2 12h12', settings: 'M2 4h12m-12 4h12m-12 4h12M5 2v4m6 0v4m-5 0v4',
   down: 'M4 6l4 4 4-4', close: 'M4 4l8 8m0-8-8 8', back: 'M10 3L5 8l5 5', next: 'M6 3l5 5-5 5',
   good: 'M3 8l3 3 7-7', critical: 'M5 1h6l4 4v6l-4 4H5l-4-4V5z M8 4v5m0 2v1',
@@ -91,7 +92,7 @@ const paths = {
 };
 export const icon = name => h('svg:svg', { viewBox: '0 0 16 16', width: 16, height: 16, 'aria-hidden': 'true' },
   h('svg:path', { d: paths[name] ?? paths.info, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
-export const sections = { home: 'Home', tasks: 'Tasks', alerts: 'Alerts', insights: 'Insights', projects: 'Projects', system: 'System', events: 'Event log' };
+export const sections = { home: 'Home', running: 'Running now', tasks: 'Tasks', alerts: 'Alerts', insights: 'Insights', projects: 'Projects', system: 'System', events: 'Event log' };
 export const colors = ['blue', 'orange', 'aqua', 'yellow', 'magenta', 'green', 'violet', 'red'];
 export const workers = { claude: 'Claude', codex: 'Codex', ollama: 'Local AI', local: 'Local AI' };
 export const worker = value => workers[value] ?? 'Worker not recorded';

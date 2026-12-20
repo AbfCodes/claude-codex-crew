@@ -1,7 +1,7 @@
 # End-to-end tests for the crew scripts. Use run.sh or run.ps1 to set up an isolated home folder.
 param([string]$Pkg)
 $ErrorActionPreference = 'Continue'
-$expectedChecks = if ($IsWindows) { 332 } else { 328 }
+$expectedChecks = if ($IsWindows) { 333 } else { 329 }
 $pass = 0; $fail = 0
 $checksRun = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
@@ -1290,7 +1290,8 @@ try {
     Check 'a foreign Host cannot read dashboard state' ($foreignHost.StatusCode -in 400, 403, 404) "$($foreignHost.StatusCode)"
     Check 'dashboard serves a strict content security policy' (($html.Headers['Content-Security-Policy'] -join '') -ceq "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
     $unlisted = Invoke-WebRequest -Uri "$dashboardUrl/app/unknown.js" -SkipHttpErrorCheck @dashboardWeb
-    Check 'dashboard rejects unlisted assets' ($unlisted.StatusCode -eq 404)
+    $modules = 'view-running.js', 'running.js', 'telemetry.js' | ForEach-Object { (Invoke-WebRequest -Uri "$dashboardUrl/app/$_" -SkipHttpErrorCheck @dashboardWeb).StatusCode }
+    Check 'dashboard rejects unlisted assets and serves the running and telemetry modules' ($unlisted.StatusCode -eq 404 -and ($modules -ne 200).Count -eq 0) "$modules"
     $postUri = "$dashboardUrl/api/alerts/dismiss"
     $appHeaders = @{ 'X-Crew-App' = '1'; Origin = $dashboardUrl }
     $refreshUri = "$dashboardUrl/api/usage/refresh"
@@ -1895,6 +1896,9 @@ Check 'uninstall removes rules and files' (((Get-Content (Join-Path $claudeDir '
 if ($IsWindows) { Check 'uninstall removes the installed crew command' (-not (Test-Path -LiteralPath $shim)) $un }
 
 }
+
+$appTests = node --test (Join-Path (Split-Path $PSScriptRoot) 'tests/app.test.mjs') 2>&1 | Out-String
+Check 'Control Room running-task and refresh logic tests pass' ($LASTEXITCODE -eq 0) $appTests
 
 Write-Output "CHECKS: $checksRun of $expectedChecks"
 if ($checksRun -ne $expectedChecks) {

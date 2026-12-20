@@ -8,8 +8,10 @@ import { viewProjects } from './view-projects.js';
 import { allowanceLeft, viewSystem } from './view-system.js';
 import { viewEvents } from './view-events.js';
 import { taskPanel } from './task-panel.js';
+import { viewRunning } from './view-running.js';
+import { createFeeds, refreshAll as refreshFeeds } from './telemetry.js';
 
-const views = { home: viewHome, tasks: viewTasks, alerts: viewAlerts, insights: viewInsights, projects: viewProjects, system: viewSystem, events: viewEvents };
+const views = { home: viewHome, running: viewRunning, tasks: viewTasks, alerts: viewAlerts, insights: viewInsights, projects: viewProjects, system: viewSystem, events: viewEvents };
 const app = document.querySelector('#app');
 const layers = document.querySelector('#layers');
 const toasts = document.querySelector('#toasts');
@@ -43,6 +45,9 @@ let jumpTimer;
 let jumpPending = false;
 let searchSession = null;
 let jobRequest = null;
+let refreshing = false;
+let lastRefresh = null;
+const feeds = createFeeds();
 const resources = new Map();
 const previousTaskAnalytics = new Map();
 const details = new Map();
@@ -154,6 +159,7 @@ function context() {
     jobs: scope(allJobs), alerts: params.get('computer') === '1' && !projectId && section === 'alerts' ? allAlerts.filter(alert => !alert.projectId) : scope(allAlerts),
     duplicate: project => (nameCounts.get(projectName(project).toLocaleLowerCase()) ?? 0) > 1,
     range: range(), analytics, events: resource?.data, resourceError: resource?.error, detail: detail?.data, detailError: detail?.error,
+    telemetry: { refreshing, lastRefresh, feeds: feeds.list() }, refreshAll, rerender: render,
     href, projectHref: scopeHref, taskHref: id => { const next = new URLSearchParams(params); next.set('task', id); next.delete('tab'); next.delete('log'); return href(projectId, section, next); },
     set, closeTask, toast, saveProject, dismiss, layers, refreshUsage, usageRefreshing: usageRequest || state.usageRefreshing };
 }
@@ -182,14 +188,14 @@ function palette() {
     content: [jobName(job), h('small', {}, ' · ', projectName(ctx.byId.get(job.projectId))), h('code', {}, job.id)],
     run: () => job.projectId === route.projectId || !route.projectId ? set({ task: job.id, tab: null, log: null }) : navigate(href(job.projectId, route.section, { task: job.id })) }));
   const actions = [{ label: `Switch to ${advanced ? 'Simple' : 'Advanced'}`, run: () => setMode(!advanced) },
-    ...['system', 'light', 'dark'].map(mode => ({ label: `Use ${mode} theme`, run: () => setTheme(mode) })), { label: 'Refresh now', run: refresh }];
+    ...['system', 'light', 'dark'].map(mode => ({ label: `Use ${mode} theme`, run: () => setTheme(mode) })), { label: 'Refresh all telemetry', run: refreshAll }];
   picker(layers, 'Search or jump to', [{ label: 'Projects', items: projectChoices }, { label: 'Sections', items: sectionChoices },
     { label: 'Tasks', items: tasks }, { label: 'Actions', items: actions }]);
 }
 
 function shortcuts() {
   layer(layers, 'Keyboard shortcuts', h('dl', { class: 'dialog-body shortcut-list' }, [
-    ['Ctrl K or /', 'Search or jump to'], ['g then h / t / a', 'Home / Tasks / Alerts'], ['g then i / p / s', 'Insights / Projects / System'],
+    ['Ctrl K or /', 'Search or jump to'], ['g then h / t / a', 'Home / Tasks / Alerts'], ['g then i / p / s / r', 'Insights / Projects / System / Running now'],
     ['[', 'Toggle sidebar'], ['Esc', 'Close the top layer'], ['?', 'Show keyboard shortcuts']].map(([key, label]) => h('div', {}, h('dt', {}, h('kbd', {}, key)), h('dd', {}, label)))));
 }
 
@@ -310,11 +316,12 @@ async function pollState() {
   const sequence = ++stateRequest;
   try {
     const result = await request('/api/state');
-    if (sequence !== stateRequest) return;
+    if (sequence !== stateRequest) return null;
     const previous = new Map(list(state.jobs).map(job => [job.id, job.status]));
     state = result ?? {};
     lastConnected = Date.now();
     failures = 0;
+    feeds.succeeded('state', lastConnected);
     for (const [id, stamp] of observedLoss) if (stamp <= lastConnected - 600000) observedLoss.delete(id);
     for (const job of list(state.jobs)) {
       if (job.status === 'lost' && !job.ended && activeTask(previous.get(job.id))) observedLoss.set(job.id, lastConnected);
@@ -333,8 +340,9 @@ async function pollState() {
       awaySnapshot = null;
     }
   } catch {
-    if (sequence !== stateRequest) return;
+    if (sequence !== stateRequest) return null;
     failures++;
+    feeds.failed('state');
   }
   render();
   liveFade?.cancel();
@@ -343,6 +351,7 @@ async function pollState() {
   }
   if (!failures && !document.hidden) loadDetail();
   scheduleState();
+  return !failures;
 }
 
 const range = () => {
@@ -351,29 +360,40 @@ const range = () => {
   if (route.section === 'tasks' && since === 'today') return `${Math.max(1, Math.ceil((Date.now() - new Date().setHours(0, 0, 0, 0)) / 3600000))}h`;
   return ['7d', '30d'].includes(since) || (route.section !== 'tasks' && since === '24h') ? since : '7d';
 };
-function resourcePath() {
-  const { section, projectId, params } = route;
-  const query = new URLSearchParams({ since: section === 'insights' || section === 'tasks' ? range() : section === 'events' ? '30d' : '7d' });
-  if (projectId) query.set('project', projectId);
-  if (section === 'events') {
-    query.set('limit', Math.max(1, Math.min(1000, Number(params.get('eventLimit')) || 300)));
-    return `/api/events?${query}`;
-  }
-  if (section === 'insights' || section === 'tasks' || (section === 'home' && advanced)) return `/api/analytics?${query}`;
-  return '';
+function analyticsPath() {
+  const query = new URLSearchParams({ since: route.section === 'insights' || route.section === 'tasks' ? range() : '7d' });
+  if (route.projectId) query.set('project', route.projectId);
+  return `/api/analytics?${query}`;
 }
 
-async function loadResource() {
-  const path = resourcePath();
-  if (!path || document.hidden) return;
+function eventsPath() {
+  const query = new URLSearchParams({ since: '30d' });
+  if (route.projectId) query.set('project', route.projectId);
+  query.set('limit', Math.max(1, Math.min(1000, Number(route.params.get('eventLimit')) || 300)));
+  return `/api/events?${query}`;
+}
+
+function resourcePath() {
+  const { section } = route;
+  if (section === 'events') return eventsPath();
+  return section === 'insights' || section === 'tasks' || (section === 'home' && advanced) ? analyticsPath() : '';
+}
+
+// Resolves true when the data was updated, false when the request failed (the last data is kept) and null when a newer request replaced it.
+async function loadResource(path = resourcePath(), force = false) {
+  if (!path || (document.hidden && !force)) return null;
   const started = { data: resources.get(path)?.data };
   resources.set(path, started);
+  const feed = path.startsWith('/api/events') ? 'events' : 'analytics';
   let result;
   try { result = { data: await request(path) }; }
   catch { result = { ...started, error: 'Could not refresh this view. Check the connection or refresh now.' }; }
-  if (resources.get(path) !== started) return;
+  if (resources.get(path) !== started) return null;
   resources.set(path, result);
+  if (result.error) feeds.failed(feed);
+  else feeds.succeeded(feed);
   if (path === resourcePath()) render();
+  return !result.error;
 }
 
 function scheduleResource(force = false) {
@@ -408,7 +428,22 @@ async function loadDetail(force = false, opening = false) {
   if (route.params.get('task') === id) render();
 }
 
-function refresh() { pollState(); scheduleResource(true); loadDetail(true); }
+// Reads every telemetry feed again. Only GET requests, so running tasks are not touched.
+async function refreshAll() {
+  if (refreshing) return;
+  refreshing = true;
+  render();
+  let outcome;
+  try {
+    outcome = await refreshFeeds(feeds, { state: pollState, analytics: () => loadResource(analyticsPath(), true), events: () => loadResource(eventsPath(), true) });
+    if (outcome.ok) lastRefresh = outcome.at;
+    if (route.params.get('task')) await loadDetail(true);
+  } finally {
+    refreshing = false;
+    render();
+  }
+  toast(outcome.ok ? 'Everything is up to date' : `Could not update ${outcome.stale.length} of ${feeds.list().length} sections. They show their last data.`);
+}
 
 async function refreshUsage() {
   if (usageRequest || state.usageRefreshing) return;
@@ -489,7 +524,7 @@ document.addEventListener('keydown', event => {
     jumpTimer = setTimeout(() => { jumpPending = false; }, 850);
   } else if (jumpPending) {
     jumpPending = false;
-    const next = { h: 'home', t: 'tasks', a: 'alerts', i: 'insights', p: 'projects', s: 'system' }[event.key];
+    const next = { h: 'home', r: 'running', t: 'tasks', a: 'alerts', i: 'insights', p: 'projects', s: 'system' }[event.key];
     if (next) { event.preventDefault(); navigate(href(route.projectId, next)); }
   }
 });

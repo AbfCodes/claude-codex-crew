@@ -206,3 +206,17 @@ export function menu(root, title, choices, anchor) {
     run();
   }))), { anchor, className: 'menu-layer' });
 }
+
+// One button that reloads every telemetry feed, with its progress and any section that kept old data.
+export function refreshBar(ctx) {
+  const { refreshing, lastRefresh, feeds } = ctx.telemetry;
+  const stale = feeds.filter(feed => feed.stale);
+  const clock = { hour: '2-digit', minute: '2-digit', second: '2-digit' };
+  return h('div', { class: 'refresh-bar', 'data-key': 'refresh-bar' },
+    button([icon('refresh'), h('span', {}, refreshing ? 'Refreshing…' : 'Refresh all')], ctx.refreshAll,
+      { class: 'refresh-all', disabled: refreshing, 'aria-busy': String(refreshing) }),
+    h('small', { class: 'muted', role: 'status' }, refreshing ? 'Updating every section…'
+      : lastRefresh ? `Last successful refresh ${timeLabel(lastRefresh, clock)}` : 'Not refreshed yet'),
+    stale.length > 0 && h('ul', { class: 'stale-list' }, stale.map(feed => h('li', { 'data-key': feed.id }, pill('warning', 'Stale'),
+      h('span', {}, `${feed.label}: ${feed.at ? `showing data from ${timeLabel(feed.at, clock)}` : 'no data yet'}`)))));
+}

@@ -1,4 +1,4 @@
-import { block, button, empty, facts, heading, pill, row, table } from './components.js';
+import { block, button, empty, facts, heading, pill, refreshBar, row, table } from './components.js';
 import { entries, finite, h, list, modeWords, num, pct, ratio, readable, text, usageAge, when, worker } from './lib.js';
 
 // The window that runs out first is the one that matters.
@@ -43,7 +43,7 @@ export function viewSystem(ctx) {
   const limits = state.limits;
   const dispatcher = state.dispatcher?.running;
   const heartbeat = state.heartbeat;
-  return [heading('System', 'Shared by all projects'),
+  return [heading('System', 'Shared by all projects', refreshBar(ctx)),
     block('Workers', h('div', { class: 'grid' }, ['claude', 'codex', 'ollama'].map(key => workerCard(key, state))),
       button(ctx.usageRefreshing ? 'Refreshing…' : 'Refresh now', ctx.refreshUsage,
         { class: 'usage-refresh', disabled: ctx.usageRefreshing, 'aria-busy': String(Boolean(ctx.usageRefreshing)) })),

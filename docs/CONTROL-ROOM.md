@@ -26,6 +26,7 @@ The Control Room is the crew's telemetry app. This document records what was wro
 | Language | Task, worker, "Couldn't start" | The same, plus tier, model, mode, IDs |
 | Home | One-sentence status, live Crew board, what needs you, project cards | Adds chip IDs and tiers, key numbers, throughput chart, project table |
 | Tasks | Live Crew board, shared range, status tabs, model and effort badges, and Worker, Model and Effort filters | Adds chip IDs and tiers, sortable columns, ID copy and Tier, Category and Session filters |
+| Running now | Every running task grouped by project, with project and model filters, per-project counts and fold-away lists | The same, with effort in the model badge |
 | Task | The story: asked, happened, what to do next | Adds timeline, patch, logs, raw record |
 | Insights | Three plain findings with one chart each | Every chart, slow-job causes, model scorecard |
 | Extra places | None | Event log |
@@ -48,9 +49,13 @@ Name, purpose, owner, technology and colour get defaults from the repository. Yo
 
 **You decide, the app carries it out.** The app can record a verdict and, after explicit confirmation, commit a finished patch to a new branch on its recorded base. It never touches your working folder, index or HEAD, and never pushes, merges, runs jobs or changes crew settings.
 
+**One refresh for all telemetry.** Insights, System, Event log and Running now each have a **Refresh all** button. It reads `/api/state`, `/api/analytics` and `/api/events` once, at the same time, with GET requests only, so running tasks are untouched. A section whose request fails keeps its last data and is marked **Stale** with the time of that data. The last time every section updated is shown next to the button.
+
+**Running now** is read-only. It lists tasks whose status is `starting` or `running` from `/api/state`, grouped by project. A task with no project, or a project the app does not know, appears under **No project assigned**. Projects with nothing running show **No active tasks** until a filter is set. Filters are the `project` and `model` address parameters. A finished task leaves the list the next time state arrives.
+
 ## Addresses
 
-`#/<scope>/<section>[?task=<id>&…]`, where scope is `all` or `p/<projectId>`, and section is one of `home`, `tasks`, `alerts`, `insights`, `projects`, `system`, `events` (Advanced). `?task=` opens the task panel over any section. Filters live in the query too, so Back, reload and sharing a link on this computer all work.
+`#/<scope>/<section>[?task=<id>&…]`, where scope is `all` or `p/<projectId>`, and section is one of `home`, `running`, `tasks`, `alerts`, `insights`, `projects`, `system`, `events` (Advanced). `?task=` opens the task panel over any section. Filters live in the query too, so Back, reload and sharing a link on this computer all work.
 
 ## Server contract
 

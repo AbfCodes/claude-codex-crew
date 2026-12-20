@@ -4,6 +4,8 @@
 
 ### Added
 
+- Add **Refresh all** to Insights, System, Event log and Running now. One click reloads every telemetry feed at once, shows its progress and the last successful refresh, and marks any section it could not update as stale while keeping its last data.
+- Add **Running now**, a read-only view of every running task across all models, grouped by project, with per-project counts, fold-away lists and project and model filters.
 - Rebuild the Control Room as an app with its own window: `crew app` starts it in the background and opens it, `crew app -Stop` stops it, and the Windows installer adds a Start menu shortcut.
 - Organise work by project. Clones and worktrees of one repository are one project, with a name, purpose, owner, environment, priority, health and dependencies that you can edit in the app or share in the `project` block of `.crew.json`.
 - Add Simple and Advanced modes, alerts with a next step, a task panel with timeline, changes and logs, an event log, a project switcher and a command palette.
