@@ -196,7 +196,7 @@ function palette() {
 
 function shortcuts() {
   layer(layers, 'Keyboard shortcuts', h('dl', { class: 'dialog-body shortcut-list' }, [
-    ['Ctrl K or /', 'Search or jump to'], ['g then h / t / a', 'Home / Tasks / Alerts'], ['g then i / p / s / r', 'Insights / Projects / System / Running now'],
+    ['Ctrl K or /', 'Search or jump to'], ['g then h / t / a', 'Home / Tasks / Alerts'], ['g then i / p / s / r', 'Insights / Projects / System / Running now'], ['g then e', 'Event log (Advanced)'],
     ['[', 'Toggle sidebar'], ['Esc', 'Close the top layer'], ['?', 'Show keyboard shortcuts']].map(([key, label]) => h('div', {}, h('dt', {}, h('kbd', {}, key)), h('dd', {}, label)))));
 }
 
@@ -534,7 +534,7 @@ document.addEventListener('keydown', event => {
     jumpTimer = setTimeout(() => { jumpPending = false; }, 850);
   } else if (jumpPending) {
     jumpPending = false;
-    const next = { h: 'home', r: 'running', t: 'tasks', a: 'alerts', i: 'insights', p: 'projects', s: 'system' }[event.key];
+    const next = { h: 'home', r: 'running', t: 'tasks', a: 'alerts', i: 'insights', p: 'projects', s: 'system', e: advanced ? 'events' : null }[event.key];
     if (next) { event.preventDefault(); navigate(href(route.projectId, next)); }
   }
 });

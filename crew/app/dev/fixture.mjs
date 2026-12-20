@@ -279,9 +279,17 @@ function projectUpdate(project, body) {
   return changes;
 }
 
+// Review and apply stand-ins, held in memory so the verdict form and the branch flow can be walked through without a repository.
+const patchHash = 'f'.repeat(64);
+const branches = new Set();
+const applyView = job => ({ state: branches.has(job.id) ? 'branched' : 'ready', repo: job.gitTop, baseCommit: '4f79799', branch: `crew/${job.id}`, patchHash,
+  commit: branches.has(job.id) ? '8c1e2a7' : null, canDelete: branches.has(job.id), currentBranch: 'main', confirmation: 'fixture-confirmation', warnings: [], blockers: [],
+  files: job.filesChanged.map(path => ({ path, added: 4, removed: 1 })) });
+
 async function post(request, response, path) {
   const match = /^\/api\/projects\/([^/]+)$/.exec(path);
-  if (!match && !['/api/alerts/dismiss', '/api/usage/refresh'].includes(path)) return fail(response, 405, 'POST is not supported here.');
+  const review = /^\/api\/jobs\/([^/]+)\/(verdict|apply)$/.exec(path);
+  if (!match && !review && !['/api/alerts/dismiss', '/api/usage/refresh'].includes(path)) return fail(response, 405, 'POST is not supported here.');
   if (request.headers.origin !== `http://${request.headers.host}` || request.headers['x-crew-app'] !== '1') return fail(response, 403, 'Origin or app header not allowed.');
   if (!/^application\/json(?:\s*;|\s*$)/i.test(request.headers['content-type'] ?? '')) return fail(response, 415, 'Expected JSON.');
   const cap = 16 * 1024;
@@ -300,6 +308,19 @@ async function post(request, response, path) {
     usageRefreshedAt = usageRefreshUntil;
     usageRefreshUntil = now + 1800;
     return json(response, 200, { started: true });
+  }
+  if (review) {
+    const job = jobIndex.get(decodeURIComponent(review[1]));
+    if (!job) return fail(response, 404, 'Unknown task.');
+    if (review[2] === 'verdict') {
+      if (!['accepted', 'accepted-with-fixes', 'rejected'].includes(body.result)) return fail(response, 400, 'Choose a verdict.');
+      job.verdict = { result: body.result, reason: String(body.reason ?? ''), testsPassed: body.testsPassed === true, ts: Date.now() };
+      job.needsReview = false;
+      return json(response, 200, { job });
+    }
+    if (body.patchHash !== patchHash || request.headers['x-crew-review'] !== 'fixture-confirmation') return fail(response, 409, 'The patch changed. Refresh and read the new diff.');
+    if (body.action === 'branch') branches.add(job.id); else branches.delete(job.id);
+    return json(response, 200, applyView(job));
   }
   if (match) {
     const project = projects.get(decodeURIComponent(match[1]));
@@ -351,7 +372,7 @@ async function serve(request, response) {
       return { provider, slots: capacity, running: active.filter(job => job.status === 'running').map(job => job.id),
         starting: active.filter(job => job.status === 'starting').map(job => job.id), queued };
     });
-    const projected = job => ['running', 'starting'].includes(job.status) ? { ...job, durationSec: Math.floor((now - job.startTs) / 1000) } : { ...job, ...queue.get(job.id) };
+    const projected = job => ['running', 'starting'].includes(job.status) ? { ...job, durationSec: Math.floor((now - job.startTs) / 1000) } : { ...job, hasPatch: job.status === 'done' && Boolean(job.patch), ...queue.get(job.id) };
     return json(response, 200, { version: '0.3.1', generated: new Date(now).toISOString(), mode: 'normal', modeReason: 'Plan allowance is available.', usage, usageRefreshing,
       local: { up: !blank, models: blank ? [] : models.slice(-2), tiers: blank ? {} : { local: models[4], 'local-plus': models[5] } },
       dispatcher: { running: !blank, log: blank ? [] : ['[02:51:02] Waiting for a worker slot', '[02:52:29] One slot available'] }, heartbeat: blank ? 'not registered' : 'registered',
@@ -361,11 +382,16 @@ async function serve(request, response) {
       typicalMs: Object.fromEntries(tiers.map(tier => [tier, median(jobs.filter(job => job.tier === tier && job.status === 'done').map(elapsedMs))])),
       detail: detailJob ? { id, job: projected(detailJob), brief: detail(detailJob).brief, result: detail(detailJob).result } : null });
   }
+  const reviewRoute = /^\/api\/jobs\/([^/]+)\/apply$/.exec(path);
+  if (reviewRoute) {
+    const job = jobIndex.get(decodeURIComponent(reviewRoute[1]));
+    return job?.patch ? json(response, 200, applyView(job)) : fail(response, 404, 'Unknown task.');
+  }
   if (path === '/api/job') {
     const id = url.searchParams.get('id') ?? '';
     if (!idPattern.test(id)) return fail(response, 400, 'Malformed task ID.');
     const job = jobIndex.get(id);
-    return job ? json(response, 200, detail(job)) : fail(response, 404, 'Unknown task.');
+    return job ? json(response, 200, { ...detail(job), job: { ...detail(job).job, hasPatch: job.status === 'done' && Boolean(job.patch) }, patchHash: job.patch ? patchHash : null }) : fail(response, 404, 'Unknown task.');
   }
   if (path === '/api/analytics' || path === '/api/events') {
     const since = url.searchParams.get('since') ?? '7d';
