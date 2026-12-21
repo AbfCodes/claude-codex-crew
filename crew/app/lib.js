@@ -116,7 +116,14 @@ export function modelLabel(job, advanced) {
 export const modeWords = { normal: 'Plenty of room', 'claude-saver': 'Saving Claude allowance', 'claude-critical': 'Preserving Claude allowance', 'claude-out': 'Claude allowance used', 'codex-saver': 'Saving Codex allowance', 'codex-out': 'Codex allowance used', 'both-low': 'Both plans are low', 'local-only': 'Using only Local AI', 'unknown-usage': 'Allowance not fully known' };
 export const usageAge = usage => Number.isFinite(usage?.ageMinutes)
   ? `${usage.stale ? 'Old reading,' : 'Updated'} ${num(usage.ageMinutes)} min ago` : 'No reading yet';
-export const readable = value => typeof value === 'string' && value ? value.replace(/[-_.]+/g, ' ').replace(/^./, initial => initial.toUpperCase()) : 'Not recorded';
+const acronyms = new Set(['ui', 'api', 'ci', 'cli', 'sql', 'url']);
+export const readable = value => typeof value === 'string' && value ? value.replace(/[-_.]+/g, ' ').replace(/^./, initial => initial.toUpperCase())
+  .replace(/^\w+$/, word => acronyms.has(word.toLowerCase()) ? word.toUpperCase() : word) : 'Not recorded';
+// Shortens a long name for a chart axis while keeping both ends, so names that share a prefix stay distinct.
+export const shortName = (value, max = 11) => {
+  const name = typeof value === 'string' ? value.replace(/:latest$/, '') : '';
+  return name.length <= max ? name : `${name.slice(0, Math.ceil((max - 1) / 2))}…${name.slice(-Math.floor((max - 1) / 2))}`;
+};
 export const phaseName = name => ({ lock_wait: 'Waiting for access', routing: 'Choosing a worker', model_ensure: 'Preparing the model', prompt_build: 'Preparing the brief', worktree_create: 'Preparing workspace', worker_run: 'Doing the work', collect: 'Collecting results', guard_check: 'Checking the brief’s boundaries', patch_write: 'Writing the patch' })[name] ?? readable(name);
 export const eventName = event => event.type === 'phase.end' && event.name ? `Step finished: ${phaseName(event.name).toLocaleLowerCase()}` : words[event.type] ?? readable(event.type);
 export const list = value => Array.isArray(value) ? value.filter(item => item != null) : [];

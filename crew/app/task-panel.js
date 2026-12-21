@@ -107,8 +107,9 @@ function applySection(job, ctx, state) {
       command(`git log --stat ${view.branch} -1`, ctx.toast, 'Review the commit'),
       command(`git diff ${current}...${view.branch}`, ctx.toast, 'Review the changes'),
       command(`git merge ${view.branch}`, ctx.toast, 'Merge when ready')),
+    view.state === 'ready' && !changed && !detail.patchTruncated && !reviewed && h('p', { class: 'muted', id: 'branch-hint' }, 'Read the patch first. The branch button unlocks once you have opened it.'),
     h('div', { class: 'actions' },
-      view.state === 'ready' && button(branchLabel, () => confirmBranch('branch'), { disabled: busy || !reviewed || !view.confirmation }),
+      view.state === 'ready' && button(branchLabel, () => confirmBranch('branch'), { disabled: busy || !reviewed || !view.confirmation, 'aria-describedby': reviewed ? null : 'branch-hint' }),
       view.state === 'branched' && button('Delete branch', () => confirmBranch('delete-branch'), { disabled: busy || !view.canDelete || !view.confirmation }))), refreshButton);
 }
 const nextSteps = {

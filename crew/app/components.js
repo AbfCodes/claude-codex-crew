@@ -21,8 +21,13 @@ export const empty = (title, description) => h('div', { class: 'empty' }, icon('
 export const block = (title, content, action, key = title) => h('section', { class: 'block', 'data-key': key }, h('div', { class: 'section-heading' }, h('h2', {}, title), action), content);
 export const heading = (title, description, action) => h('header', { class: 'view-heading', 'data-key': 'view-heading' }, h('div', {}, h('h1', {}, title), description && h('p', {}, description)), action);
 export const facts = pairs => h('dl', { class: 'facts' }, pairs.map(([label, value]) => h('div', {}, h('dt', {}, label), h('dd', {}, value ?? '—'))));
-export const table = (headers, rows, label) => h('div', { class: 'table-wrap' }, h('table', { 'aria-label': label },
-  h('thead', {}, h('tr', {}, headers.map(header => h('th', { scope: 'col' }, header)))), h('tbody', {}, rows)));
+// Each cell carries its column name, so the stacked layout on narrow screens can still say what a value is.
+export const table = (headers, rows, label) => {
+  const names = headers.map(header => typeof header === 'string' ? header : header?.textContent?.replace(/\s*[↑↓]$/, '') ?? '');
+  for (const tableRow of rows) tableRow?.querySelectorAll?.(':scope > td').forEach((cell, index) => { if (names[index]) cell.dataset.label = names[index]; });
+  return h('div', { class: 'table-wrap' }, h('table', { 'aria-label': label },
+    h('thead', {}, h('tr', {}, headers.map(header => h('th', { scope: 'col' }, header)))), h('tbody', {}, rows)));
+};
 export const row = (key, cells, selected = false) => h('tr', { 'data-key': key, class: selected ? 'selected' : null }, cells.map(cell => h('td', {}, cell)));
 export const select = (label, value, options, change) => h('label', { class: 'field' }, label,
   h('select', { onchange: event => change(event.currentTarget.value) }, options.map(([id, name]) => h('option', { value: id, selected: id === value }, name))));
@@ -62,6 +67,9 @@ function crewWait(job, now) {
   }
 }
 
+// How many waiting tasks a lane lists before folding the rest away, so the board never pushes the page content out of sight.
+const shownQueue = queued => queued.length > 4 ? 3 : queued.length;
+
 export function crewBoard(ctx) {
   const now = Date.now();
   const pollTime = Date.parse(ctx.state.generated) || now;
@@ -76,6 +84,9 @@ export function crewBoard(ctx) {
       h('div', { class: 'item-meta' }, h('span', {}, `${job.status === 'starting' ? 'Starting · ' : ''}${phaseName(job.phase ?? 'worker_run')}`),
         h('span', { 'data-crew-start': job.startTs, 'data-crew-typical': typical }, crewElapsed(job.startTs, typical, now)))));
   };
+  const waitingTask = job => h('li', { class: 'crew-task', 'data-key': job.id }, h('a', { class: 'crew-task-link', href: ctx.taskHref(job.id) },
+    h('span', { class: 'crew-task-title' }, h('strong', {}, jobName(job)), project(job)),
+    h('small', {}, `#${num(job.queuePosition)} · ${crewWait(job, pollTime)}`)));
   const lanes = list(ctx.state.crew).map(lane => {
     const active = [...lane.running, ...lane.starting].map(id => jobs.get(id)).filter(Boolean);
     const queued = lane.queued.map(id => jobs.get(id)).filter(Boolean);
@@ -88,10 +99,9 @@ export function crewBoard(ctx) {
         Array.from({ length: lane.slots }, (_, index) => h('span', { class: index < used ? 'filled' : null }))),
       `${num(used)} of ${num(lane.slots)} ${lane.slots === 1 ? 'slot' : 'slots'} in use`), h('small', {}, allowance),
       active.length ? h('ul', { class: 'crew-list' }, active.map(task)) : h('p', { class: 'muted' }, 'No active tasks'),
-      h('h4', {}, `Waiting ${num(waiting)}`), queued.length > 0 && h('ol', { class: 'crew-list' }, queued.map(job =>
-        h('li', { class: 'crew-task', 'data-key': job.id }, h('a', { class: 'crew-task-link', href: ctx.taskHref(job.id) },
-          h('span', { class: 'crew-task-title' }, h('strong', {}, jobName(job)), project(job)),
-          h('small', {}, `#${num(job.queuePosition)} · ${crewWait(job, pollTime)}`))))),
+      h('h4', {}, `Waiting ${num(waiting)}`), queued.length > 0 && h('ol', { class: 'crew-list' }, queued.slice(0, shownQueue(queued)).map(waitingTask)),
+      queued.length > shownQueue(queued) && h('details', { class: 'crew-more', 'data-key': `more-${lane.provider}` },
+        h('summary', {}, `Show ${num(queued.length - shownQueue(queued))} more waiting`), h('ol', { class: 'crew-list' }, queued.slice(shownQueue(queued)).map(waitingTask))),
       waiting > queued.length && h('small', {}, `${num(waiting - queued.length)} outside the task window`));
   });
   const reviews = ctx.jobs.filter(job => job.status === 'done' && job.needsReview && !job.verdict).length;

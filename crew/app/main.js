@@ -46,6 +46,7 @@ let jumpPending = false;
 let searchSession = null;
 let jobRequest = null;
 let refreshing = false;
+let retrying = false;
 let lastRefresh = null;
 const feeds = createFeeds();
 const resources = new Map();
@@ -195,7 +196,7 @@ function palette() {
 
 function shortcuts() {
   layer(layers, 'Keyboard shortcuts', h('dl', { class: 'dialog-body shortcut-list' }, [
-    ['Ctrl K or /', 'Search or jump to'], ['g then h / t / a', 'Home / Tasks / Alerts'], ['g then i / p / s / r', 'Insights / Projects / System / Running now'],
+    ['Ctrl K or /', 'Search or jump to'], ['g then h / t / a', 'Home / Tasks / Alerts'], ['g then i / p / s / r', 'Insights / Projects / System / Running now'], ['g then e', 'Event log (Advanced)'],
     ['[', 'Toggle sidebar'], ['Esc', 'Close the top layer'], ['?', 'Show keyboard shortcuts']].map(([key, label]) => h('div', {}, h('dt', {}, h('kbd', {}, key)), h('dd', {}, label)))));
 }
 
@@ -268,10 +269,18 @@ function topbar(ctx) {
     iconButton('settings', 'Settings', event => settings(event.currentTarget), { 'aria-haspopup': 'dialog' }));
 }
 
+async function retryNow() {
+  if (retrying) return;
+  retrying = true;
+  render();
+  try { await pollState(); } finally { retrying = false; render(); }
+}
+
 function connection() {
   if (!failures) return null;
-  return h('p', { class: 'connection', 'data-key': 'connection' }, lastConnected ? `Not connected. Showing data from ${timeLabel(lastConnected, { hour: '2-digit', minute: '2-digit' })}. ` : 'Not connected. ',
-    'Run ', h('code', {}, 'crew app'), ' to reconnect.');
+  return h('div', { class: 'connection', role: 'status', 'data-key': 'connection' }, h('p', {}, lastConnected ? `Not connected. Showing data from ${timeLabel(lastConnected, { hour: '2-digit', minute: '2-digit' })}. ` : 'Not connected. ',
+    'Run ', h('code', {}, 'crew app'), ' to reconnect. This page keeps trying.'),
+  button(retrying ? 'Retrying…' : 'Retry now', retryNow, { disabled: retrying }));
 }
 
 function awayNotice() {
@@ -284,6 +293,7 @@ function awayNotice() {
 
 function render() {
   const ctx = context();
+  document.title = [sectionLabel(ctx.section), ctx.projectId && projectName(ctx.project), 'Crew Control Room'].filter(Boolean).join(' · ');
   const viewId = `${ctx.projectId ?? 'all'}/${ctx.section}`;
   const task = ctx.params.get('task');
   if (task && !previousTask) taskTrigger = document.activeElement;
@@ -524,7 +534,7 @@ document.addEventListener('keydown', event => {
     jumpTimer = setTimeout(() => { jumpPending = false; }, 850);
   } else if (jumpPending) {
     jumpPending = false;
-    const next = { h: 'home', r: 'running', t: 'tasks', a: 'alerts', i: 'insights', p: 'projects', s: 'system' }[event.key];
+    const next = { h: 'home', r: 'running', t: 'tasks', a: 'alerts', i: 'insights', p: 'projects', s: 'system', e: advanced ? 'events' : null }[event.key];
     if (next) { event.preventDefault(); navigate(href(route.projectId, next)); }
   }
 });
