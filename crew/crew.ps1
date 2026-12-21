@@ -6,6 +6,7 @@ $commands = @{
   jobs = 'codex-jobs.ps1'
   run = 'codex-task.ps1'
   show = 'codex-jobs.ps1'
+  cancel = 'codex-jobs.ps1'
   clean = 'codex-jobs.ps1'
   prune = 'codex-jobs.ps1'
   usage = 'crew-usage.ps1'
@@ -22,7 +23,7 @@ if ($Command -eq 'version') {
   exit 0
 }
 if ($Command -and $commands.ContainsKey($Command)) {
-  [object[]]$forward = if ($Command -in 'show', 'clean', 'prune', 'verdict') { @("-$Command") + $args } else { $args }
+  [object[]]$forward = if ($Command -in 'show', 'cancel', 'clean', 'prune', 'verdict') { @("-$Command") + $args } else { $args }
   $pwsh = Join-Path $PSHOME $(if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' })
   & $pwsh -NoProfile -File (Join-Path $PSScriptRoot $commands[$Command]) @forward
   exit $LASTEXITCODE
@@ -35,6 +36,7 @@ Usage: crew <subcommand> [args]
   jobs [-Watch]           List jobs or watch the live board
   run <runner args>       Start or queue a job
   show <id>               Show a job's details
+  cancel <id>             Cancel a queued job
   clean <id|finished>     Clean up job worktrees
   prune [-DryRun]         Prune old finished jobs
   usage [args]            Show usage or update readings and handoffs

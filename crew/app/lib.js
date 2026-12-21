@@ -1,3 +1,14 @@
+export async function requestJobReview(id, action, body, confirmation, previewHash) {
+  const options = { cache: 'no-store', signal: AbortSignal.timeout(60000) };
+  if (body) Object.assign(options, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Crew-App': '1' }, body: JSON.stringify(body) });
+  if (confirmation && body) options.headers['X-Crew-Review'] = confirmation;
+  const query = previewHash ? `?patchHash=${encodeURIComponent(previewHash)}` : '';
+  const response = await fetch(`/api/jobs/${encodeURIComponent(id)}/${action}${query}`, options);
+  const result = await response.json();
+  if (!response.ok && !(response.status === 409 && result.state)) throw new Error(result.error || 'The request did not complete. Check again before retrying.');
+  return { ok: response.ok, result };
+}
+
 export function h(tag, props, ...children) {
   const svg = tag.startsWith('svg:');
   const node = svg ? document.createElementNS('http://www.w3.org/2000/svg', tag.slice(4)) : document.createElement(tag);
@@ -72,6 +83,7 @@ const paths = {
   alerts: 'M8 2l7 12H1z M8 6v3m0 2v1', insights: 'M2 2v12h12M5 11V8m4 3V5m4 6V3',
   projects: 'M2 4h5l2 2h5v7H2z', system: 'M2 3h12v8H2z M5 14h6m-3-3v3',
   events: 'M3 2h10v12H3z M5 5h6m-6 3h6m-6 3h4', search: 'M11 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0zm-1 3 4 4',
+  running: 'M1 8h3l2-5 3 10 2-5h4', refresh: 'M13 3v4H9 M13 7A5 5 0 1 0 12 11',
   menu: 'M2 4h12M2 8h12M2 12h12', settings: 'M2 4h12m-12 4h12m-12 4h12M5 2v4m6 0v4m-5 0v4',
   down: 'M4 6l4 4 4-4', close: 'M4 4l8 8m0-8-8 8', back: 'M10 3L5 8l5 5', next: 'M6 3l5 5-5 5',
   good: 'M3 8l3 3 7-7', critical: 'M5 1h6l4 4v6l-4 4H5l-4-4V5z M8 4v5m0 2v1',
@@ -80,21 +92,30 @@ const paths = {
 };
 export const icon = name => h('svg:svg', { viewBox: '0 0 16 16', width: 16, height: 16, 'aria-hidden': 'true' },
   h('svg:path', { d: paths[name] ?? paths.info, fill: 'none', stroke: 'currentColor', 'stroke-width': 1.5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
-export const sections = { home: 'Home', tasks: 'Tasks', alerts: 'Alerts', insights: 'Insights', projects: 'Projects', system: 'System', events: 'Event log' };
+export const sections = { home: 'Home', running: 'Running now', tasks: 'Tasks', alerts: 'Alerts', insights: 'Insights', projects: 'Projects', system: 'System', events: 'Event log' };
 export const colors = ['blue', 'orange', 'aqua', 'yellow', 'magenta', 'green', 'violet', 'red'];
 export const workers = { claude: 'Claude', codex: 'Codex', ollama: 'Local AI', local: 'Local AI' };
 export const worker = value => workers[value] ?? 'Worker not recorded';
 export const words = {
   starting: 'Starting', running: 'Running', queued: 'Waiting', done: 'Finished', review: 'Ready to review',
   refused: "Couldn't start", lost: 'Stopped unexpectedly', timeout: 'Ran out of time', failed: 'Failed',
-  canceled: 'Canceled', cancelled: 'Canceled', accepted: 'Accepted', 'accepted-with-fixes': 'Accepted with fixes', rejected: 'Sent back',
+  canceled: 'Cancelled', cancelled: 'Cancelled', accepted: 'Accepted', 'accepted-with-fixes': 'Accepted with fixes', rejected: 'Sent back',
   healthy: 'Healthy', attention: 'Needs attention', problem: 'Problem', unknown: 'No recent activity',
   critical: 'Critical', warning: 'Warning', info: 'Good to know',
   development: 'Development', staging: 'Staging', production: 'Production', none: 'None', high: 'High', normal: 'Normal', low: 'Low', quiet: 'Quiet', dormant: 'Dormant', active: 'Active',
   'job.requested': 'Task requested', 'job.queued': 'Task queued', 'job.dispatched': 'Task sent to a worker',
-  'job.started': 'Task started', 'job.ended': 'Task ended', 'job.reviewed': 'Task reviewed', 'phase.end': 'Step finished'
+    'job.started': 'Task started', 'job.ended': 'Task ended', 'job.cancelled': 'Task cancelled', 'job.reviewed': 'Task reviewed', 'job.branched': 'Branch created', 'job.branch-deleted': 'Branch deleted', 'phase.end': 'Step finished'
 };
+const tierWords = { standard: 'Standard', normal: 'Standard', hard: 'Hard', review: 'Review', bulk: 'Bulk', local: 'Local', 'local-plus': 'Local plus' };
+const effortWords = { medium: 'normal effort', high: 'high effort', xhigh: 'extra high effort', low: 'low effort' };
+export function modelLabel(job, advanced) {
+  if (!job.model || !job.effort) return 'Model not recorded';
+  if (advanced) return `${job.model} · ${job.effort}`;
+  return `${Object.hasOwn(tierWords, job.tier) ? tierWords[job.tier] : job.model} · ${Object.hasOwn(effortWords, job.effort) ? effortWords[job.effort] : job.effort}`;
+}
 export const modeWords = { normal: 'Plenty of room', 'claude-saver': 'Saving Claude allowance', 'claude-critical': 'Preserving Claude allowance', 'claude-out': 'Claude allowance used', 'codex-saver': 'Saving Codex allowance', 'codex-out': 'Codex allowance used', 'both-low': 'Both plans are low', 'local-only': 'Using only Local AI', 'unknown-usage': 'Allowance not fully known' };
+export const usageAge = usage => Number.isFinite(usage?.ageMinutes)
+  ? `${usage.stale ? 'Old reading,' : 'Updated'} ${num(usage.ageMinutes)} min ago` : 'No reading yet';
 export const readable = value => typeof value === 'string' && value ? value.replace(/[-_.]+/g, ' ').replace(/^./, initial => initial.toUpperCase()) : 'Not recorded';
 export const phaseName = name => ({ lock_wait: 'Waiting for access', routing: 'Choosing a worker', model_ensure: 'Preparing the model', prompt_build: 'Preparing the brief', worktree_create: 'Preparing workspace', worker_run: 'Doing the work', collect: 'Collecting results', guard_check: 'Checking the brief’s boundaries', patch_write: 'Writing the patch' })[name] ?? readable(name);
 export const eventName = event => event.type === 'phase.end' && event.name ? `Step finished: ${phaseName(event.name).toLocaleLowerCase()}` : words[event.type] ?? readable(event.type);
@@ -119,6 +140,21 @@ export function duration(ms) {
   return hours ? `${num(hours)} h${minutes % 60 ? ` ${num(minutes % 60)} min` : ''}` : `${num(minutes)} min`;
 }
 export const plainCause = cause => text(cause.detail ?? readable(cause.rule)).replace(/\b(\d+(?:\.\d+)?) ms\b/g, (match, ms) => duration(Number(ms)));
+export const activeTask = status => status === 'running' || status === 'starting';
+export const failedTask = status => ['failed', 'timeout', 'lost'].includes(status);
+export const finishedTask = status => status === 'done' || status === 'cancelled' || failedTask(status);
+export function crewElapsed(start, typical, now = Date.now()) {
+  if (!finite(start)) return 'Time not recorded';
+  const elapsed = Math.floor(Math.max(0, now - start) / 1000) * 1000;
+  const label = duration(elapsed);
+  if (!(typical > 0)) return label;
+  if (elapsed <= typical) {
+    const usual = duration(typical);
+    return `${label.endsWith(' min') && usual.endsWith(' min') ? label.slice(0, -4) : label} of ~${usual}`;
+  }
+  const over = duration(elapsed - typical);
+  return `${label}, ${over.endsWith(' min') && label.endsWith(' min') ? over.slice(0, -4) : over} over`;
+}
 export const latency = value => finite(value) && value >= 0 ? `${new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 }).format(value / 1000)} s` : '—';
 export const timestamp = value => finite(value) ? value : typeof value === 'string' && value ? Date.parse(value) : NaN;
 export const timeLabel = (value, options = { dateStyle: 'medium', timeStyle: 'short' }) => {

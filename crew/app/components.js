@@ -1,4 +1,4 @@
-import { colors, countFiles, duration, h, icon, jobDuration, jobName, jobStatus, jobTime, matches, num, projectName, readable, text, tokens, when, words, worker } from './lib.js';
+import { colors, countFiles, crewElapsed, duration, finite, finishedTask, h, icon, jobDuration, jobName, jobStatus, jobTime, list, matches, modelLabel, num, pct, phaseName, projectName, readable, text, timeLabel, timestamp, tokens, when, words, worker } from './lib.js';
 
 export const button = (label, onclick, props = {}) => h('button', { type: 'button', onclick, ...props }, label);
 export const iconButton = (name, label, onclick, props) => button(icon(name), onclick, { class: 'icon-button', title: label, 'aria-label': label, ...props });
@@ -28,20 +28,95 @@ export const select = (label, value, options, change) => h('label', { class: 'fi
   h('select', { onchange: event => change(event.currentTarget.value) }, options.map(([id, name]) => h('option', { value: id, selected: id === value }, name))));
 export const search = (label, value, change) => h('label', { class: 'field search-field' }, h('span', { class: 'sr-only' }, label), icon('search'),
   h('input', { type: 'search', placeholder: label, value, oninput: event => change(event.currentTarget.value) }));
-export function copy(value, toast, label = 'Copy') {
+export function copy(value, toast, label = 'Copy', props = {}, success = 'Copied to clipboard') {
   return button(label, async () => {
-    try { await navigator.clipboard.writeText(value); toast('Copied to clipboard'); }
+    try { await navigator.clipboard.writeText(value); toast(success); }
     catch { toast('Could not copy. Select the text to copy it.'); }
-  });
+  }, props);
 }
 export const command = (value, toast, label) => value && h('div', { class: 'command' }, label && h('span', {}, label), h('code', {}, value), copy(value, toast));
 
+export function modelBadge(job, advanced, activate) {
+  const label = modelLabel(job, advanced);
+  const title = `${job.model || 'Model not recorded'} · ${job.effort || 'Effort not recorded'}`;
+  const accessible = label === title ? title : `${label} (${title})`;
+  const props = { class: 'model-badge', title, 'aria-label': activate ? `Filter by model: ${accessible}` : accessible };
+  return activate ? button(label, activate, props) : h('span', { ...props, role: 'img' }, label);
+}
+
+function crewAllowance(usage) {
+  if (!finite(usage?.weekly)) return 'Allowance not recorded';
+  const reset = timestamp(usage.weeklyResets) > Date.now();
+  return `week ${pct(usage.weekly)} used${reset ? ` · resets ${timeLabel(usage.weeklyResets, { weekday: 'short' })}` : ''}${usage.stale ? ' · reading is old' : ''}`;
+}
+
+function crewWait(job, now) {
+  const eta = job.expectedStartTs;
+  switch (job.waitingFor) {
+    case 'slot': return eta == null ? 'Waiting for a slot' : eta <= now ? 'A slot is free; waiting for dispatch'
+      : `${job.queuePosition === 1 ? 'Next when a slot frees' : 'Waiting for a slot'}, about ${duration(Math.ceil((eta - now) / 60000) * 60000)}`;
+    case 'codex-reset': return eta > now ? `Codex resets at ${timeLabel(eta, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}` : 'Waiting for the Codex reset';
+    case 'local-ai': return 'Local AI is off or not ready';
+    case 'repository': return 'Another task is editing this folder';
+    default: return 'Waiting for the dispatcher';
+  }
+}
+
+export function crewBoard(ctx) {
+  const now = Date.now();
+  const pollTime = Date.parse(ctx.state.generated) || now;
+  const jobs = new Map(ctx.jobs.map(job => [job.id, job]));
+  const link = job => h('a', { href: ctx.taskHref(job.id) }, jobName(job));
+  const project = job => chip(ctx.byId.get(job.projectId));
+  const task = job => {
+    const typical = ctx.state.typicalMs?.[job.tier];
+    return h('li', { class: 'crew-task', 'data-key': job.id }, h('a', { class: 'crew-task-link', href: ctx.taskHref(job.id) },
+      h('span', { class: 'crew-task-title' }, h('strong', {}, jobName(job)), project(job)),
+      h('div', { class: 'item-meta' }, modelBadge(job, ctx.advanced), ctx.advanced && `#${job.id.slice(-4)} · ${readable(job.tier)}`),
+      h('div', { class: 'item-meta' }, h('span', {}, `${job.status === 'starting' ? 'Starting · ' : ''}${phaseName(job.phase ?? 'worker_run')}`),
+        h('span', { 'data-crew-start': job.startTs, 'data-crew-typical': typical }, crewElapsed(job.startTs, typical, now)))));
+  };
+  const lanes = list(ctx.state.crew).map(lane => {
+    const active = [...lane.running, ...lane.starting].map(id => jobs.get(id)).filter(Boolean);
+    const queued = lane.queued.map(id => jobs.get(id)).filter(Boolean);
+    const waiting = ctx.projectId ? queued.length : lane.queued.length;
+    const used = lane.running.length + lane.starting.length;
+    const allowance = lane.provider === 'ollama' ? ctx.state.local?.up ? 'Local AI ready' : 'Local AI is off or not ready' : crewAllowance(ctx.state.usage?.codex);
+    return h('section', { class: 'panel crew-lane', 'data-key': lane.provider },
+      h('h3', {}, worker(lane.provider)),
+      h('div', { class: 'item-meta' }, h('span', { class: 'crew-slots', 'aria-hidden': 'true' },
+        Array.from({ length: lane.slots }, (_, index) => h('span', { class: index < used ? 'filled' : null }))),
+      `${num(used)} of ${num(lane.slots)} ${lane.slots === 1 ? 'slot' : 'slots'} in use`), h('small', {}, allowance),
+      active.length ? h('ul', { class: 'crew-list' }, active.map(task)) : h('p', { class: 'muted' }, 'No active tasks'),
+      h('h4', {}, `Waiting ${num(waiting)}`), queued.length > 0 && h('ol', { class: 'crew-list' }, queued.map(job =>
+        h('li', { class: 'crew-task', 'data-key': job.id }, h('a', { class: 'crew-task-link', href: ctx.taskHref(job.id) },
+          h('span', { class: 'crew-task-title' }, h('strong', {}, jobName(job)), project(job)),
+          h('small', {}, `#${num(job.queuePosition)} · ${crewWait(job, pollTime)}`))))),
+      waiting > queued.length && h('small', {}, `${num(waiting - queued.length)} outside the task window`));
+  });
+  const reviews = ctx.jobs.filter(job => job.status === 'done' && job.needsReview && !job.verdict).length;
+  const recent = ctx.jobs.filter(job => finishedTask(job.status)).map(job => [job, ctx.observedLoss.get(job.id) ?? job.endTs])
+    .filter(([, end]) => finite(end) && end > now - 600000 && end <= now).sort((left, right) => right[1] - left[1]).slice(0, 5);
+  return block('Crew board', [h('div', { class: 'crew-board' }, lanes,
+    h('section', { class: 'panel crew-lane', 'data-key': 'claude' }, h('h3', {}, 'Claude'),
+      h('a', { href: ctx.href(ctx.projectId, 'tasks', { status: 'review', since: 'all' }) }, `Reviewing · ${num(reviews)} awaiting review`),
+      h('small', {}, crewAllowance(ctx.state.usage?.claude)))),
+  recent.length > 0 && block('Just finished', h('ul', { class: 'crew-list crew-recent' }, recent.map(([job, end]) =>
+    h('li', { class: 'crew-task', 'data-key': job.id, 'data-crew-ended': end }, pill(job.status), link(job),
+      h('small', {}, `${worker(job.provider)} · ${duration(jobDuration(job))}`)))))]);
+}
+
 export function taskRow(job, ctx, showProject = !ctx.projectId) {
   const project = ctx.byId.get(job.projectId);
-  return row(job.id, [pill(jobStatus(job)), h('a', { href: ctx.taskHref(job.id) }, jobName(job)),
-    showProject && chip(project, ctx.projectHref(job.projectId, 'home')), worker(job.provider), when(jobTime(job)), duration(jobDuration(job)), num(countFiles(job)),
-    ...(ctx.advanced ? [h('code', {}, text(job.id)), [job.tier, job.model].filter(Boolean).join(' / ') || '—', words[job.verdict?.result] ?? '—', tokens(job.tokens)] : [])
-  ].filter(value => value !== false), ctx.params.get('task') === job.id);
+  const cells = [['status', pill(jobStatus(job))], ['name', h('a', { href: ctx.taskHref(job.id) }, jobName(job))],
+    ...(showProject ? [['project', chip(project, ctx.projectHref(job.projectId, 'home')), projectName(project)]] : []), ['worker', worker(job.provider)],
+    ['model', modelBadge(job, ctx.advanced, job.model ? () => ctx.set({ model: job.model, limit: null }) : null)],
+    ...(ctx.advanced ? [['effort', job.effort || 'Not recorded'], ['tier', readable(job.tier)]] : []),
+    ['when', when(job.endTs ?? job.ended ?? jobTime(job))], ['duration', duration(jobDuration(job))], ['files', num(countFiles(job))],
+    ...(ctx.advanced ? [['tokens', tokens(job.tokens)], ['verdict', words[job.verdict?.result] ?? '—'], ['id', job.id
+      ? copy(job.id, ctx.toast, h('code', {}, job.id.slice(-4)), { title: job.id, 'aria-label': `Copy task ID ${job.id}` }, 'Copied') : '—']] : [])];
+  return h('tr', { 'data-key': job.id, class: ctx.params.get('task') === job.id ? 'selected' : null }, cells.map(([key, value, title]) =>
+    h('td', { 'data-key': key, title: title ?? value.title ?? value.textContent ?? String(value) }, value)));
 }
 
 export function alertRow(alert, ctx) {
@@ -64,7 +139,7 @@ export function alertItem(alert, ctx) {
       alert.id && button(alert.dismissed ? 'Restore' : 'Dismiss', () => ctx.dismiss(alert))));
 }
 
-export function layer(root, title, body, { anchor, className = '' } = {}) {
+export function layer(root, title, body, { anchor, className = '', initialFocus } = {}) {
   const previous = document.activeElement;
   const dialog = h('dialog', { class: `layer ${className}`, 'aria-label': title },
     h('header', { class: 'layer-heading' }, h('h2', {}, title), iconButton('close', 'Close', () => dialog.close())), body);
@@ -78,7 +153,7 @@ export function layer(root, title, body, { anchor, className = '' } = {}) {
     dialog.style.top = `${rect.bottom + 6}px`;
     dialog.classList.add('anchored');
   }
-  (dialog.querySelector('input') ?? dialog.querySelector('button'))?.focus();
+  (initialFocus ?? dialog.querySelector('input') ?? dialog.querySelector('button'))?.focus();
   return dialog;
 }
 
@@ -130,4 +205,18 @@ export function menu(root, title, choices, anchor) {
     event.currentTarget.closest('dialog').close();
     run();
   }))), { anchor, className: 'menu-layer' });
+}
+
+// One button that reloads every telemetry feed, with its progress and any section that kept old data.
+export function refreshBar(ctx) {
+  const { refreshing, lastRefresh, feeds } = ctx.telemetry;
+  const stale = feeds.filter(feed => feed.stale);
+  const clock = { hour: '2-digit', minute: '2-digit', second: '2-digit' };
+  return h('div', { class: 'refresh-bar', 'data-key': 'refresh-bar' },
+    button([icon('refresh'), h('span', {}, refreshing ? 'Refreshing…' : 'Refresh all')], ctx.refreshAll,
+      { class: 'refresh-all', disabled: refreshing, 'aria-busy': String(refreshing) }),
+    h('small', { class: 'muted', role: 'status' }, refreshing ? 'Updating every section…'
+      : lastRefresh ? `Last successful refresh ${timeLabel(lastRefresh, clock)}` : 'Not refreshed yet'),
+    stale.length > 0 && h('ul', { class: 'stale-list' }, stale.map(feed => h('li', { 'data-key': feed.id }, pill('warning', 'Stale'),
+      h('span', {}, `${feed.label}: ${feed.at ? `showing data from ${timeLabel(feed.at, clock)}` : 'no data yet'}`)))));
 }

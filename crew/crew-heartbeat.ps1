@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 $actions = @()
 $removed = @(Remove-CrewStaleLock)
 if ($removed.Count) { $actions += 'removed stale locks: ' + ($removed -join ', ') }
+$null = Start-CrewUsageRefresh
 try {
   if (-not (Test-CrewDispatcherRunning) -and (Read-CrewJobs | Where-Object { $_.status -eq 'queued' } | Select-Object -First 1)) {
     if ((Start-CrewDispatcher -KeepEnvironment) -eq 'started') { $actions += 'started dispatcher' }

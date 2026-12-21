@@ -24,10 +24,12 @@ param(
 
 . (Join-Path $PSScriptRoot 'crew-lib.ps1')
 . (Join-Path $PSScriptRoot 'crew-analyze-lib.ps1')
+. (Join-Path $PSScriptRoot 'crew-review-lib.ps1')
 
 $script:DashboardHeartbeat = 'unknown'
 $script:DashboardHeartbeatChecked = $null
 $script:DashboardBuild = Get-CrewControlRoomBuild
+$script:CrewApplyEnabled = $false
 
 function Get-CrewDashboardHeartbeat {
   if (-not $IsWindows) { return 'unknown' }
@@ -44,12 +46,29 @@ function Get-CrewDashboardHeartbeat {
   return $script:DashboardHeartbeat
 }
 
-function Read-CrewDashboardText([string]$Path, [int]$Limit = 20000, [switch]$Tail, [ref]$Truncated) {
+function Read-CrewDashboardText([string]$Path, [int]$Limit = 20000, [switch]$Tail, [ref]$Truncated, [ref]$PatchHash) {
   $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
   if (-not $item -or $item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return }
   try {
     $stream = [IO.File]::Open($item.FullName, 'Open', 'Read', ('ReadWrite, Delete' -as [IO.FileShare]))
     try {
+      if ($PatchHash) {
+        $digest = [Security.Cryptography.IncrementalHash]::CreateHash('SHA256')
+        $preview = [IO.MemoryStream]::new()
+        try {
+          $buffer = [byte[]]::new(64KB)
+          while ($preview.Length -le 5MB -and ($count = $stream.Read($buffer, 0, $buffer.Length))) {
+            $digest.AppendData($buffer, 0, $count)
+            if ($preview.Length -le 5MB) { $preview.Write($buffer, 0, $count) }
+          }
+          if ($preview.Length -gt 5MB) { $Truncated.Value = $true; return '' }
+          $raw = [Text.UTF8Encoding]::new($false, $true).GetString($preview.ToArray())
+          $text = Protect-CrewControlRoomText $raw
+          $Truncated.Value = $raw.Length -gt $Limit -or $text.Length -gt $Limit
+          if (-not $Truncated.Value -and $raw -ceq $text) { $PatchHash.Value = [Convert]::ToHexStringLower($digest.GetHashAndReset()) }
+          return $text.Substring(0, [Math]::Min($text.Length, $Limit))
+        } finally { $digest.Dispose(); $preview.Dispose() }
+      }
       $reader = [IO.StreamReader]::new($stream)
       try { $text = Protect-CrewControlRoomText $reader.ReadToEnd() } finally { $reader.Dispose() }
       if ($Truncated) { $Truncated.Value = $text.Length -gt $Limit }
@@ -95,7 +114,7 @@ function ConvertTo-CrewComputer($Sample) {
     diskFreeGB = $disk.Minimum; onAC = $Sample.power.onAC; batteryPct = $Sample.power.batteryPct }
 }
 
-function ConvertTo-CrewDashboardJob($Record, [string]$ProjectId, [DateTimeOffset]$Now, [switch]$IncludeGuard) {
+function ConvertTo-CrewDashboardJob($Record, [string]$ProjectId, [DateTimeOffset]$Now, [switch]$IncludeGuard, [bool]$ApplyEnabled = $script:CrewApplyEnabled) {
   $job = $Record | Select-Object -Property id, name, session, status, provider, tier, fallbackFrom, model, effort, mode, reason,
     routingReason, started, ended, durationSec, tokens, filesChanged, patch, worktree, gitTop, cleaned, outOfScope, bomStripped, allowedFiles,
     category, queuedAt, exitCode, branch, linesAdded, linesRemoved
@@ -104,18 +123,20 @@ function ConvertTo-CrewDashboardJob($Record, [string]$ProjectId, [DateTimeOffset
   $endTs = ConvertTo-CrewAnalyticsTimestamp $Record.ended
   if ($job.status -in 'starting', 'running') {
     if (Test-JobAlive -Job $Record) {
-      $job.status = 'running'
       if ($startTs -and $null -eq $job.durationSec) { $job.durationSec = [int](($Now.ToUnixTimeMilliseconds() - $startTs) / 1000) }
     } else { $job.status = 'lost'; $endTs = $endTs ?? $startTs }
   }
-  $needsReview = $job.mode -eq 'write' -and $job.status -eq 'done' -and -not $job.cleaned -and
-    $job.patch -eq (Join-Path $Record.dir 'changes.patch') -and (Test-Path -LiteralPath $job.patch -PathType Leaf)
+  if ($job.status -eq 'canceled') { $job.status = 'cancelled' }
+  $hasPatch = $ApplyEnabled -and $job.mode -eq 'write' -and $job.status -eq 'done' -and (Test-Path -LiteralPath (Join-Path $Record.dir 'changes.patch'))
+  $needsReview = $job.mode -eq 'write' -and $job.status -eq 'done' -and -not $job.cleaned -and (Test-Path -LiteralPath (Join-Path $Record.dir 'changes.patch'))
   foreach ($field in 'name', 'reason', 'routingReason') { $job.$field = Protect-CrewControlRoomText $job.$field }
   $extra = @{ projectId = $ProjectId; startTs = $startTs; endTs = $endTs; queuedTs = $Record.telemetry.queuedTs ?? (ConvertTo-CrewAnalyticsTimestamp $Record.queuedAt)
-    needsReview = $needsReview; verdict = $(if ($Record.verdict) { @{ result = $Record.verdict.result; reason = Protect-CrewControlRoomText $Record.verdict.reason
+    needsReview = $needsReview; hasPatch = $hasPatch; verdict = $(if ($Record.verdict) { @{ result = $Record.verdict.result; reason = Protect-CrewControlRoomText $Record.verdict.reason
       testsPassed = $Record.verdict.testsPassed; ts = ConvertTo-CrewAnalyticsTimestamp $Record.verdict.ts } }) }
   if ($IncludeGuard) {
     foreach ($field in 'encodingBroken', 'blockedSecrets', 'largeDeletes') { $extra[$field] = $Record.$field }
+    if ($job.status -in 'running', 'starting') { $extra.phase = 'worker_run'; $extra.phaseStartedTs = $null }
+    if ($job.status -eq 'queued') { $extra.queuePosition = $null; $extra.waitingFor = 'other'; $extra.expectedStartTs = $null }
   }
   $job | Add-Member -NotePropertyMembers $extra -PassThru
 }
@@ -129,12 +150,18 @@ function Get-CrewDashboardRun([string]$JobId, $Records) {
 }
 
 function Get-CrewDashboardJob([string]$JobId) {
+  $script:CrewApplyEnabled = Test-CrewApplyEnabled (Read-CrewConfig)
   $records = @(Read-CrewJobs); $record = Get-CrewDashboardRun $JobId $records
   if (-not $record) { throw [Collections.Generic.KeyNotFoundException]::new() }
   $model = Get-CrewProjectModel $records
   $analysis = Get-CrewJobAnalysis $JobId; $statistics = $analysis.job; $analysis.Remove('job')
   $patchTruncated = $false
-  $patch = Read-CrewDashboardText (Join-Path $record.dir 'changes.patch') -Limit 200000 -Truncated ([ref]$patchTruncated)
+  $patchHash = $null; $patchPath = Join-Path $record.dir 'changes.patch'
+  $patch = Read-CrewDashboardText $patchPath -Limit 200000 -Truncated ([ref]$patchTruncated) -PatchHash ([ref]$patchHash)
+  $savedFiles = @(foreach ($name in 'apply-journal', 'apply-undo') {
+    $saved = Join-Path $record.dir $name
+    if (Get-Item -LiteralPath $saved -Force -ErrorAction SilentlyContinue) { "An earlier version left saved files in $saved; nothing will be done with them." }
+  })
   $projectId = $model.jobs[$JobId] ?? 'unassigned'
   $median = if ($statistics.model -and $statistics.tokensPerSec) {
     ((Get-CrewDashboardAnalytics -Since '7d' -ProjectId $projectId).tokensPerSec | Where-Object model -ceq $statistics.model | Select-Object -First 1).median
@@ -142,27 +169,122 @@ function Get-CrewDashboardJob([string]$JobId) {
   $slowCauses = @(Get-CrewSlowCause -Job $statistics -ModelMedian $median -System $analysis.system -Network $analysis.network -Cfg (Read-CrewConfig))
   return @{ job = ConvertTo-CrewDashboardJob -Record $record -ProjectId $projectId -Now ([DateTimeOffset]::Now)
     brief = Read-CrewDashboardText (Join-Path $record.dir 'brief.md'); result = Read-CrewDashboardText (Join-Path $record.dir 'result.md')
-    patch = $patch; patchTruncated = $patchTruncated; log = Read-CrewDashboardText (Join-Path $record.dir 'log.txt') -Tail
+    patch = $patch; patchHash = $patchHash; patchPath = $patchPath; patchTruncated = $patchTruncated; savedFiles = $savedFiles; log = Read-CrewDashboardText (Join-Path $record.dir 'log.txt') -Tail
     errors = Read-CrewDashboardText (Join-Path $record.dir 'stderr.txt') -Tail; analysis = Protect-CrewControlRoomValue $analysis; slowCauses = $slowCauses }
 }
 
-function Get-CrewDashboardUsage($Usage, $Pace) {
+function Get-CrewDashboardUsage($Usage, $Pace, $Attempt) {
+  $age = Get-CrewUsageAge $Usage.asOf
   return @{
     fiveHour = $Usage.fiveHour; fiveHourResets = $Usage.fiveHourResets
     weekly = $Usage.weekly; weeklyResets = $Usage.weeklyResets; pace = $Pace
+    asOfTs = $(if ($Usage.asOf) { ([DateTimeOffset]$Usage.asOf).ToUnixTimeMilliseconds() })
+    ageMinutes = if ($null -ne $age) { [int][math]::Floor($age) }; source = $Usage.source
+    stale = $null -eq $age -or $age -gt 15; error = $Attempt.error
+    limitedUntil = $Usage.limitedUntil
+  }
+}
+
+function Test-CrewDashboardUsageRefreshing {
+  if (Test-CrewUsageRefreshing) { return $true }
+  return [bool]($script:UsageRefreshPid -and (Get-Process -Id $script:UsageRefreshPid -ErrorAction SilentlyContinue))
+}
+
+function Start-CrewDashboardUsageRefresh([int]$Interval) {
+  if (-not $script:LastStatePoll -or [Environment]::TickCount64 - $script:LastStatePoll -ge 30000 -or (Test-CrewDashboardUsageRefreshing)) { return $false }
+  $script:UsageRefreshPid = Start-CrewUsageRefresh -Minutes $Interval
+  return [bool]$script:UsageRefreshPid
+}
+
+function Set-CrewDashboardPhase($Jobs) {
+  $order = 'lock_wait', 'routing', 'model_ensure', 'prompt_build', 'worktree_create', 'worker_run', 'collect', 'guard_check', 'patch_write'
+  $pending = @{}
+  $oldest = [long]::MaxValue
+  foreach ($job in $Jobs) {
+    if (-not $job.startTs) { continue }
+    $pending[$job.id] = $job
+    $oldest = [Math]::Min($oldest, [long]$job.startTs)
+  }
+  if (-not $pending.Count) { return }
+  $firstDay = [DateTimeOffset]::FromUnixTimeMilliseconds($oldest).UtcDateTime.ToString('yyyyMMdd', [Globalization.CultureInfo]::InvariantCulture)
+  foreach ($file in Get-ChildItem -LiteralPath (Join-Path $script:CrewDir 'telemetry') -File -Filter 'events-*.jsonl' -ErrorAction SilentlyContinue |
+      Where-Object { $_.BaseName -match '^events-[0-9]{8}$' -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } | Sort-Object Name -Descending) {
+    if ($file.BaseName.Substring(7) -lt $firstDay) { break }
+    $count = 128
+    do {
+      $lines = @(Get-Content -LiteralPath $file.FullName -Tail $count -ErrorAction SilentlyContinue)
+      for ($index = $lines.Count - 1; $index -ge 0; $index--) {
+        if ($lines[$index] -notmatch '"type"\s*:\s*"phase\.end"' -or $lines[$index] -notmatch '"jobId"\s*:\s*"([^"\\]+)"') { continue }
+        $job = $pending[$Matches[1]]
+        if (-not $job) { continue }
+        try { $entry = ConvertFrom-Json -InputObject $lines[$index] -AsHashtable -ErrorAction Stop } catch { continue }
+        if ($entry.ts -lt $job.startTs) { continue }
+        $phaseIndex = [array]::IndexOf($order, $entry.name)
+        if ($phaseIndex -ge 0 -and $phaseIndex + 1 -lt $order.Count) {
+          $job.phase = $order[$phaseIndex + 1]
+          $job.phaseStartedTs = $entry.ts
+        }
+        $pending.Remove($job.id)
+        if (-not $pending.Count) { return }
+      }
+      if ($lines.Count -lt $count -or ($lines[0] -match '"ts"\s*:\s*(\d+)' -and [long]$Matches[1] -lt $oldest)) { break }
+      $count *= 2
+    } while ($true)
+  }
+}
+
+function Get-CrewDashboardLane($Jobs, $Typical, $Limits, $Mode, [long]$NowTs, [bool]$LocalUp) {
+  foreach ($provider in 'codex', 'ollama') {
+    $slots = if ($provider -eq 'codex') { $Limits.maxConcurrent } else { $Limits.maxLocalConcurrent }
+    $running = @($Jobs | Where-Object { $_.provider -eq $provider -and $_.status -eq 'running' })
+    $starting = @($Jobs | Where-Object { $_.provider -eq $provider -and $_.status -eq 'starting' })
+    $queued = @($Jobs | Where-Object { $_.provider -eq $provider -and $_.status -eq 'queued' } | Sort-Object { $_.queuedAt })
+    $available = [Collections.Generic.List[long]]::new()
+    $active = $running + $starting
+    for ($slot = $active.Count; $slot -lt $slots; $slot++) { $available.Add($NowTs) }
+    foreach ($job in $active) {
+      if ($job.tier -and $Typical[$job.tier] -gt 0 -and $job.startTs -and $active.Count -le $slots) {
+        $available.Add($NowTs + [long][Math]::Max(60000, $Typical[$job.tier] - [Math]::Max(0, $NowTs - $job.startTs)))
+      }
+    }
+    $reset = if ($provider -eq 'codex') { ConvertTo-CrewAnalyticsTimestamp $Mode.codexResets }
+    for ($index = 0; $index -lt $queued.Count; $index++) {
+      $job = $queued[$index]
+      $job.queuePosition = $index + 1
+      $job.waitingFor = if ($job.reason -like 'job * is already editing *') { 'repository' }
+        elseif ($provider -eq 'codex' -and ($Mode.codexOut -or $Mode.mode -in 'codex-out', 'both-low' -or $job.reason -like 'Codex *usage limit*')) { 'codex-reset' }
+        elseif ($provider -eq 'ollama' -and (-not $LocalUp -or $job.reason -like 'Ollama is not ready*')) { 'local-ai' }
+        elseif ($job.reason -match '\b(?:Codex|local) jobs are already running\b') { 'slot' }
+        else { 'other' }
+      $job.expectedStartTs = $null
+      if ($job.waitingFor -eq 'codex-reset' -and $reset -ge $NowTs) { $job.expectedStartTs = $reset }
+      if ($job.waitingFor -ne 'slot' -or -not $available.Count) { continue }
+      $available.Sort()
+      if ($available.Count -lt $slots -and $available[0] -gt $NowTs) { continue }
+      $job.expectedStartTs = $available[0]
+      $available.RemoveAt(0)
+      if ($job.tier -and $Typical[$job.tier] -gt 0) { $available.Add($job.expectedStartTs + [long]$Typical[$job.tier]) }
+    }
+    @{ provider = $provider; slots = $slots; running = @($running | ForEach-Object id); starting = @($starting | ForEach-Object id); queued = @($queued | ForEach-Object id) }
   }
 }
 
 function Get-CrewDashboardState([string]$JobId, [string]$UpdateId, $Overrides) {
   $now = [DateTimeOffset]::Now
   $cfg = Read-CrewConfig
+  $script:CrewApplyEnabled = Test-CrewApplyEnabled $cfg
   $tick = [Environment]::TickCount64
+  $refresh = Read-CrewUsageFile $script:UsageRefreshFile
+  $usageRevision = "$($refresh.claude.at)/$($refresh.codex.at)"
   if (-not $script:DashboardCache -or $tick - $script:DashboardCache.tick -ge 10000) {
-    $script:DashboardCache = @{ tick = $tick; claude = Get-ClaudeUsage; codex = Get-CodexUsage; models = Test-OllamaReady -Cfg $cfg -LoopbackOnly
+    $script:DashboardCache = @{ tick = $tick; models = Test-OllamaReady -Cfg $cfg -LoopbackOnly
       system = @(Read-CrewDashboardSample -Stream system -Lines 32 -Cutoff $now.AddMinutes(-30).ToUnixTimeMilliseconds() | ForEach-Object { ConvertTo-CrewComputer $_ })
       network = @(Read-CrewDashboardSample -Stream network -Lines 32 -Cutoff $now.AddHours(-1).ToUnixTimeMilliseconds()) }
   }
   $cache = $script:DashboardCache; $models = $cache.models
+  if ($cache.usageRevision -ne $usageRevision) {
+    $cache.claude = Get-ClaudeUsage; $cache.codex = Get-CodexUsage; $cache.usageRevision = $usageRevision
+  }
   $mode = Get-CrewMode -Claude $cache.claude -Codex $cache.codex -Cfg $cfg
   $tiers = [ordered]@{ local = $cfg.tiers.local.model; 'local-plus' = $cfg.tiers.'local-plus'.model }
   $jobsAvailable = $false
@@ -188,9 +310,10 @@ function Get-CrewDashboardState([string]$JobId, [string]$UpdateId, $Overrides) {
     mode = $mode.mode
     modeReason = $mode.advice
     usage = @{
-      claude = Get-CrewDashboardUsage -Usage $cache.claude -Pace $mode.claudePace
-      codex = Get-CrewDashboardUsage -Usage $cache.codex -Pace $mode.codexPace
+      claude = Get-CrewDashboardUsage -Usage $cache.claude -Pace $mode.claudePace -Attempt $refresh.claude
+      codex = Get-CrewDashboardUsage -Usage $cache.codex -Pace $mode.codexPace -Attempt $refresh.codex
     }
+    usageRefreshing = Test-CrewDashboardUsageRefreshing
     local = @{ up = ($null -ne $models); models = @($models | Where-Object { $_ -like 'crew-*' -or $_ -in $tiers.Values }); tiers = $tiers }
     dispatcher = @{
       running = Test-CrewDispatcherRunning -ReadOnly
@@ -201,8 +324,11 @@ function Get-CrewDashboardState([string]$JobId, [string]$UpdateId, $Overrides) {
       Where-Object { $_.Name -notlike '*.done.md' } | Sort-Object -Property Name | ForEach-Object {
         @{ name = $_.Name; lines = @(Get-Content -LiteralPath $_.FullName -TotalCount 3 -ErrorAction SilentlyContinue | ForEach-Object { Protect-CrewControlRoomText $_ }) }
       })
-    jobs = @($jobs | Sort-Object -Property { $_.startTs ?? $_.queuedTs ?? $_.endTs ?? 0 } -Descending -Stable | Select-Object -First 200)
+    jobs = @($jobs | Sort-Object -Property @{ Expression = { if ($_.status -in 'running', 'starting') { 0 } elseif ($_.status -eq 'queued') { 1 } else { 2 } } },
+      @{ Expression = { if ($_.status -eq 'queued') { -($_.queuedTs ?? 0) } else { $_.endTs ?? $_.startTs ?? 0 } }; Descending = $true } -Stable | Select-Object -First 200)
   }
+  Set-CrewDashboardPhase @($jobs | Where-Object { $_.status -in 'running', 'starting' })
+  $state.crew = @(Get-CrewDashboardLane -Jobs $jobs -Typical $typical -Limits $state.limits -Mode $mode -NowTs $now.ToUnixTimeMilliseconds() -LocalUp $state.local.up)
   $samples = @{ computer = $computer; local = $state.local; models = $models; system = $cache.system; network = $cache.network; heartbeat = $state.heartbeat; telemetry = Test-CrewTelemetry $cfg }
   $observation = @{ active = @{}; available = @{} }
   if ($jobsAvailable) { $observation.available.jobs = $true }
@@ -210,7 +336,7 @@ function Get-CrewDashboardState([string]$JobId, [string]$UpdateId, $Overrides) {
   Clear-CrewAlertDismissal $model.dismissed $observation
   $script:DashboardAlertEvidence = $observation.active
   $state.projects = @(Get-CrewProjectSummary -Projects $model.projects -Jobs $jobs -Alerts $state.alerts -Now $now)
-  foreach ($job in $state.jobs) {
+  foreach ($job in $jobs) {
     foreach ($field in 'encodingBroken', 'blockedSecrets', 'largeDeletes') { $job.PSObject.Properties.Remove($field) }
   }
   if ($JobId -cmatch '\A[0-9]{4}-[0-9]{6}-[0-9a-f]{4}\z') {
@@ -222,7 +348,7 @@ function Get-CrewDashboardState([string]$JobId, [string]$UpdateId, $Overrides) {
       if ($run -and $root -and -not (($run.Attributes -bor $root.Attributes) -band [IO.FileAttributes]::ReparsePoint)) {
         $state.detail = @{
           id = $JobId
-          job = ConvertTo-CrewDashboardJob -Record $record -ProjectId ($model.jobs[$JobId] ?? 'unassigned') -Now $now
+          job = $jobs | Where-Object id -CEQ $JobId | Select-Object -First 1
           brief = Read-CrewDashboardText -Path (Join-Path $dir 'brief.md')
           result = Read-CrewDashboardText -Path (Join-Path $dir 'result.md')
         }
@@ -258,14 +384,14 @@ if ($MyInvocation.InvocationName -ne '.') {
   $ErrorActionPreference = 'Stop'
   $files = [Collections.Generic.Dictionary[string, object]]::new([StringComparer]::Ordinal)
   $files['/'] = @{ name = 'index.html'; type = 'text/html; charset=utf-8' }
-  foreach ($name in 'main.js', 'lib.js', 'charts.js', 'components.js', 'task-panel.js', 'view-home.js', 'view-tasks.js', 'view-alerts.js', 'view-insights.js', 'view-projects.js', 'view-system.js', 'view-events.js') {
+  foreach ($name in 'main.js', 'lib.js', 'charts.js', 'components.js', 'task-panel.js', 'view-home.js', 'view-tasks.js', 'view-alerts.js', 'view-insights.js', 'view-projects.js', 'view-system.js', 'view-events.js', 'view-running.js', 'running.js', 'telemetry.js') {
     $files["/app/$name"] = @{ name = $name; type = 'text/javascript; charset=utf-8' }
   }
   $files['/app/styles.css'] = @{ name = 'styles.css'; type = 'text/css; charset=utf-8' }
   $files['/app/icon.svg'] = @{ name = 'icon.svg'; type = 'image/svg+xml' }
   $files['/app/manifest.webmanifest'] = @{ name = 'manifest.webmanifest'; type = 'application/manifest+json' }
   $assetDir = Join-Path $PSScriptRoot 'app'
-  $projectPattern = '[a-z0-9][a-z0-9-]{0,39}'; $jobPattern = '[0-9]{4}-[0-9]{6}-[0-9a-f]{4}'
+  $projectPattern = '[a-z0-9][a-z0-9-]{0,39}'; $jobPattern = $script:CrewReviewIdPattern
   $address = if ($BindAddress -eq '::1') { '[::1]' } else { '127.0.0.1' }
   $url = 'http://{0}:{1}/' -f $address, $Port
   $allowedHosts = @("127.0.0.1:$Port", "localhost:$Port", "[::1]:$Port")
@@ -273,6 +399,7 @@ if ($MyInvocation.InvocationName -ne '.') {
   try {
     $listener.Prefixes.Add($url)
     $listener.Start()
+    $lastUsageCheck = 0; $usageInterval = 3
     Write-Output "Crew Control Room: $url (Ctrl+C to stop)"
     if ($Open) {
       if ($IsWindows) { Start-Process -FilePath $url }
@@ -281,7 +408,14 @@ if ($MyInvocation.InvocationName -ne '.') {
     }
     while ($listener.IsListening) {
       $pending = $listener.GetContextAsync()
-      while (-not $pending.IsCompleted) { Start-Sleep -Milliseconds 20 }
+      while (-not $pending.IsCompleted) {
+        $tick = [Environment]::TickCount64
+        if ($script:LastStatePoll -and $tick - $script:LastStatePoll -lt 30000 -and $tick - $lastUsageCheck -ge 1000) {
+          $lastUsageCheck = $tick
+          $null = Start-CrewDashboardUsageRefresh -Interval $usageInterval
+        }
+        Start-Sleep -Milliseconds 20
+      }
       $context = $pending.GetAwaiter().GetResult()
       $request = $context.Request; $response = $context.Response
       $path = ($request.RawUrl -split '\?', 2)[0]; $hostHeader = $request.Headers['Host']
@@ -295,8 +429,9 @@ if ($MyInvocation.InvocationName -ne '.') {
           if ($hostHeader -notin $allowedHosts -or -not [Net.IPAddress]::IsLoopback($request.RemoteEndPoint.Address) -or
               -not [Net.IPAddress]::IsLoopback($request.LocalEndPoint.Address)) {
             $response.StatusCode = 403; $body = @{ error = 'Forbidden' }
-          } elseif ($request.HttpMethod -ceq 'POST' -and ($path -ceq '/api/alerts/dismiss' -or $path -cmatch "\A/api/projects/($projectPattern)\z")) {
-            $project = if ($path -cne '/api/alerts/dismiss') { $Matches[1] }
+          } elseif ($request.HttpMethod -ceq 'POST' -and ($path -cin '/api/alerts/dismiss', '/api/usage/refresh' -or $path -cmatch "\A/api/projects/$projectPattern\z" -or $path -cmatch "\A/api/jobs/$jobPattern/(verdict|apply)\z")) {
+            $project = if ($path -cmatch "\A/api/projects/($projectPattern)\z") { $Matches[1] }
+            $jobRoute = if ($path -cmatch "\A/api/jobs/($jobPattern)/(verdict|apply)\z") { @{ id = $Matches[1]; action = $Matches[2] } }
             if ($request.Headers['X-Crew-App'] -cne '1' -or $request.Headers['Origin'] -cne "http://$hostHeader") {
               $response.StatusCode = 403; $body = @{ error = 'Forbidden' }
             } elseif ($request.ContentType -notmatch '^application/json(?:\s*;.*)?$') {
@@ -308,7 +443,29 @@ if ($MyInvocation.InvocationName -ne '.') {
               catch [IO.InvalidDataException] { $response.StatusCode = 413; $body = @{ error = 'Body exceeds 16 KiB' } }
               catch { $response.StatusCode = 400; $body = @{ error = 'Invalid JSON body' } }
               if (-not $body) {
-                if ($project) {
+                if ($path -ceq '/api/usage/refresh') {
+                  if ($inputObject.Count) { throw [ArgumentException]::new() }
+                  $body = @{ started = Start-CrewDashboardUsageRefresh -Interval 0 }
+                } elseif ($jobRoute.action -ceq 'verdict') {
+                  if ($inputObject.result -isnot [string] -or ($null -ne $inputObject.reason -and $inputObject.reason -isnot [string]) -or
+                      ($inputObject.Contains('testsPassed') -and $inputObject.testsPassed -isnot [bool]) -or
+                      ($inputObject.Keys | Where-Object { $_ -cnotin 'result', 'reason', 'testsPassed' })) { throw [ArgumentException]::new() }
+                  $saved = Set-CrewVerdict $jobRoute.id $inputObject.result -Reason $inputObject.reason -TestsPassed ([bool]$inputObject.testsPassed)
+                  if ($saved.error) { $response.StatusCode = $saved.status; $body = @{ error = $saved.error } }
+                  else {
+                    $record = [pscustomobject]$saved.job; $record | Add-Member -NotePropertyName dir -NotePropertyValue (Join-Path $script:RunsDir $record.id) -Force
+                    $model = Get-CrewProjectModel @(Read-CrewJobs)
+                    $body = @{ job = ConvertTo-CrewDashboardJob -Record $record -ProjectId ($model.jobs[$record.id] ?? 'unassigned') -Now ([DateTimeOffset]::Now) }
+                  }
+                } elseif ($jobRoute.action -ceq 'apply' -and -not (Test-CrewApplyEnabled (Read-CrewConfig))) {
+                  $response.StatusCode = 403; $body = @{ error = 'Creating branches from the app is turned off.' }
+                } elseif ($jobRoute.action -ceq 'apply') {
+                  if ($inputObject.Count -ne 2 -or $inputObject.patchHash -isnot [string] -or $inputObject.patchHash -cnotmatch '\A[0-9a-f]{64}\z' -or
+                      $inputObject.action -isnot [string] -or $inputObject.action -cnotin 'branch', 'delete-branch') { throw [ArgumentException]::new() }
+                  $confirmation = $request.Headers['X-Crew-Review']
+                  $result = Invoke-CrewReviewAction $jobRoute.id $inputObject.action -Hash $inputObject.patchHash -Confirmation $confirmation
+                  $response.StatusCode = $result.status; $body = $result.view
+                } elseif ($project) {
                   $body = (Get-CrewDashboardState -UpdateId $project -Overrides $inputObject).projects | Where-Object id -ceq $project
                 } elseif ($inputObject.Count -eq 2 -and $inputObject.id -is [string] -and $inputObject.id -cmatch "\A[a-z-]+:$($projectPattern):[0-9a-f]{12}\z" -and $inputObject.dismissed -is [bool]) {
                   $evidence = if ($script:DashboardAlertEvidence) { $script:DashboardAlertEvidence[$inputObject.id] }
@@ -339,13 +496,21 @@ if ($MyInvocation.InvocationName -ne '.') {
             } elseif ($path -ceq '/api/events') { $body = Get-CrewEventView $since $project $jobId ($limit ?? 300) }
             else { $body = Get-CrewDashboardAnalytics $since $project }
           } elseif ($path -ceq '/api/state') {
+            $script:LastStatePoll = [Environment]::TickCount64
             $body = Get-CrewDashboardState -JobId $request.QueryString['job']
+            $usageInterval = if ($body.jobs | Where-Object status -eq 'running' | Select-Object -First 1) { 1 } else { 3 }
+          } elseif ($path -cmatch "\A/api/jobs/($jobPattern)/apply\z") {
+            if (-not (Test-CrewApplyEnabled (Read-CrewConfig))) { throw [UnauthorizedAccessException]::new() }
+            $record = Get-CrewReviewRecord $Matches[1]
+            if (-not $record) { throw [Collections.Generic.KeyNotFoundException]::new() }
+            $body = (Get-CrewReviewCheck $record -PreviewHash $request.QueryString['patchHash']).view
           } elseif ($path -ceq '/api/job') {
             $jobId = $request.QueryString['id']
             if ($jobId -cnotmatch "\A$jobPattern\z") { throw [ArgumentException]::new() }
             $body = Get-CrewDashboardJob $jobId
           } else { throw [Collections.Generic.KeyNotFoundException]::new() }
-        } catch [Collections.Generic.KeyNotFoundException] { $response.StatusCode = 404; $body = @{ error = 'Not found' } }
+        } catch [UnauthorizedAccessException] { $response.StatusCode = 403; $body = @{ error = 'Creating branches from the app is turned off.' } }
+        catch [Collections.Generic.KeyNotFoundException] { $response.StatusCode = 404; $body = @{ error = 'Not found' } }
         catch [ArgumentException] { $response.StatusCode = 400; $body = @{ error = 'Invalid request' } }
         catch { $response.StatusCode = 500; $body = @{ error = 'Control Room data unavailable' } }
         if ($null -eq $bytes) { $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $body -Depth 20 -Compress)) }

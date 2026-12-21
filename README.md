@@ -133,12 +133,13 @@ crew status
 crew jobs
 crew jobs -Watch
 crew show JOB_ID
+crew cancel JOB_ID
 crew clean JOB_ID
 crew doctor
 crew version
 ```
 
-`-Watch` refreshes the board until you press Ctrl+C. Replace JOB_ID with a job ID or a unique prefix. `crew show` displays the brief, result, and available diff summary. `crew clean` removes a finished write job's worktree and branch but keeps its patch and logs. Use `crew clean finished` to clean all finished write jobs.
+`-Watch` refreshes the board until you press Ctrl+C. Replace JOB_ID with a job ID or a unique prefix. `crew show` displays the brief, result, and available diff summary. `crew cancel` cancels only a queued job; an unknown ID or a job that is not queued exits with code 4. `crew clean` removes a finished write job's worktree and branch but keeps its patch and logs. Use `crew clean finished` to clean all finished write jobs.
 
 Run `crew prune` to delete old finished jobs, including patches and logs. Use `-OlderThanDays 7` to override the retention period and `-DryRun` to preview without deleting anything.
 

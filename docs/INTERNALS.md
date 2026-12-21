@@ -163,11 +163,15 @@ flowchart TD
     Actions -->|No| Quiet[Exit quietly]
 ```
 
-The dispatcher makes a best-effort scheduling pass, not a reservation. The runner repeats the checks under the registry lock, so simultaneous callers cannot oversubscribe a provider. No model is contacted by the heartbeat itself. The usage view and status line can also restart the dispatcher on demand.
+The dispatcher makes a best-effort scheduling pass, not a reservation. The runner repeats the checks under the registry lock, so simultaneous callers cannot oversubscribe a provider. The heartbeat starts a detached usage refresh. The usage view and status line can also restart the dispatcher on demand.
 
 ## Control Room
 
 [CONTROL-ROOM.md](CONTROL-ROOM.md) holds the design and the full server contract. `crew-dashboard.ps1` serves the files in `crew/app/` from a fixed list and a non-cached snapshot at `GET /api/state`. `crew-projects-lib.ps1` groups jobs into projects, derives health and alerts, and keeps project details and dismissed alerts in `projects.json`. `crew-app.ps1` starts the server without a window, records it in `locks/control-room.json` and opens the app window. It reads existing usage snapshots/session logs, crew configuration, run records, dispatcher status and log tail, and open handoffs. Usage and routing use the shared crew helpers. Ollama is probed only on loopback, without a proxy or redirects, the Windows heartbeat registration check is cached for one minute, and usage readings for ten seconds.
+
+`crew-usage-refresh.ps1` runs under the `usage-refresh` lock and reads Codex app-server limits and Claude's zero-cost `/usage` output with a 20-second deadline per plan. It atomically saves live readings in `codex-usage.json` and `claude-usage.json`; the newest live or fallback reading wins. Per-plan errors and retry times are kept in `locks/usage-refresh.json` without CLI output. Failures back off for 3, 6, 12, then 30 minutes; a Claude response that used a turn or cost money pauses Claude refreshes for 24 hours.
+
+The dashboard refreshes every three minutes after a recent state poll, or every minute with a running task. The job runner and heartbeat also trigger refreshes, and System's **Refresh now** requests one via the protected POST route. `crew status` and `crew usage` wait up to eight seconds for a refresh if a reading is missing or older than five minutes; the terminal status line never waits for one. Readings older than 15 minutes remain visible but do not raise usage alerts. An active Codex limit marker still raises an alert.
 
 Jobs store their `projectKey` at creation. The registry preserves job-to-project assignments after run folders are pruned, until the job ID's date falls outside telemetry retention (30 days by default). Git origin probes time out after three seconds, run outside the registry lock, and are cached per path for five minutes even after a failure.
 
@@ -348,6 +352,7 @@ Only the runner uses this full exit-code table. The dispatcher exits `0` when an
 | `crew/crew-doctor.ps1` | `crew doctor` checks install and runtime state without changing it unless `-Fix` is passed. |
 | `crew/crew-app.ps1`, `crew/app/` | `crew app` starts the Control Room server and opens its window; the folder holds the interface. |
 | `crew/crew-projects-lib.ps1` | Project registry, health and alerts for the Control Room. |
+| `crew/crew-review-lib.ps1` | Shared verdict writer, branch preflight, creation and guarded deletion. |
 | `crew/crew-init.ps1` | `crew init` detects the project stack and writes a starter `.crew.json` at the git root. |
 | `crew/codex-task.ps1` | `crew run`: admission, execution and artifact collection. |
 | `crew/codex-dispatch.ps1` | Background queue polling and runner launch. |
@@ -369,6 +374,8 @@ Only the runner uses this full exit-code table. The dispatcher exits `0` when an
 | `runs/<id>/brief.md`, `runs/<id>/prompt.md` | Caller brief and full worker prompt. |
 | `runs/<id>/log.txt`, `runs/<id>/stderr.txt`, `runs/<id>/result.md` | Worker streams and final response. |
 | `runs/<id>/changes.patch`, `runs/<id>/wt/` | Staged diff and private checkout for write jobs. |
+| `runs/<id>/branch-wt/` | Temporary detached worktree for committing a reviewed patch; removed after creation or failure. |
+| `runs/<id>/apply-journal/`, `runs/<id>/apply-undo/` | Legacy saved files: never opened, restored or pruned by the app. |
 | `handoffs/*.md`, `handoffs/*.done.md` | Open and closed project notes. |
 | `CLAUDE.md`, `settings.json`, `config.toml`, `*.bak-<timestamp>` | User rules, status line, optional Codex default model and before-change backups. |
 | Temporary Modelfile | Generated for `ollama create`, then deleted. |
@@ -378,6 +385,7 @@ Only the runner uses this full exit-code table. The dispatcher exits `0` when an
 
 ## Why this design
 
+- **Review branches:** Preflight checks the registered local repository and recorded base using a temporary index, exact preview SHA-256, fresh secret scan, path parser and bounded Git probes. Redacted or truncated previews cannot authorize creation. Five-minute, random, single-use confirmations bind the action, project, job, patch, base, branch and recorded branch state. Under common Git repository and registry locks, the app creates a detached private worktree without checkout, checks out the base with private Git directory and worktree explicitly set and its configured filters disabled, applies the exact patch to its index, and commits using configured identity and signing. It verifies the parent and tree against a temporary-index application, removes the worktree and atomically creates the branch ref only if absent. Deletion checks worktree usage and the recorded commit using a conditional ref delete. The user checkout, index and HEAD are never written. Git hooks, fsmonitor, prompts and configured filters are disabled; unsafe paths, symlinks, gitlinks, submodules, binary formats, attribute changes and unsupported filter/encoding attributes are refused. Limits are 300 patch paths, 5 MiB patch bytes, 200,000 preview characters, 64 MiB content, 10,000 base and patch paths, and 20 seconds of review work plus bounded cleanup. Legacy saved folders are left untouched and block branch creation; prune skips them under the registry lock. Workers save literal UTF-8 patch names with `core.quotePath=false`; the parser also accepts Git octal-quoted UTF-8 names. New jobs record `sourceBranch` separately from the private checkout branch.
 - **File locks:** An exclusive handle gives local callers a shared admission boundary without a database or daemon and is released if the owner exits. The PID is for cleanup, not for acquiring the lock. The cleanup gate prevents the heartbeat from unlinking a lock while a runner opens it, which matters on systems that let a process unlink an open file. A reused PID may delay cleanup but does not hold the handle. Use local storage, not a shared network queue.
 - **WMI on Windows:** `Win32_Process.Create` detaches the dispatcher from the original terminal with the real PowerShell executable. A plain child launch may remain tied to that caller. Unix uses `setsid` or `nohup` with detached streams. The saved environment keeps a scheduler's smaller `PATH` from replacing the user's worker configuration.
 - **Fixed-context crew models:** A separate Ollama tag pins `num_ctx` without changing the base tag for other tools. It avoids unexpectedly small context but uses more local memory. Separate slots prevent a heavy local queue from occupying hosted worker capacity.

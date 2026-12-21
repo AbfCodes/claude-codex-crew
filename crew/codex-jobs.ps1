@@ -7,6 +7,7 @@
   pwsh -File codex-jobs.ps1                 # recent jobs and today's totals
   pwsh -File codex-jobs.ps1 -Watch          # live board, refreshes every 2 seconds (Ctrl+C to stop)
   pwsh -File codex-jobs.ps1 -Show 1206-1530 # one job: brief, result, changed files (an ID prefix is enough)
+  pwsh -File codex-jobs.ps1 -Cancel 1206-1530 # cancel a queued job
   pwsh -File codex-jobs.ps1 -Clean 1206-1530  # remove a finished write job's worktree and branch
   pwsh -File codex-jobs.ps1 -Clean finished   # the same for every finished write job
   pwsh -File codex-jobs.ps1 -Prune -DryRun    # preview removal of old finished jobs
@@ -18,6 +19,7 @@ param(
   [Parameter(ParameterSetName = 'List')][switch]$Watch,
   [Parameter(ParameterSetName = 'List')][int]$Interval = 2,
   [Parameter(ParameterSetName = 'Show', Mandatory)][string]$Show,
+  [Parameter(ParameterSetName = 'Cancel', Mandatory)][string]$Cancel,
   [Parameter(ParameterSetName = 'Clean', Mandatory)][string]$Clean,
   [Parameter(ParameterSetName = 'Prune', Mandatory)][switch]$Prune,
   [Parameter(ParameterSetName = 'Prune')][int]$OlderThanDays,
@@ -30,6 +32,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'crew-lib.ps1')
+. (Join-Path $PSScriptRoot 'crew-review-lib.ps1')
 $cfg = Read-CrewConfig
 
 function Get-CrewJobs {
@@ -164,10 +167,21 @@ function Remove-OldCrewJobs([int]$Days, [switch]$Preview) {
     if ($job.status -notin 'done', 'failed', 'timeout', 'refused' -or
         -not [DateTimeOffset]::TryParse($job.ended, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::None, [ref]$ended) -or
         $ended -ge $cutoff) { continue }
+    $pruneLock = $null
     try {
+      $pruneLock = Enter-CrewLock -Name registry -TimeoutMs 30000
       $folder = Get-Item -LiteralPath $job.dir -Force
       if (-not $folder.PSIsContainer -or $folder.Parent.FullName -cne $runs.FullName -or
           ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw 'not a regular job folder inside runs' }
+      $checkSaved = {
+        foreach ($name in 'apply-journal', 'apply-undo') {
+          try { $null = [IO.File]::GetAttributes((Join-Path $folder.FullName $name)) }
+          catch [IO.FileNotFoundException], [IO.DirectoryNotFoundException] { continue }
+          throw "An earlier version left saved files in $(Join-Path $folder.FullName $name); nothing will be done with them."
+        }
+        if (Get-Item -LiteralPath (Join-Path $folder.FullName 'branch-wt') -Force -ErrorAction SilentlyContinue) { throw 'the private branch worktree still exists' }
+      }
+      & $checkSaved
       $size = [long](Get-ChildItem -LiteralPath $folder.FullName -Recurse -Force -File | Measure-Object -Property Length -Sum).Sum
       if ($job.mode -eq 'write' -and -not $job.cleaned -and ($job.worktree -or $job.branch)) {
         if ($job.worktree -ne (Join-Path $folder.FullName 'wt') -or $job.branch -cne "codex/$($folder.Name)") {
@@ -181,56 +195,41 @@ function Remove-OldCrewJobs([int]$Days, [switch]$Preview) {
       }
       if ($Preview) { "would prune $($job.id): $size bytes" }
       else {
+        & $checkSaved
         Remove-Item -LiteralPath $folder.FullName -Recurse -Force
         "pruned $($job.id): $size bytes"
       }
       $count++; $bytes += $size
     }
     catch { "skip $($job.id): $($_.Exception.Message)" }
+    finally { if ($pruneLock) { Exit-CrewLock $pruneLock } }
   }
   if ($Preview) { "Would prune $count job(s); $bytes bytes would be freed." }
   else { "Pruned $count job(s); $bytes bytes freed." }
 }
 
 switch ($PSCmdlet.ParameterSetName) {
-  'Verdict' {
-    if ($Result -notin 'accepted', 'accepted-with-fixes', 'rejected') {
-      [Console]::Error.WriteLine('Result must be accepted, accepted-with-fixes, or rejected.')
-      exit 4
-    }
-    if ($Verdict -notmatch '^[a-zA-Z0-9][a-zA-Z0-9_-]*$') {
-      [Console]::Error.WriteLine('Unknown job ID.')
-      exit 4
-    }
-    $lock = Enter-CrewLock 'registry' 30000
+  'Cancel' {
+    $lock = Enter-CrewLock -Name 'registry' -TimeoutMs 30000
     try {
-      $folder = Get-Item -LiteralPath (Join-Path $script:RunsDir $Verdict) -ErrorAction SilentlyContinue
-      $record = if ($folder.PSIsContainer -and -not ($folder.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        Get-Item -LiteralPath (Join-Path $folder.FullName 'job.json') -ErrorAction SilentlyContinue
+      $hits = @(Read-CrewJobs | Where-Object { $_.id -and $_.id.StartsWith($Cancel) })
+      if ($hits.Count -ne 1) {
+        $message = if ($hits.Count) { "'$Cancel' matches multiple jobs. Give more of the ID." } else { "No job ID starts with '$Cancel'." }
+        [Console]::Error.WriteLine($message); exit 4
       }
-      if (-not $record -or $record.PSIsContainer -or ($record.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
-        [Console]::Error.WriteLine('Unknown job ID.')
-        exit 4
-      }
-      $job = Get-Content -LiteralPath $record.FullName -Raw | ConvertFrom-Json -AsHashtable -DateKind String
-      if ($job.id -ne $Verdict) {
-        [Console]::Error.WriteLine('Unknown job ID.')
-        exit 4
-      }
-      if ($job.status -in 'starting', 'running', 'queued') {
-        [Console]::Error.WriteLine("Cannot record a verdict while the job is $($job.status); wait until it finishes.")
-        exit 4
-      }
-      $job.verdict = @{
-        result = $Result.ToLowerInvariant(); reason = $Reason; testsPassed = [bool]$TestsPassed
-        ts = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-      }
-      Write-CrewFileAtomic -Path $record.FullName -Text ($job | ConvertTo-Json -Depth 12)
-      $reasonCode = if ($Reason) { 'provided' } else { 'none' }
-      Write-CrewEvent -JobId $job.id -Type 'job.reviewed' -Fields @{
-        result = $job.verdict.result; testsPassed = $job.verdict.testsPassed; reasonCode = $reasonCode
-      } -Cfg $cfg
-    } finally { Exit-CrewLock $lock }
+      $job = $hits[0]
+      if ($job.status -ne 'queued') { [Console]::Error.WriteLine("Job $($job.id) is $($job.status), not queued."); exit 4 }
+      $path = Join-Path $job.dir 'job.json'
+      $job.PSObject.Properties.Remove('dir')
+      $job | Add-Member -NotePropertyMembers @{ status = 'cancelled'; ended = [DateTimeOffset]::UtcNow.ToString('o'); reason = 'Cancelled by the user' } -Force
+      Write-CrewFileAtomic -Path $path -Text ($job | ConvertTo-Json -Depth 20)
+      Write-CrewEvent -JobId $job.id -Type 'job.cancelled' -Fields @{ status = $job.status; reason = $job.reason; provider = $job.provider; model = $job.model; tier = $job.tier } -Cfg $cfg
+      "Cancelled $($job.id)."
+    } finally { Exit-CrewLock -Stream $lock }
+  }
+  'Verdict' {
+    $saved = Set-CrewVerdict $Verdict $Result -Reason $Reason -TestsPassed ([bool]$TestsPassed) -Cfg $cfg
+    if ($saved.error) { [Console]::Error.WriteLine($saved.error); exit 4 }
   }
   'Show' {
     $j = Find-CrewJob $Show

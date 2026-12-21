@@ -1,4 +1,4 @@
-import { block, button, empty, heading, row, table } from './components.js';
+import { block, button, empty, heading, refreshBar, row, table } from './components.js';
 import { chart } from './charts.js';
 import { duration, finite, h, jobDuration, jobName, jobTime, latency, list, num, pct, phaseName, plainCause, quantile, ratio, readable, text, timeLabel, timestamp, worker } from './lib.js';
 
@@ -107,7 +107,7 @@ export function viewInsights(ctx) {
   const enough = total >= 5 || jobs.length >= 5;
   const typical = [...durations].map(([name, times]) => [name, quantile(times, .5)]).filter(([, value]) => finite(value));
   const quality = outcomes.slice(0, 3).reduce((sum, value) => sum + value, 0);
-  return [heading('Insights', 'See how much gets done, how long it takes, and how often it needs another pass.'),
+  return [heading('Insights', 'See how much gets done, how long it takes, and how often it needs another pass.', refreshBar(ctx)),
     h('div', { class: 'toolbar', role: 'group', 'aria-label': 'Time range', 'data-key': 'range' }, ranges.map(([id, label]) =>
       button(label, () => ctx.set({ since: id }), { 'aria-pressed': String(id === range), class: id === range ? 'primary' : null }))),
     ctx.resourceError && h('p', { class: 'connection' }, ctx.resourceError),

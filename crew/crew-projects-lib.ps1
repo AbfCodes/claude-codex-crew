@@ -125,24 +125,26 @@ function Get-CrewProjectJobDate([string]$JobId, [DateTimeOffset]$Now) {
   }
 }
 
-function Get-CrewProjectModel($Records, [DateTimeOffset]$Now = [DateTimeOffset]::Now, [string]$UpdateId, $Overrides, [string]$AlertId, [bool]$Dismissed, [string]$Evidence) {
+function Get-CrewProjectModel($Records, [DateTimeOffset]$Now = [DateTimeOffset]::Now, [string]$UpdateId, $Overrides, [string]$AlertId, [bool]$Dismissed, [string]$Evidence, [switch]$Register) {
   $file = Join-Path $script:CrewDir 'projects.json'
   $retention = (Read-CrewConfig).telemetry.retentionDays ?? 30
   $prune = ($retention -is [int] -or $retention -is [long]) -and $retention -gt 0
   $paths = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
-  $ordered = @(foreach ($record in $Records | Where-Object id | Sort-Object id) {
-    $path = Get-CrewProjectPath $record
-    @{ record = $record; path = $path; pathKey = Get-CrewProjectPathKey $path }
-  })
   $snapshot = if ([IO.File]::Exists($file)) {
     try { [IO.File]::ReadAllText($file) | ConvertFrom-Json -AsHashtable -DateKind String -ErrorAction Stop } catch { }
   }
-  $probePaths = @($ordered.path) + @(if ($snapshot.projects -is [Collections.IDictionary]) { $snapshot.projects.Values | ForEach-Object paths })
+  $ordered = @(foreach ($record in $Records | Where-Object id | Sort-Object id) {
+    if (-not $Register -and -not (Test-CrewRegisteredProject $record $snapshot -IncludeNonGit)) { continue }
+    if (-not (Test-CrewLocalProjectPath ($record.gitTop ?? $record.repo))) { continue }
+    $path = Get-CrewProjectPath $record
+    @{ record = $record; path = $path; pathKey = Get-CrewProjectPathKey $path }
+  })
+  $probePaths = @($ordered.path)
   foreach ($path in $probePaths) {
     if ($path -isnot [string] -or -not [IO.Path]::IsPathFullyQualified($path)) { continue }
     $pathKey = Get-CrewProjectPathKey $path
     if ($paths.ContainsKey($pathKey)) { continue }
-    $found = Test-Path -LiteralPath $path -PathType Container
+    $found = -not (Get-CrewLocalProjectState $path)
     $previous = $script:CrewProjectCache[$pathKey]
     $source = if ($found) { Get-CrewProjectSource $path }
     $paths[$pathKey] = @{ found = $found; source = $source; fresh = $source -and -not [object]::ReferenceEquals($source, $previous) }
@@ -184,6 +186,7 @@ function Get-CrewProjectModel($Records, [DateTimeOffset]$Now = [DateTimeOffset]:
       }
     }
     $jobs = $registry.jobs; $updated = @{}; $known = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
+    if (-not $Register) { $ordered = @($ordered | Where-Object { Test-CrewRegisteredProject $_.record $registry -IncludeNonGit }) }
     $sources = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
     foreach ($pathKey in $paths.Keys) {
       $location = $paths[$pathKey]
@@ -246,7 +249,7 @@ function Get-CrewProjectModel($Records, [DateTimeOffset]$Now = [DateTimeOffset]:
         $byKey[$key] = $Id
       }
       $entry = $registry.projects[$Id]
-      if ($Row.path -and -not ($entry.paths | Where-Object { (Get-CrewProjectPathKey $_) -ceq $Row.pathKey } | Select-Object -First 1)) { $entry.paths += $Row.path }
+      if ($Register -and $Row.path -and -not ($entry.paths | Where-Object { (Get-CrewProjectPathKey $_) -ceq $Row.pathKey } | Select-Object -First 1)) { $entry.paths += $Row.path }
       if ($metadata -and -not $updated.ContainsKey($Id)) {
         $updated[$Id] = $true
         $leaf = if ($metadata.remote) { ($metadata.remote -split '/')[-1] } elseif ($key.StartsWith('path:')) { [IO.Path]::GetFileName($key.Substring(5)) }
@@ -270,7 +273,7 @@ function Get-CrewProjectModel($Records, [DateTimeOffset]$Now = [DateTimeOffset]:
       }
       & $assign $row $key
     }
-    $recordIds = @{}; foreach ($row in $ordered) { $recordIds[$row.record.id] = $true }
+    $recordIds = @{}; foreach ($record in $Records) { if ($record.id) { $recordIds[$record.id] = $true } }
     if ($prune) {
       foreach ($jobId in @($jobs.Keys)) {
         if ($recordIds.ContainsKey($jobId)) { continue }
@@ -412,7 +415,7 @@ function Get-CrewAlert($Jobs, $Projects, $Usage, $Mode, $Config, $Samples, [Date
         & $emit 'task-failed' $id $severity ('“{0}” {1}' -f $task.Name, $(switch ($newest.status) { 'timeout' { 'ran out of time' }; 'lost' { 'stopped unexpectedly' }; default { 'did not finish' } })) 'Open the task to see what happened and what to do next.' $newest.id @($newest) $newest.endTs $newest.reason 'View task'
       }
       foreach ($run in $runs) {
-        if ($run.status -ne 'refused') { if ($run.startTs -or $run.status -in 'done', 'running', 'failed', 'lost', 'timeout') { break }; continue }
+        if ($run.status -ne 'refused') { if ($run.startTs -or $run.status -in 'done', 'starting', 'running', 'failed', 'lost', 'timeout') { break }; continue }
         if (($run.endTs ?? $run.queuedTs) -lt $refusalCutoff) { continue }
         $key = ([string]$run.reason -replace '\s+', ' ').Trim().ToLowerInvariant()
         if (-not $refusals.ContainsKey($key)) { $refusals[$key] = [Collections.Generic.List[object]]::new() }
@@ -469,6 +472,7 @@ function Get-CrewAlert($Jobs, $Projects, $Usage, $Mode, $Config, $Samples, [Date
   $codexCritical = $false
   foreach ($plan in 'claude', 'codex') {
     $reading = $Usage.$plan; $thresholdName = $plan + 'SaverAt'; $threshold = $Config.routing.$thresholdName
+    if ($reading.stale) { continue }
     foreach ($window in @(@{ name = '5-hour'; value = $reading.fiveHour; resets = $reading.fiveHourResets }, @{ name = 'weekly'; value = $reading.weekly; resets = $reading.weeklyResets })) {
       if ($null -eq $window.value) { continue }
       $evidence = "usage/$plan/$($window.name)"
@@ -484,11 +488,13 @@ function Get-CrewAlert($Jobs, $Projects, $Usage, $Mode, $Config, $Samples, [Date
       }
     }
   }
-  if (-not $codexCritical -and ($Mode.codexOut -or $Mode.mode -in 'codex-out', 'both-low')) {
-    $detail = if ($Mode.codexResets) { "New tasks wait until it resets at $(Format-At -When $Mode.codexResets)." } else { 'The reset time is unknown.' }
-    & $emit 'usage' $null 'critical' 'Codex has reached its allowance' $detail "limit/$($Mode.codexResets)" -Evidence 'usage/codex/limit'
+  $limit = $Usage.codex.limitedUntil
+  if (-not $codexCritical -and ($limit -or (-not $Usage.codex.stale -and ($Mode.codexOut -or $Mode.mode -in 'codex-out', 'both-low')))) {
+    $reset = $limit ?? $Mode.codexResets
+    $detail = if ($reset) { "New tasks wait until it resets at $(Format-At -When $reset)." } else { 'The reset time is unknown.' }
+    & $emit 'usage' $null 'critical' 'Codex has reached its allowance' $detail "limit/$reset" -Evidence 'usage/codex/limit'
   }
-  if ($Observation -and $null -ne $Usage.codex.fiveHour -and $null -ne $Usage.codex.weekly) { $Observation.available['usage/codex/limit'] = $true }
+  if ($Observation -and ($limit -or (-not $Usage.codex.stale -and $null -ne $Usage.codex.fiveHour -and $null -ne $Usage.codex.weekly))) { $Observation.available['usage/codex/limit'] = $true }
   if ($false -eq $Samples.local.up) { & $emit 'worker' $null 'info' 'Local AI is off' 'Start Ollama to run tasks on this computer. Codex still works.' 'offline' -Evidence 'worker' }
   elseif ($Samples.local.up) {
     if ($Observation) { $Observation.available.worker = $true }

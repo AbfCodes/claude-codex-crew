@@ -13,10 +13,10 @@ The first time you work in a project without a `.crew.json` in its git root, run
 `crew init -Path "<repo>"` and review the generated profile. Use its verification
 commands when checking worker diffs.
 
-At the start of every task, and before each batch of Codex jobs:
-- **Desktop app:** call the `get_usage` tool, then save Claude's numbers:
+At the start of every task, and before each batch of Codex jobs, run `crew status`.
+Usage is read automatically for both plans. Only if `crew status` says Claude's
+reading is old or missing, use the desktop app's `get_usage` tool and save it with:
   `crew usage -SetClaude5h <percent> -Claude5hResets <resetsAt> -SetClaudeWeekly <percent> -ClaudeWeeklyResets <resetsAt>`
-- **Terminal:** the status line saves Claude's numbers by itself; just run `crew status`.
 
 `crew status` prints both plans' usage, the **mode** and what to do. Follow it:
 

@@ -1,6 +1,31 @@
 #!/bin/sh
 # Stand-in for the Codex CLI, for testing the crew scripts on Linux without using Codex.
 case "$1 $2" in
+  'app-server ')
+    while IFS= read -r line; do
+      case "$line" in
+        *'"initialize"'*) printf '%s\n' '{"id":1,"result":{}}' ;;
+        *'"account/rateLimits/read"'*)
+          printf '%s\n' '{"method":"account/rateLimits/unused","params":{}}'
+          case "$STUB_USAGE" in
+            good|paid)
+              now=$(date +%s)
+              printf '{"id":2,"result":{"rateLimits":{"primary":{"usedPercent":26,"windowDurationMins":10080,"resetsAt":%s},"secondary":{"usedPercent":39,"windowDurationMins":300,"resetsAt":%s}}}}\n' "$((now+86400))" "$((now+3600))" ;;
+            *) printf '%s\n' '{"id":2,"error":{"message":"Not signed in"}}' ;;
+          esac ;;
+      esac
+    done
+    exit 0 ;;
+  '-p /usage')
+    cat > /dev/null
+    case "$STUB_USAGE" in
+      good)
+        case " $* " in *' --no-session-persistence '*) echo 'unknown option --no-session-persistence' >&2; exit 1 ;; esac
+        printf '%s\n' '{"num_turns":0,"total_cost_usd":0,"result":"Current session: 33% used\nCurrent week (all models): 27% used"}' ;;
+      paid) printf '%s\n' '{"num_turns":1,"total_cost_usd":0.01,"result":"Current session: 99% used\nCurrent week (all models): 99% used"}' ;;
+      *) echo 'Not logged in. Run /login.' >&2; exit 1 ;;
+    esac
+    exit 0 ;;
   'login status') echo 'Logged in using ChatGPT (stub)'; exit 0 ;;
   'auth status') echo '{"loggedIn":true}'; exit 0 ;;
   '--version ') echo 'codex-cli stub'; exit 0 ;;

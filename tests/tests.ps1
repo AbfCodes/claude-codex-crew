@@ -1,7 +1,7 @@
 # End-to-end tests for the crew scripts. Use run.sh or run.ps1 to set up an isolated home folder.
 param([string]$Pkg)
 $ErrorActionPreference = 'Continue'
-$expectedChecks = if ($IsWindows) { 265 } else { 262 }
+$expectedChecks = if ($IsWindows) { 333 } else { 329 }
 $pass = 0; $fail = 0
 $checksRun = 0
 function Check([string]$Name, [bool]$Ok, [string]$Detail = '') {
@@ -177,6 +177,69 @@ $cfg.dispatcherLimitedPollSeconds = 1
 Write-CrewFileAtomic -Path $configFile -Text ($cfg | ConvertTo-Json -Depth 6)
 Remove-Item Env:OLLAMA_HOST
 
+}
+
+. Invoke-TestSection -SectionName 'live usage' -SectionBody {
+. (Join-Path $crew 'crew-usage-refresh.ps1')
+$sampleTime = [datetimeoffset]::Parse('2026-12-31T20:00:00Z').UtcDateTime
+$sample = @{ num_turns = 0; total_cost_usd = 0; result = "Usage summary`nCurrent session: 33% used; resets Jan 1, 10am (Asia/Karachi)`nCurrent week (all models): 27% used`nOther models: 11% used" }
+$parsed = ConvertFrom-ClaudeUsage $sample $sampleTime
+Check 'Claude usage parses extra lines, missing minutes and year rollover in another zone' (
+  $parsed.reading.fiveHour -eq 33 -and $parsed.reading.fiveHourResets -ceq '2027-01-01T05:00:00.0000000Z')
+Check 'Claude usage keeps a window with no reset' ($parsed.reading.weekly -eq 27 -and -not $parsed.reading.weeklyResets)
+$sample.total_cost_usd = 0.01
+$paid = ConvertFrom-ClaudeUsage $sample $sampleTime
+Check 'Claude refuses an answer that cost allowance' ($paid.pause -and -not $paid.reading)
+
+$refreshScript = Join-Path $crew 'crew-usage-refresh.ps1'
+$env:STUB_USAGE = 'good'
+try {
+  Set-CodexLimited -Until (Get-Date).AddHours(1) -Reason 'older marker'
+  $null = & $refreshScript
+  $liveCodex = Get-CodexUsage; $liveClaude = Get-ClaudeUsage
+  Check 'Codex live usage ignores notifications and picks windows by duration' ($liveCodex.fiveHour -eq 39 -and $liveCodex.weekly -eq 26 -and $liveCodex.source -eq 'live')
+  Check 'Claude live usage retries the rejected persistence flag' ($liveClaude.fiveHour -eq 33 -and $liveClaude.weekly -eq 27 -and $liveClaude.source -eq 'live')
+  Check 'a newer below-limit live reading clears a Codex marker' (-not (Get-CodexLimitMarker))
+  $liveText = [IO.File]::ReadAllText($script:CodexUsageFile)
+  Write-CrewFileAtomic $script:CodexUsageFile (@{ fiveHour = 100; weekly = 40; reached = $true; source = 'live'; asOf = [datetime]::UtcNow.ToString('o')
+    fiveHourResets = [datetime]::UtcNow.AddMinutes(-5).ToString('o'); weeklyResets = [datetime]::UtcNow.AddDays(3).ToString('o') } | ConvertTo-Json)
+  Check 'a reached limit stops counting once its 5-hour window has reset' (-not (Get-CodexUsage).reached -and -not (Test-CodexLimited (Get-CodexUsage) (Read-CrewConfig)))
+  Write-CrewFileAtomic $script:CodexUsageFile $liveText
+  Save-ClaudeUsage 41 $null 27 $null 'desktop app'
+  $manual = Get-ClaudeUsage
+  $logEvent = ($usageText -split '\r?\n' | Where-Object { $_ -match '"used_percent"' } | Select-Object -Last 1) | ConvertFrom-Json -DateKind String
+  $logEvent.timestamp = [datetime]::UtcNow.AddSeconds(1).ToString('o')
+  [IO.File]::AppendAllText($usageLog, "`n$($logEvent | ConvertTo-Json -Compress -Depth 20)`n")
+  Check 'newer Claude manual and Codex log readings beat live readings' ($manual.source -eq 'manual' -and $manual.fiveHour -eq 41 -and (Get-CodexUsage).source -eq 'log')
+
+  $env:STUB_USAGE = 'offline'
+  $null = & $refreshScript
+  $failed = Read-CrewUsageFile $script:UsageRefreshFile
+  $waitMinutes = ([datetime]$failed.codex.retryAt - [datetime]$failed.codex.at).TotalMinutes
+  $null = & $refreshScript
+  Check 'failure retains the live reading and enforces the first retry delay' (
+    (Read-CrewUsageFile $script:CodexUsageFile).fiveHour -eq 39 -and (Read-CrewUsageFile $script:ClaudeUsageFile).fiveHour -eq 33 -and
+    $failed.codex.error -match 'not signed in' -and $waitMinutes -eq 3 -and (Read-CrewUsageFile $script:UsageRefreshFile).codex.at -ceq $failed.codex.at)
+
+  [IO.File]::Delete($script:UsageRefreshFile)
+  $env:STUB_USAGE = 'paid'
+  $null = & $refreshScript
+  $paused = (Read-CrewUsageFile $script:UsageRefreshFile).claude
+  Check 'a paid Claude response leaves the reading untouched and pauses for 24 hours' (
+    (Read-CrewUsageFile $script:ClaudeUsageFile).fiveHour -eq 33 -and ([datetime]$paused.retryAt - [datetime]$paused.at).TotalHours -eq 24)
+  [IO.File]::Delete($script:UsageRefreshFile)
+  $usageLock = Enter-CrewLock -Name 'usage-refresh' -TimeoutMs 0
+  try {
+    $lockTimer = [Diagnostics.Stopwatch]::StartNew()
+    $null = & $refreshScript
+    Check 'a second usage refresh exits immediately without replacing state' (
+      $lockTimer.ElapsedMilliseconds -lt 1000 -and (Test-CrewUsageRefreshing) -and -not (Test-Path -LiteralPath $script:UsageRefreshFile))
+  } finally { Exit-CrewLock $usageLock }
+} finally {
+  Remove-Item Env:STUB_USAGE -ErrorAction SilentlyContinue
+  [IO.File]::WriteAllText($usageLog, $usageText)
+  foreach ($file in $script:UsageRefreshFile, $script:CodexUsageFile, $script:ClaudeUsageFile, $script:CodexLimitFile, (Join-Path $crew 'locks' 'usage-manual.json')) { [IO.File]::Delete($file) }
+}
 }
 
 . Invoke-TestSection -SectionName 'usage' -SectionBody {
@@ -898,6 +961,8 @@ $oldEnd = (Get-Date).AddDays(-10).ToString('s')
 $recentEnd = (Get-Date).AddDays(-1).ToString('s')
 foreach ($record in @(
   @{ id = 'prune-old'; status = 'done'; ended = $oldEnd },
+  @{ id = 'prune-journal'; status = 'done'; ended = $oldEnd },
+  @{ id = 'prune-undo'; status = 'done'; ended = $oldEnd },
   @{ id = 'prune-recent'; status = 'failed'; ended = $recentEnd },
   @{ id = 'prune-queued'; status = 'queued'; ended = $oldEnd },
   @{ id = 'prune-starting'; status = 'starting'; ended = $oldEnd },
@@ -905,6 +970,7 @@ foreach ($record in @(
 )) {
   $run = Join-Path $RunsDir $record.id
   New-Item -ItemType Directory -Path $run | Out-Null
+  if ($record.id -in 'prune-journal', 'prune-undo') { $null = [IO.Directory]::CreateDirectory((Join-Path $run ($record.id.Replace('prune-', 'apply-')))) }
   $record | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $run 'job.json')
 }
 $jobsScript = Join-Path $crew 'codex-jobs.ps1'
@@ -916,6 +982,8 @@ $writeData | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $writeRecord
 $preview = pwsh -NoProfile -File $jobsScript -Prune -OlderThanDays 7 -DryRun 2>&1 | Out-String
 Check 'prune dry run lists both old jobs without deleting them' ($LASTEXITCODE -eq 0 -and $preview -match 'Would prune 2 job\(s\)' -and (Test-Path (Join-Path $RunsDir 'prune-old')) -and (Test-Path $writeJob.worktree)) $preview
 $pruned = pwsh -NoProfile -File $jobsScript -Prune -OlderThanDays 7 2>&1 | Out-String
+Check 'prune skips both kinds of saved patch records' ($pruned -match 'skip prune-undo:.*apply-undo' -and $pruned -match 'skip prune-journal:.*apply-journal' -and
+  [IO.Directory]::Exists((Join-Path $RunsDir 'prune-undo' 'apply-undo')) -and [IO.Directory]::Exists((Join-Path $RunsDir 'prune-journal' 'apply-journal')))
 Check 'prune removes the old finished job' ($LASTEXITCODE -eq 0 -and $pruned -match 'Pruned 2 job\(s\); [1-9]\d* bytes freed' -and -not (Test-Path (Join-Path $RunsDir 'prune-old'))) $pruned
 Check 'prune removes the old write job and its worktree and branch' (-not (Test-Path $writeJob.dir) -and (git -C $repo worktree list | Measure-Object).Count -eq 1 -and -not (git -C $repo branch --list $writeJob.branch)) $pruned
 foreach ($id in 'prune-recent', 'prune-queued', 'prune-starting', 'prune-running') {
@@ -983,7 +1051,7 @@ try {
   $registryPath = Join-Path $script:CrewDir 'projects.json'
   Copy-Item -LiteralPath $configFile -Destination (Join-Path $script:CrewDir 'crew.json')
   [IO.File]::WriteAllText($registryPath, '{broken')
-  $model = Get-CrewProjectModel $projectJobs
+  $model = Get-CrewProjectModel $projectJobs -Register
   $projectId = $model.jobs['project-1']
   Check 'corrupt project registry is backed up and rebuilt' (@(Get-ChildItem -LiteralPath $script:CrewDir -Filter 'projects.json.bak-*').Count -eq 1 -and (Get-Content -LiteralPath $registryPath -Raw | ConvertFrom-Json).version -eq 1)
   Check 'a project with malformed settings files still loads' (($model.projects | Where-Object id -eq $model.jobs['project-3']).name -eq 'Demo')
@@ -997,7 +1065,7 @@ try {
   try { $null = Get-CrewProjectModel $projectJobs -UpdateId $projectId -Overrides @{ dependsOn = @($projectId) } } catch [ArgumentException] { $rejected = $true }
   Check 'project overrides trim text, reset to defaults, and reject invalid dependencies' ($edited.name -ceq 'Edited' -and $edited.pinned -and $reset.name -ceq $reset.defaults.name -and 'name' -notin $reset.overridden -and $rejected)
   $now = [DateTimeOffset]::Now; $stamp = $now.ToUnixTimeMilliseconds()
-  $firstModel = Get-CrewProjectModel @($projectJobs + $firstCloneJob)
+  $firstModel = Get-CrewProjectModel @($projectJobs + $firstCloneJob) -Register
   $clonePath = (Resolve-Path -LiteralPath $reuse).Path
   if ((Split-Path -Parent $clonePath) -ne (Resolve-Path -LiteralPath $work).Path) { throw 'Test clone is outside the work folder.' }
   Move-Item -LiteralPath $clonePath -Destination (Join-Path $work 'first-clone-retired')
@@ -1005,7 +1073,7 @@ try {
   git -C $reuse config remote.origin.url 'https://example.invalid:8443/Team/Second.git'
   $secondRun = pwsh -NoProfile -File $task -Name 'second clone identity' -Repo $reuse -Mode read -Tier bulk -NoLocal -BriefFile (Join-Path $env:HOME 'brief.md') 2>&1 | Out-String
   $previewJob = Read-CrewJobs | Where-Object name -eq 'second clone identity'
-  $reused = Get-CrewProjectModel @($projectJobs + $firstCloneJob + $previewJob)
+  $reused = Get-CrewProjectModel @($projectJobs + $firstCloneJob + $previewJob) -Register
   $firstProject = if ($firstCloneJob.id) { $firstModel.jobs[$firstCloneJob.id] }
   $secondProject = if ($previewJob.id) { $reused.jobs[$previewJob.id] }
   Check 'reusing a clone path keeps both projects and their own jobs' (
@@ -1016,7 +1084,7 @@ try {
     -not ($reused.projects | Where-Object id -eq $firstProject).locations[0].exists -and ($reused.projects | Where-Object id -eq $secondProject).locations[0].exists) ($firstRun + $secondRun)
   $recentId = $now.AddDays(-2).ToString('MMdd-HHmmss') + '-f001'
   $olderId = $now.AddDays(-45).ToString('MMdd-HHmmss') + '-f002'
-  $null = Get-CrewProjectModel @($projectJobs + @(@{ id = $recentId; repo = $originA }, @{ id = $olderId; repo = $originA })) $now
+  $null = Get-CrewProjectModel @($projectJobs + @(@{ id = $recentId; repo = $originA }, @{ id = $olderId; repo = $originA })) $now -Register
   $script:CrewDashboardAnalyticsCache['test'] = @{}
   $prunedModel = Get-CrewProjectModel $projectJobs $now
   Check 'pruned job mappings survive retention and expire with the analytics cache' ($prunedModel.jobs[$recentId] -eq $projectId -and -not $prunedModel.jobs.Contains($olderId) -and -not $script:CrewDashboardAnalyticsCache.ContainsKey('test'))
@@ -1066,6 +1134,16 @@ $stateTimer = [Diagnostics.Stopwatch]::StartNew()
 $dashboardState = Get-CrewDashboardState
 Write-Output "dashboard state built in $($stateTimer.ElapsedMilliseconds) ms"
 Check 'dashboard reads jobs, usage and mode directly' ($dashboardState.jobs.Count -gt 0 -and $dashboardState.usage.claude.fiveHour -eq 64 -and [bool]$dashboardState.mode)
+$oldDashboardUsage = Get-CrewDashboardUsage -Usage @{ asOf = (Get-Date).AddMinutes(-48); source = 'log' } -Attempt @{ error = 'Codex is not signed in.' }
+Check 'dashboard state exposes reading age, source and stale metadata' (
+  $dashboardState.usage.claude.source -eq 'status-line' -and $dashboardState.usage.claude.asOfTs -gt 0 -and
+  $null -ne $dashboardState.usage.claude.ageMinutes -and $oldDashboardUsage.stale -and $oldDashboardUsage.ageMinutes -eq 48 -and
+  $oldDashboardUsage.error -eq 'Codex is not signed in.' -and $dashboardState.usageRefreshing -is [bool])
+$oldUsage = @{ claude = @{ stale = $true; fiveHour = 99 }; codex = @{ stale = $true; fiveHour = 100 } }
+$usageAlertParams = @{ Jobs = @(); Projects = @(); Usage = $oldUsage; Mode = @{ codexOut = $true }; Config = $cfg; Samples = @{}; Now = [DateTimeOffset]::Now }
+Check 'stale allowance raises no usage alerts' ('usage' -notin @(Get-CrewAlert @usageAlertParams).kind)
+$oldUsage.codex.limitedUntil = (Get-Date).AddHours(1)
+Check 'an active Codex marker still raises a usage alert with a stale reading' ('usage' -in @(Get-CrewAlert @usageAlertParams).kind)
 Check 'dashboard detects stale running jobs and preserves queued jobs' (
   ($dashboardState.jobs | Where-Object { $_.id -eq 'prune-running' }).status -eq 'lost' -and
   ($dashboardState.jobs | Where-Object { $_.id -eq 'prune-queued' }).status -eq 'queued')
@@ -1073,6 +1151,74 @@ Check 'dashboard flags finished write jobs with a patch for review' (
   [bool]($dashboardState.jobs | Where-Object { $_.name -eq 'guard worktree' -and $_.needsReview }) -and
   -not ($dashboardState.jobs | Where-Object { $_.name -eq 'read test' -and $_.needsReview }))
 $dashboardJob = $dashboardState.jobs | Where-Object { $_.name -eq 'read test' } | Select-Object -First 1
+$originalRunsDir = $script:RunsDir
+$originalCrewDir = $script:CrewDir
+$originalDashboardCache = $script:DashboardCache
+$boardRoot = Join-Path $crew 'board-test'
+try {
+  $script:CrewDir = $boardRoot
+  $script:RunsDir = Join-Path $boardRoot 'runs'
+  $null = [IO.Directory]::CreateDirectory($script:RunsDir)
+  Copy-Item -LiteralPath (Join-Path $crew 'crew.json') -Destination (Join-Path $boardRoot 'crew.json')
+  $boardNow = [DateTimeOffset]::Now
+  $boardStamp = $boardNow.ToUnixTimeMilliseconds()
+  for ($index = 0; $index -lt 200; $index++) {
+    $jobKey = '0000-000000-{0:x4}' -f $index
+    $dir = Join-Path $script:RunsDir $jobKey
+    $null = [IO.Directory]::CreateDirectory($dir)
+    $record = @{ id = $jobKey; name = "Crew board task $index"; provider = 'codex'; tier = 'standard'; mode = 'read'; status = 'done';
+      started = $boardNow.AddMinutes(-10).ToString('o'); ended = $boardNow.AddMinutes(-8).ToString('o'); durationSec = 120 }
+    if ($index -lt 3) {
+      $record.status = @('running', 'starting', 'running')[$index]; $record.runnerPid = if ($index -lt 2) { $PID } else { 0 }
+      $record.ended = $null; $record.durationSec = $null
+      if ($index -eq 1) { $record.provider = 'ollama'; $record.tier = 'local' }
+    } elseif ($index -lt 7) {
+      $record.status = 'queued'; $record.started = $null; $record.ended = $null; $record.durationSec = $null
+      $record.queuedAt = $boardNow.AddMinutes(-$index).ToString('o')
+      $record.reason = @('job another is already editing this folder.', '1 Codex jobs are already running (limit 1).',
+        'Codex hit its usage limit (reset: 01:10); requeued', '1 Codex jobs are already running (limit 1).')[$index - 3]
+    }
+    Write-CrewFileAtomic -Path (Join-Path $dir 'job.json') -Text ($record | ConvertTo-Json -Compress)
+  }
+  $null = [IO.Directory]::CreateDirectory((Join-Path $boardRoot 'telemetry'))
+  $phaseFile = Join-Path $boardRoot "telemetry/events-$($boardNow.UtcDateTime.ToString('yyyyMMdd')).jsonl"
+  $phaseLines = foreach ($phase in @(@{ ts = $boardStamp - 2000; name = 'routing' }, @{ ts = $boardStamp - 1000; name = 'prompt_build' })) {
+    @{ ts = $phase.ts; name = $phase.name; type = 'phase.end'; jobId = '0000-000000-0000' } | ConvertTo-Json -Compress
+  }
+  Write-CrewFileAtomic -Path $phaseFile -Text ($phaseLines -join "`n")
+  $null = Get-CrewDashboardState
+  $boardTimer = [Diagnostics.Stopwatch]::StartNew()
+  $board = Get-CrewDashboardState
+  $boardTimer.Stop()
+  Write-Output "dashboard state with 200 jobs built in $($boardTimer.ElapsedMilliseconds) ms"
+  Check 'dashboard state projects 200 jobs in under 300 ms' ($board.jobs.Count -eq 200 -and $boardTimer.Elapsed.TotalMilliseconds -lt 300)
+  $lane = $board.crew[0]; $localLane = $board.crew[1]
+  Check 'crew lanes use configured slots and only include live active jobs' (
+    $lane.provider -eq 'codex' -and $lane.slots -eq $board.limits.maxConcurrent -and ($lane.running -join ',') -eq '0000-000000-0000' -and -not $lane.starting.Count -and
+    $localLane.provider -eq 'ollama' -and $localLane.slots -eq $board.limits.maxLocalConcurrent -and ($localLane.starting -join ',') -eq '0000-000000-0001')
+  $byJob = @{}; foreach ($job in $board.jobs) { $byJob[$job.id] = $job }
+  Check 'crew shows the step after the latest phase end and falls back when no phase is known' (
+    $byJob['0000-000000-0000'].phase -eq 'worktree_create' -and $byJob['0000-000000-0000'].phaseStartedTs -eq $boardStamp - 1000 -and
+    $byJob['0000-000000-0001'].phase -eq 'worker_run' -and $null -eq $byJob['0000-000000-0001'].phaseStartedTs)
+  $slotJob = $byJob['0000-000000-0006']; $resetJob = $byJob['0000-000000-0005']; $repoJob = $byJob['0000-000000-0003']
+  $boardMode = @{ codexOut = $false; mode = 'normal'; codexResets = $boardNow.AddHours(1).ToUnixTimeMilliseconds() }
+  $queueLanes = @(Get-CrewDashboardLane -Jobs $board.jobs -Typical $board.typicalMs -Limits @{ maxConcurrent = 1; maxLocalConcurrent = 1 } -Mode $boardMode -NowTs $boardStamp -LocalUp $true)
+  Check 'crew queue follows dispatch order, with provider-relative positions' (
+    ($queueLanes[0].queued -join ',') -eq '0000-000000-0006,0000-000000-0005,0000-000000-0004,0000-000000-0003' -and
+    $slotJob.queuePosition -eq 1 -and $resetJob.queuePosition -eq 2 -and $repoJob.queuePosition -eq 4)
+  Check 'crew queue explains a slot, a Codex reset, and a repository lock' (
+    $slotJob.waitingFor -eq 'slot' -and $resetJob.waitingFor -eq 'codex-reset' -and $repoJob.waitingFor -eq 'repository')
+  $validEstimates = (
+    $slotJob.expectedStartTs -eq $boardStamp + 60000 -and $byJob['0000-000000-0004'].expectedStartTs -eq $boardStamp + 180000 -and
+    $resetJob.expectedStartTs -eq $boardNow.AddHours(1).ToUnixTimeMilliseconds() -and $null -eq $repoJob.expectedStartTs)
+  $boardMode.codexResets = $boardStamp - 1
+  $null = Get-CrewDashboardLane -Jobs $board.jobs -Typical $board.typicalMs -Limits $board.limits -Mode $boardMode -NowTs $boardStamp -LocalUp $true
+  Check 'crew start estimates use the reset or slot timing and never point into the past' ($validEstimates -and $null -eq $resetJob.expectedStartTs)
+} finally {
+  $script:RunsDir = $originalRunsDir
+  $script:CrewDir = $originalCrewDir
+  $script:DashboardCache = $originalDashboardCache
+}
 $portFinder = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
 try {
   $portFinder.Start()
@@ -1090,13 +1236,14 @@ $analyticsStart = [DateTimeOffset]::UtcNow.AddDays(-2)
 $analyticsTs = $analyticsStart.ToUnixTimeMilliseconds()
 $analyticsDay = $analyticsStart.ToString('yyyyMMdd')
 $analyticsId = $analyticsStart.ToLocalTime().ToString('MMdd-HHmmss') + '-f003'
-$prunedProject = (Get-CrewProjectModel @(@{ id = $analyticsId; repo = $originA })).jobs[$analyticsId]
+$prunedProject = (Get-CrewProjectModel @(@{ id = $analyticsId; repo = $originA }) -Register).jobs[$analyticsId]
 $analyticsModel = 'fixture-dashboard-model'
 $analyticsEvents = @(
   @{ ts = $analyticsTs; jobId = $analyticsId; type = 'job.started'; tier = 'hard'; provider = 'codex'; model = $analyticsModel },
   @{ ts = $analyticsTs + 500; jobId = $analyticsId; type = 'phase.end'; name = 'worker_run'; durationMs = 500 },
   @{ ts = $analyticsTs + 1000; jobId = $analyticsId; type = 'job.ended'; category = 'research'; totalMs = 1000;
-    queueWaitMs = 125; tokensPerSec = 20; brief = $marker; resultText = $marker; name = $marker },
+    status = 'done'; queueWaitMs = 125; tokensPerSec = 20; tokens = 10; filesChanged = 2; brief = $marker; resultText = $marker; name = $marker },
+  @{ ts = $analyticsTs + 2000; jobId = $analyticsId; type = 'job.reviewed'; result = 'accepted-with-fixes' },
   @{ ts = $analyticsTs; jobId = "$analyticsId-slow"; type = 'job.started'; tier = 'hard'; provider = 'codex'; model = $analyticsModel },
   @{ ts = $analyticsTs + 1000; jobId = "$analyticsId-slow"; type = 'job.ended'; totalMs = 1000; queueWaitMs = 40000 }
 )
@@ -1108,6 +1255,13 @@ foreach ($stream in @{ events = $analyticsEvents; system = $analyticsSystem; net
   $lines = $stream.Value | ForEach-Object { $_ | ConvertTo-Json -Compress -Depth 5 }
   [IO.File]::AppendAllLines((Join-Path $telemetryDir "$($stream.Key)-$analyticsDay.jsonl"), [string[]]$lines)
 }
+Check 'applying patches is off unless crew.json turns it on' (-not (Test-CrewApplyEnabled (Read-CrewConfig)) -and (Test-CrewApplyEnabled ([pscustomobject]@{ controlRoom = @{ applyPatches = $true } })))
+$applyConfig = Get-Content -LiteralPath (Join-Path $crew 'crew.json') -Raw | ConvertFrom-Json -AsHashtable
+$applyConfig['controlRoom'] = @{ applyPatches = $true }
+Write-CrewFileAtomic (Join-Path $crew 'crew.json') ($applyConfig | ConvertTo-Json -Depth 20)
+$systemConfig = $env:GIT_CONFIG_SYSTEM
+$env:GIT_CONFIG_SYSTEM = Join-Path $work 'review-system.gitconfig'
+[IO.File]::WriteAllText($env:GIT_CONFIG_SYSTEM, '')
 $server = Start-Process @dashboardProcess
 try {
   $httpState = $null
@@ -1136,9 +1290,14 @@ try {
     Check 'a foreign Host cannot read dashboard state' ($foreignHost.StatusCode -in 400, 403, 404) "$($foreignHost.StatusCode)"
     Check 'dashboard serves a strict content security policy' (($html.Headers['Content-Security-Policy'] -join '') -ceq "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'")
     $unlisted = Invoke-WebRequest -Uri "$dashboardUrl/app/unknown.js" -SkipHttpErrorCheck @dashboardWeb
-    Check 'dashboard rejects unlisted assets' ($unlisted.StatusCode -eq 404)
+    $modules = 'view-running.js', 'running.js', 'telemetry.js' | ForEach-Object { (Invoke-WebRequest -Uri "$dashboardUrl/app/$_" -SkipHttpErrorCheck @dashboardWeb).StatusCode }
+    Check 'dashboard rejects unlisted assets and serves the running and telemetry modules' ($unlisted.StatusCode -eq 404 -and ($modules -ne 200).Count -eq 0) "$modules"
     $postUri = "$dashboardUrl/api/alerts/dismiss"
     $appHeaders = @{ 'X-Crew-App' = '1'; Origin = $dashboardUrl }
+    $refreshUri = "$dashboardUrl/api/usage/refresh"
+    $refreshDenied = Invoke-WebRequest -Uri $refreshUri -Method Post -ContentType application/json -Headers @{ Origin = $dashboardUrl } -Body '{}' -SkipHttpErrorCheck @dashboardWeb
+    $refreshReply = Invoke-RestMethod -Uri $refreshUri -Method Post -ContentType application/json -Headers $appHeaders -Body '{}' @dashboardWeb
+    Check 'usage refresh requires the app header and returns started for authorized posts' ($refreshDenied.StatusCode -eq 403 -and $refreshReply.started -is [bool])
     $noHeader = Invoke-WebRequest -Uri $postUri -Method Post -ContentType application/json -Headers @{ Origin = $dashboardUrl } -Body '{}' -SkipHttpErrorCheck @dashboardWeb
     $foreign = Invoke-WebRequest -Uri $postUri -Method Post -ContentType application/json -Headers @{ 'X-Crew-App' = '1'; Origin = 'http://other.invalid' } -Body '{}' -SkipHttpErrorCheck @dashboardWeb
     $wrongType = Invoke-WebRequest -Uri $postUri -Method Post -ContentType text/plain -Headers $appHeaders -Body '{}' -SkipHttpErrorCheck @dashboardWeb
@@ -1184,7 +1343,7 @@ try {
     Check 'job API redacts before clipping and drops a partial tail line' ($preview.brief.Length -eq 20000 -and $preview.brief -match 'TOKEN=' -and $preview.brief -notmatch 'starts-before-boundary|cccccccc' -and $preview.log.StartsWith('before preview') -and $preview.log.Length -le 20000)
     $analyticsResponse = Invoke-WebRequest -Uri "$dashboardUrl/api/analytics?since=7d" @dashboardWeb
     $analytics = ConvertFrom-Json -InputObject $analyticsResponse.Content -AsHashtable
-    $keys = 'since', 'generatedTs', 'project', 'daily', 'durations', 'phases', 'queueWait', 'tokensPerSec', 'system', 'jobMarkers', 'network', 'bandwidth', 'slowJobs', 'scorecard'
+    $keys = 'since', 'generatedTs', 'project', 'daily', 'durations', 'phases', 'queueWait', 'tokensPerSec', 'system', 'jobMarkers', 'network', 'bandwidth', 'slowJobs', 'scorecard', 'members', 'reviews'
     Check 'dashboard analytics serves the complete JSON shape without caching or private text' (
       $analyticsResponse.StatusCode -eq 200 -and $analyticsResponse.Headers['Content-Type'] -match '^application/json' -and
       $analyticsResponse.Headers['Cache-Control'] -contains 'no-store' -and $analytics.Keys.Count -eq $keys.Count -and
@@ -1213,7 +1372,12 @@ try {
     Check 'project analytics exclude jobs outside the project but retain computer data' ($scoped.project -eq $dashboardJob.projectId -and $analyticsId -notin $scoped.jobMarkers.jobId -and 'dashboard.invalid' -in $scoped.network.host)
     $events = Invoke-RestMethod -Uri "$dashboardUrl/api/events?since=7d&project=$prunedProject&job=$analyticsId&limit=1" @dashboardWeb
     $prunedAnalytics = Invoke-RestMethod -Uri "$dashboardUrl/api/analytics?since=7d&project=$prunedProject" @dashboardWeb
-    Check 'events and analytics retain the project for a pruned run' ($events.total -eq 3 -and $events.truncated -and $events.events.Count -eq 1 -and $events.events[0].projectId -eq $prunedProject -and $events.events[0].type -eq 'job.ended' -and $analyticsId -in $prunedAnalytics.jobMarkers.jobId)
+    Check 'events and analytics retain the project for a pruned run' ($events.total -eq 4 -and $events.truncated -and $events.events.Count -eq 1 -and $events.events[0].projectId -eq $prunedProject -and $events.events[0].type -eq 'job.reviewed' -and $analyticsId -in $prunedAnalytics.jobMarkers.jobId)
+    $prunedMember = $prunedAnalytics.members | Where-Object model -eq $analyticsModel
+    Check 'crew figures count a pruned run once and only in its project' ($prunedMember.tasks -eq 1 -and $prunedMember.done -eq 1 -and
+      $prunedMember.tokens -eq 10 -and $prunedMember.workMs -eq 1000 -and $prunedMember.filesChanged -eq 2 -and $analyticsModel -notin $scoped.members.model)
+    Check 'crew reviews follow the project and verdict time' ($prunedAnalytics.reviews.acceptedWithFixes -eq 1 -and
+      $scoped.reviews.acceptedWithFixes -eq 0 -and $short.reviews.acceptedWithFixes -eq 0)
     foreach ($badSince in 'bogus', '0h', '91d', '2161h') {
       $badAnalytics = Invoke-WebRequest -Uri "$dashboardUrl/api/analytics?since=$badSince" -SkipHttpErrorCheck @dashboardWeb
       Check "dashboard analytics rejects since=$badSince" ($badAnalytics.StatusCode -eq 400 -and $badAnalytics.Content -eq 'Bad since')
@@ -1222,11 +1386,218 @@ try {
     Check 'dashboard analytics returns 403 for a rejected Host header' ($badAnalyticsHost.StatusCode -eq 403) "$($badAnalyticsHost.StatusCode)"
     $foreignAnalytics = Invoke-WebRequest -Uri "$dashboardUrl/api/analytics?since=7d" -Headers @{ Host = "other.invalid:$dashboardPort" } -SkipHttpErrorCheck @dashboardWeb
     Check 'a foreign Host cannot read dashboard analytics' ($foreignAnalytics.StatusCode -in 400, 403, 404) "$($foreignAnalytics.StatusCode)"
+
+    $reviewRepo = Join-Path $work 'dashboard-review'; $null = New-Item -ItemType Directory -Path $reviewRepo
+    git -C $reviewRepo init -q -b main
+    $reviewRepo = [IO.Path]::GetFullPath((& git -C $reviewRepo rev-parse --show-toplevel)) # Git resolves linked temp folders, as the runner records them.
+    git -C $reviewRepo config core.autocrlf false
+    git -C $reviewRepo config user.name 'Crew test'
+    git -C $reviewRepo config user.email 'crew@example.invalid'
+    git -C $reviewRepo remote add origin https://example.invalid/crew/review.git
+    foreach ($name in 'first.txt', 'second.txt', 'unrelated.txt') { [IO.File]::WriteAllText((Join-Path $reviewRepo $name), "before`n") }
+    git -C $reviewRepo add -- first.txt second.txt unrelated.txt
+    git -C $reviewRepo commit -q -m base
+    $reviewId = '1201-010101-acde'; $reviewFolder = Join-Path $script:RunsDir $reviewId
+    $null = New-Item -ItemType Directory -Path $reviewFolder
+    $reviewRecordPath = Join-Path $reviewFolder 'job.json'; $reviewPatchPath = Join-Path $reviewFolder 'changes.patch'
+    $reviewRecord = @{ id = $reviewId; name = 'HTTP review'; status = 'done'; mode = 'write'; gitTop = $reviewRepo; repo = $reviewRepo;
+      sourceBranch = 'main'; projectKey = Get-CrewProjectKey $reviewRepo; baseCommit = (& git -C $reviewRepo rev-parse HEAD); patch = 'ignored-path'; extra = 'keep me' }
+    Write-CrewFileAtomic $reviewRecordPath ($reviewRecord | ConvertTo-Json)
+    $null = Get-CrewProjectModel @($reviewRecord) -Register
+    $reviewPatch = (@('first.txt', 'second.txt') | ForEach-Object { "diff --git a/$_ b/$_`n--- a/$_`n+++ b/$_`n@@ -1 +1 @@`n-before`n+after`n" }) -join ''
+    Write-CrewFileAtomic $reviewPatchPath $reviewPatch
+    $reviewUri = "$dashboardUrl/api/jobs/$reviewId"
+    function Get-TestReviewCheck {
+      $hash = Get-CrewReviewHash ([IO.File]::ReadAllBytes($reviewPatchPath))
+      Invoke-RestMethod -Uri "$reviewUri/apply?patchHash=$hash" @dashboardWeb
+    }
+    function Invoke-TestReviewPost([string]$Route, $Body, [string]$Confirmation) {
+      $headers = $appHeaders.Clone()
+      if ($Route -eq 'apply' -and -not $PSBoundParameters.ContainsKey('Confirmation')) { $Confirmation = (Get-TestReviewCheck).confirmation }
+      if ($Confirmation) { $headers['X-Crew-Review'] = $Confirmation }
+      $reply = Invoke-WebRequest -Uri "$reviewUri/$Route" -Method Post -ContentType application/json -Headers $headers -Body ($Body | ConvertTo-Json -Compress) -SkipHttpErrorCheck @dashboardWeb
+      return @{ status = [int]$reply.StatusCode; view = ($reply.Content | ConvertFrom-Json -AsHashtable) }
+    }
+    $forbiddenReview = Invoke-WebRequest -Uri "$reviewUri/verdict" -Method Post -ContentType application/json -Headers @{ Origin = $dashboardUrl } -Body '{}' -SkipHttpErrorCheck @dashboardWeb
+    $forbiddenApply = Invoke-WebRequest -Uri "$reviewUri/apply" -Method Post -ContentType application/json -Headers @{ Origin = $dashboardUrl } -Body '{}' -SkipHttpErrorCheck @dashboardWeb
+    Check 'verdict and apply POSTs reject a missing app header' ($forbiddenReview.StatusCode -eq 403 -and $forbiddenApply.StatusCode -eq 403)
+    $reviewed = Invoke-TestReviewPost verdict @{ result = 'accepted'; reason = 'Reviewed locally'; testsPassed = $true }
+    $savedReview = Get-Content -LiteralPath $reviewRecordPath -Raw | ConvertFrom-Json
+    Check 'HTTP verdict returns the updated job and preserves other fields' ($reviewed.status -eq 200 -and $reviewed.view.job.verdict.testsPassed -and
+      $savedReview.extra -eq 'keep me' -and $savedReview.verdict.reason -eq 'Reviewed locally' -and $savedReview.verdict.ts -gt 0)
+    $badResult = Invoke-TestReviewPost verdict @{ result = 'maybe' }; $badType = Invoke-TestReviewPost verdict @{ result = 'rejected'; testsPassed = 'false' }
+    $reviewRecord.status = 'running'; Write-CrewFileAtomic $reviewRecordPath ($reviewRecord | ConvertTo-Json)
+    $activeReview = Invoke-TestReviewPost verdict @{ result = 'accepted' }
+    Write-CrewFileAtomic $reviewRecordPath ($savedReview | ConvertTo-Json)
+    Check 'HTTP verdict rejects invalid values and unfinished jobs' ($badResult.status -eq 400 -and $badType.status -eq 400 -and $activeReview.status -eq 409)
+    $readyPatch = Get-TestReviewCheck
+    Check 'patch check returns hash, branch and line counts from the fixed path' ($readyPatch.state -eq 'ready' -and $readyPatch.patchHash -match '^[0-9a-f]{64}$' -and
+      $readyPatch.branch -eq 'crew/http-review-acde' -and $readyPatch.baseCommit -eq $reviewRecord.baseCommit -and $readyPatch.sourceBranch -eq 'main' -and $readyPatch.files.Count -eq 2 -and ($readyPatch.files.added | Measure-Object -Sum).Sum -eq 2)
+    $applyRequest = @{ action = 'branch'; patchHash = $readyPatch.patchHash }
+    $unseen = Invoke-RestMethod -Uri "$reviewUri/apply" @dashboardWeb
+    Check 'a check without a preview hash cannot authorize apply' ($unseen.state -eq 'blocked' -and 'preview-changed' -in $unseen.blockers.code -and -not $unseen.confirmation)
+    $noProbes = & {
+      $seen = [Collections.Generic.List[string]]::new()
+      function Get-CrewLocalProjectState([string]$Path) { $seen.Add($Path); return 'repo-missing' }
+      $forged = $reviewRecord.Clone(); $forged.gitTop = Join-Path $work 'not-registered'
+      $null = Get-CrewProjectModel @($forged)
+      $invalid = Get-CrewReviewRepository $forged
+      $forged.gitTop = $reviewRepo; $forged.projectKey = 'path:wrong'
+      $null = Get-CrewProjectModel @($forged)
+      $wrongKey = Get-CrewReviewRepository $forged
+      $invalid -eq 'repo-changed' -and $wrongKey -eq 'repo-changed' -and -not $seen.Count
+    }
+    Check 'unregistered locations and mismatched project keys never probe the repository' ($noProbes -and -not (Test-CrewLocalProjectPath '//remote/repo') -and -not (Test-CrewLocalProjectPath 'relative'))
+    if ($IsWindows) {
+      Check 'device paths, UNC and reserved Windows names are rejected' (-not (@('\\?\C:\work', '\\.\C:\work', '\\server\share', 'C:\work\NUL.txt', 'C:\work\COM1 .txt') | Where-Object { Test-CrewLocalProjectPath $_ }))
+    }
+    $preview = Invoke-RestMethod -Uri "$dashboardUrl/api/job?id=$reviewId" @dashboardWeb
+    Check 'the detail preview hash identifies the same UTF-8 bytes' ($preview.patch -ceq $reviewPatch -and -not $preview.patchTruncated -and $preview.patchHash -ceq $readyPatch.patchHash)
+    $secondTicket = (Get-TestReviewCheck).confirmation
+    $missing = Invoke-TestReviewPost apply $applyRequest -Confirmation ''
+    $stale = Invoke-TestReviewPost apply $applyRequest -Confirmation $secondTicket
+    Check 'tokens are random and a later repository action invalidates earlier checks' ($missing.status -eq 409 -and $stale.status -eq 409 -and $readyPatch.confirmation -and $secondTicket -cne $readyPatch.confirmation)
+    $expired = & {
+      $ticket = (Get-CrewReviewCheck (Get-CrewReviewRecord $reviewId) -PreviewHash $applyRequest.patchHash).view.confirmation
+      $script:CrewReviewTokens[$ticket].expires = [Environment]::TickCount64 - 1
+      Invoke-CrewReviewAction $reviewId 'branch' -Hash $readyPatch.patchHash -Confirmation $ticket
+    }
+    Check 'expired tokens cannot authorize a write' ($expired.status -eq 409 -and $expired.view.blockers.message -match 'expired')
+    $longPatch = $reviewPatch + (' ' * 200001)
+    Write-CrewFileAtomic $reviewPatchPath $longPatch
+    $longPreview = Invoke-RestMethod -Uri "$dashboardUrl/api/job?id=$reviewId" @dashboardWeb
+    $largeCheck = Get-TestReviewCheck
+    Check 'shortened previews cannot authorize a branch' ($longPreview.patchTruncated -and -not $longPreview.patchHash -and 'too-large' -in $largeCheck.blockers.code -and -not $largeCheck.confirmation)
+    Write-CrewFileAtomic $reviewPatchPath ($reviewPatch.Replace('+after', '+different'))
+    $mismatch = Invoke-RestMethod -Uri "$reviewUri/apply?patchHash=$($preview.patchHash)" @dashboardWeb
+    Check 'a changed preview cannot authorize a branch' ('preview-changed' -in $mismatch.blockers.code -and -not $mismatch.confirmation)
+    Write-CrewFileAtomic $reviewPatchPath ($reviewPatch.Replace('-before', '-missing'))
+    Check 'a patch that does not fit the base is blocked' ('does-not-fit' -in (Get-TestReviewCheck).blockers.code)
+    $hiddenLine = '-Authorization: Basic ' + 'fixture'
+    Write-CrewFileAtomic $reviewPatchPath ($reviewPatch.Replace('-before', $hiddenLine))
+    $hiddenPreview = Invoke-RestMethod -Uri "$dashboardUrl/api/job?id=$reviewId" @dashboardWeb
+    $hiddenCheck = Get-TestReviewCheck
+    Check 'redacted patch lines cannot authorize a branch' (-not $hiddenPreview.patchHash -and $hiddenCheck.state -eq 'blocked' -and $hiddenCheck.blockers.message -contains 'This patch contains text that is hidden for safety; review and apply it yourself.')
+    Write-CrewFileAtomic $reviewPatchPath ($reviewPatch.Replace('+after', ('+token = "' + 'fixture-not-a-real-secret"')))
+    $secretCheck = Get-TestReviewCheck
+    Check 'fresh secret scan blocks branch creation' ('secret' -in $secretCheck.blockers.code -and (Invoke-TestReviewPost apply @{ action = 'branch'; patchHash = $secretCheck.patchHash }).status -eq 409)
+    Write-CrewFileAtomic $reviewPatchPath $reviewPatch
+    $savedRecord = Get-Content -LiteralPath $reviewRecordPath -Raw | ConvertFrom-Json -AsHashtable
+    $changedRecord = $savedRecord.Clone(); $changedRecord.blockedSecrets = @('fixture')
+    Write-CrewFileAtomic $reviewRecordPath ($changedRecord | ConvertTo-Json)
+    Check 'recorded blocked secrets prevent branch creation' ('secret' -in (Get-TestReviewCheck).blockers.code)
+    $changedRecord = $savedRecord.Clone(); $changedRecord.baseCommit = '0' * 40
+    Write-CrewFileAtomic $reviewRecordPath ($changedRecord | ConvertTo-Json)
+    Check 'a missing base commit is blocked' ('base-missing' -in (Get-TestReviewCheck).blockers.code)
+    Write-CrewFileAtomic $reviewRecordPath ($savedRecord | ConvertTo-Json)
+    $filtersDisabled = & {
+      function Invoke-CrewReviewGitProcess($Folder, $Arguments, $Patch, $IndexPath, [switch]$PrivateWorktree) {
+        if ($Arguments[0] -ceq 'config') { return @{ code = 0; text = "filter.one.clean`0filter.two.required`0" } }
+        return @{ code = 0; text = ($Arguments -join ' ') }
+      }
+      $probe = Invoke-CrewReviewGit $reviewRepo @('status')
+      $probe.text -match 'filter.one.process= .*filter.one.clean= .*filter.one.smudge= .*filter.one.required=false' -and
+        $probe.text -match 'filter.two.process= .*filter.two.clean= .*filter.two.smudge= .*filter.two.required=false'
+    }
+    Check 'configured filter drivers are disabled on Git calls' $filtersDisabled
+    $manyPaths = (1..301 | ForEach-Object { "diff --git a/file$_ b/file$_`n--- a/file$_`n+++ b/file$_`n@@ -1 +1 @@`n-before`n+after`n" }) -join ''
+    $tooMany = try { $null = Read-CrewReviewPatch ([Text.Encoding]::UTF8.GetBytes($manyPaths)); $false } catch [IO.InvalidDataException] { $true }
+    $tooLarge = & {
+      function Invoke-CrewReviewGit($Folder, $Arguments, $Patch, $IndexPath) { @{ code = 0; text = "100644 blob $('a' * 40) 33554432`tfirst.txt`0" } }
+      try { Assert-CrewReviewBase @{ job = $savedRecord } @{ bytes = [byte[]]@(1); paths = @('first.txt') }; $false } catch [IO.InvalidDataException] { $true }
+    }
+    $tooSlow = & {
+      $reviewDeadline = [Environment]::TickCount64 - 1
+      try { $null = Get-CrewReviewTime; $false } catch [TimeoutException] { $reviewDeadline -lt [Environment]::TickCount64 }
+    }
+    Check 'file, content and time budgets refuse excess work' ($tooMany -and $tooLarge -and $tooSlow)
+    foreach ($unsafe in @(
+      @{ label = 'parent traversal'; patch = $reviewPatch.Replace('first.txt', '../first.txt') },
+      @{ label = 'Git metadata'; patch = $reviewPatch.Replace('first.txt', '.git/config') },
+      @{ label = 'symlink mode'; patch = "diff --git a/link b/link`nnew file mode 120000`n--- /dev/null`n+++ b/link`n@@ -0,0 +1 @@`n+first.txt`n" })) {
+      Write-CrewFileAtomic $reviewPatchPath $unsafe.patch
+      $unsafeCheck = Get-TestReviewCheck
+      Check "branch check and POST block $($unsafe.label)" ($unsafeCheck.state -eq 'blocked' -and 'does-not-fit' -in $unsafeCheck.blockers.code -and
+        (Invoke-TestReviewPost apply @{ action = 'branch'; patchHash = $unsafeCheck.patchHash }).status -eq 409)
+    }
+    Write-CrewFileAtomic $reviewPatchPath $reviewPatch
+    $branchRef = "refs/heads/$($readyPatch.branch)"
+    git -C $reviewRepo update-ref $branchRef $savedRecord.baseCommit
+    Check 'an existing branch name is blocked' ('branch-exists' -in (Get-TestReviewCheck).blockers.code)
+    git -C $reviewRepo update-ref -d $branchRef $savedRecord.baseCommit
+    [IO.File]::WriteAllText((Join-Path $reviewRepo 'first.txt'), "staged edit`n")
+    git -C $reviewRepo add -- first.txt
+    [IO.File]::WriteAllText((Join-Path $reviewRepo 'second.txt'), "unstaged edit`n")
+    [IO.File]::WriteAllText((Join-Path $reviewRepo 'untracked.txt'), "untracked edit`n")
+    $nestedFolder = [IO.Directory]::CreateDirectory((Join-Path $reviewRepo 'untracked-folder'))
+    [IO.File]::WriteAllText((Join-Path $nestedFolder.FullName 'nested.txt'), "nested edit`n")
+    function Get-TestReviewSnapshot {
+      $paths = @(Get-ChildItem -LiteralPath $reviewRepo -Force | Where-Object Name -cne '.git' | ForEach-Object {
+        $_
+        if ($_.PSIsContainer) { Get-ChildItem -LiteralPath $_.FullName -Force -Recurse }
+      } | Sort-Object FullName | ForEach-Object {
+        if ($_.PSIsContainer) { "directory:$($_.FullName)" } else { "$($_.FullName):$((Get-FileHash -LiteralPath $_.FullName).Hash)" }
+      })
+      $paths += (Get-FileHash -LiteralPath (Join-Path $reviewRepo '.git/index')).Hash
+      $paths += (Get-FileHash -LiteralPath (Join-Path $reviewRepo '.git/HEAD')).Hash
+      $paths += (& git -C $reviewRepo rev-parse HEAD)
+      $paths -join '|'
+    }
+    $before = Get-TestReviewSnapshot
+    git -C $reviewRepo config commit.gpgsign true
+    git -C $reviewRepo config gpg.format openpgp
+    git -C $reviewRepo config gpg.program (Join-Path $reviewFolder 'missing-signer')
+    try { $unsigned = Invoke-TestReviewPost apply $applyRequest } finally {
+      git -C $reviewRepo config --unset commit.gpgsign
+      git -C $reviewRepo config --unset gpg.format
+      git -C $reviewRepo config --unset gpg.program
+    }
+    Check 'a signing failure leaves no branch or private worktree' ($unsigned.status -eq 409 -and $unsigned.view.blockers.message -contains 'Git could not sign the commit; create the branch yourself' -and
+      -not (Test-Path -LiteralPath (Join-Path $reviewFolder 'branch-wt')) -and -not (& git -C $reviewRepo branch --list $readyPatch.branch))
+    $created = Invoke-TestReviewPost apply $applyRequest
+    $createdRecord = Get-Content -LiteralPath $reviewRecordPath -Raw | ConvertFrom-Json -AsHashtable
+    Check 'branch creation commits the patch on the base and removes its worktree' ($created.status -eq 200 -and $created.view.state -eq 'branched' -and
+      $createdRecord.branched.commit -eq (& git -C $reviewRepo rev-parse $branchRef) -and $createdRecord.branched.patchHash -eq $applyRequest.patchHash -and
+      (& git -C $reviewRepo rev-parse "$branchRef^") -eq $savedRecord.baseCommit -and (& git -C $reviewRepo show "${branchRef}:first.txt") -eq 'after' -and
+      (& git -C $reviewRepo log -1 --format=%s $branchRef) -eq "HTTP review (crew $reviewId)" -and -not (Test-Path -LiteralPath (Join-Path $reviewFolder 'branch-wt')))
+    Check 'creating a branch leaves working files, index and HEAD identical' ((Get-TestReviewSnapshot) -ceq $before)
+    $deleteRequest = @{ action = 'delete-branch'; patchHash = $applyRequest.patchHash }
+    $inUseFolder = Join-Path $reviewFolder 'in-use-wt'
+    git -C $reviewRepo worktree add $inUseFolder $readyPatch.branch
+    try {
+      $inUse = Get-TestReviewCheck
+      Check 'a checked-out branch cannot be deleted' ($inUse.state -eq 'branched' -and -not $inUse.canDelete -and -not $inUse.confirmation)
+    } finally { git -C $reviewRepo worktree remove --force $inUseFolder }
+    $deleteTicket = (Get-TestReviewCheck).confirmation
+    git -C $reviewRepo update-ref $branchRef $savedRecord.baseCommit $createdRecord.branched.commit
+    $moved = Invoke-TestReviewPost apply $deleteRequest -Confirmation $deleteTicket
+    Check 'a moved branch is not deleted' ($moved.status -eq 409 -and (& git -C $reviewRepo rev-parse $branchRef) -eq $savedRecord.baseCommit)
+    git -C $reviewRepo update-ref $branchRef $createdRecord.branched.commit $savedRecord.baseCommit
+    $deleted = Invoke-TestReviewPost apply $deleteRequest
+    $deletedRecord = Get-Content -LiteralPath $reviewRecordPath -Raw | ConvertFrom-Json -AsHashtable
+    Check 'deletion removes only the recorded branch and records the action' ($deleted.status -eq 200 -and $deleted.view.state -eq 'ready' -and
+      -not $deletedRecord.branched -and $deletedRecord.branchDeleted.commit -eq $createdRecord.branched.commit -and -not (& git -C $reviewRepo branch --list $readyPatch.branch))
+    Check 'deleting a branch leaves working files, index and HEAD identical' ((Get-TestReviewSnapshot) -ceq $before)
+    $null = [IO.Directory]::CreateDirectory((Join-Path $reviewFolder 'apply-journal'))
+    $legacy = Invoke-RestMethod -Uri "$dashboardUrl/api/job?id=$reviewId" @dashboardWeb
+    Check 'legacy saved files are reported and untouched' ($legacy.savedFiles -contains "An earlier version left saved files in $(Join-Path $reviewFolder 'apply-journal'); nothing will be done with them." -and
+      (Test-Path -LiteralPath (Join-Path $reviewFolder 'apply-journal')) -and 'saved-files' -in (Get-TestReviewCheck).blockers.code)
+    $applyConfig.controlRoom.applyPatches = $false
+    Write-CrewFileAtomic (Join-Path $crew 'crew.json') ($applyConfig | ConvertTo-Json -Depth 20)
+    try {
+      $offGet = Invoke-WebRequest -Uri "$reviewUri/apply" -SkipHttpErrorCheck @dashboardWeb
+      $offPost = Invoke-TestReviewPost apply $applyRequest -Confirmation ''
+      Check 'disabled branch routes return 403' ($offGet.StatusCode -eq 403 -and $offPost.status -eq 403)
+    } finally {
+      $applyConfig.controlRoom.applyPatches = $true
+      Write-CrewFileAtomic (Join-Path $crew 'crew.json') ($applyConfig | ConvertTo-Json -Depth 20)
+    }
   }
 } catch {
   Check 'dashboard HTTP checks complete' $false $_.Exception.Message
 } finally {
   if (-not $server.HasExited) { $server.Kill(); $server.WaitForExit() }
+  $env:GIT_CONFIG_SYSTEM = $systemConfig
   $server.Dispose()
 }
 $takenPort = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -1327,6 +1698,24 @@ foreach ($id in $expectedCauses.Keys) {
 }
 . (Join-Path $crew 'crew-analyze-lib.ps1')
 $fixtureRows = @(Get-CrewAnalyticsJob @(Read-CrewAnalyticsStream 'events'))
+$memberRecords = @(
+  @{ id = 'crew-old'; model = 'cloud'; tier = 'hard'; status = 'done'; started = 1200; ended = 2000; durationSec = 0.8; tokens = 100; verdict = @{ result = 'accepted' } },
+  @{ id = 'crew-timeout'; provider = 'ollama'; model = 'local'; tier = 'local'; status = 'timeout'; started = 1200; ended = 2200; durationSec = 1; tokens = 25 },
+  @{ id = 'crew-failed'; provider = 'ollama'; model = 'local'; tier = 'local'; status = 'failed'; started = 1200; ended = 1800; durationSec = 0.6; tokens = 15 },
+  @{ id = 'crew-lost'; provider = 'ollama'; model = 'local'; tier = 'local'; status = 'running'; started = 1500 },
+  @{ id = 'crew-running'; provider = 'ollama'; model = 'local'; tier = 'local'; status = 'running'; started = 2500; runnerPid = [Environment]::ProcessId },
+  @{ id = 'crew-queued'; provider = 'ollama'; model = 'local'; tier = 'local'; status = 'queued'; queuedAt = 1500 }
+)
+$memberRows = @(Get-CrewAnalyticsJob @() $memberRecords)
+$figures = @(Get-CrewMemberFigure -Jobs $memberRows -Records $memberRecords -Cutoff 1000 -Now 3000)
+$cloudFigure = $figures | Where-Object { $_.provider -eq 'codex' -and $_.tier -eq 'hard' }
+$localFigure = $figures | Where-Object { $_.provider -eq 'ollama' -and $_.tier -eq 'local' }
+Check 'crew members group by provider, model and tier and default old jobs to Codex' ($figures.Count -eq 2 -and
+  $cloudFigure.model -eq 'cloud' -and $cloudFigure.tasks -eq 1 -and $cloudFigure.accepted -eq 1 -and $localFigure.model -eq 'local')
+Check 'crew members group failed, timed-out and stale running jobs and include active jobs' ($localFigure.tasks -eq 5 -and
+  $localFigure.failed -eq 3 -and $localFigure.running -eq 1 -and $localFigure.queued -eq 1)
+Check 'crew members sum tokens and work time and report typical time' ($cloudFigure.tokens -eq 100 -and $cloudFigure.workMs -eq 800 -and
+  $localFigure.tokens -eq 40 -and $localFigure.workMs -eq 2100 -and $localFigure.medianMs -eq 600)
 Check 'summary reports timing and requeue rate' ($summary.tiers.review.median -eq 1000 -and $summary.tiers.review.p90 -gt 1000 -and $summary.requeueRate -gt 0)
 Check 'only queues after a start count as requeues' (-not ($fixtureRows | Where-Object id -eq 'fixture-queue').requeued -and
   ($fixtureRows | Where-Object id -eq 'fixture-lock').requeued)
@@ -1458,12 +1847,58 @@ Check 'scorecard avoidance uses the pruned job to route a local job to Codex bul
 
 }
 
+. Invoke-TestSection -SectionName 'cancel queued jobs' -SectionBody {
+. (Join-Path $crew 'crew-dashboard.ps1')
+$now = [DateTimeOffset]::UtcNow
+$stamp = $now.ToUnixTimeMilliseconds()
+foreach ($state in 'queued', 'running', 'done') {
+  $id = "cancel-test-$state"
+  $folder = Join-Path $RunsDir $id
+  $null = New-Item -ItemType Directory -Path $folder
+  $record = @{ id = $id; status = $state; queuedAt = $now.AddMinutes(-1).ToString('o') }
+  Write-CrewFileAtomic -Path (Join-Path $folder 'job.json') -Text ($record | ConvertTo-Json)
+}
+$env:CREW_TELEMETRY = '1'
+try {
+  $out = pwsh -NoProfile -File $cli cancel cancel-test-que 2>&1 | Out-String
+  $exitCode = $LASTEXITCODE
+  $cancelled = Read-CrewJobs | Where-Object id -eq 'cancel-test-queued'
+  $cancelEvent = Read-CrewAnalyticsStream 'events' | Where-Object { $_.jobId -eq $cancelled.id -and $_.type -eq 'job.cancelled' }
+  Check 'cancel marks a queued job cancelled and records the event' ($exitCode -eq 0 -and $cancelled.status -eq 'cancelled' -and
+    $cancelled.ended -and $cancelled.reason -ceq 'Cancelled by the user' -and $cancelEvent.status -eq 'cancelled') $out
+  foreach ($state in 'running', 'done') {
+    $out = pwsh -NoProfile -File $cli cancel "cancel-test-$state" 2>&1 | Out-String
+    $exitCode = $LASTEXITCODE
+    $unchanged = Read-CrewJobs | Where-Object id -eq "cancel-test-$state"
+    Check "cancel refuses a $state job" ($exitCode -eq 4 -and $out -match 'not queued' -and $unchanged.status -eq $state) $out
+  }
+  $out = pwsh -NoProfile -File $cli cancel cancel-test-missing 2>&1 | Out-String
+  Check 'cancel rejects an unknown ID' ($LASTEXITCODE -eq 4 -and $out -match 'No job ID') $out
+} finally { $env:CREW_TELEMETRY = '0' }
+
+$starting = [pscustomobject]@{ id = 'cancel-test-starting'; status = 'starting'; started = $now.AddSeconds(-5).ToString('o'); runnerPid = [Environment]::ProcessId }
+$project = @{ id = 'cancel-test-project' }
+$projected = ConvertTo-CrewDashboardJob -Record $starting -ProjectId $project.id -Now $now
+Check 'dashboard preserves the starting state of a live job' ($projected.status -eq 'starting' -and $projected.durationSec -eq 5)
+$now = [DateTimeOffset]::UtcNow
+$row = ConvertTo-CrewDashboardJob -Record $cancelled -ProjectId $project.id -Now $now
+$alerts = @(Get-CrewAlert -Jobs @($row) -Projects @($project) -Usage @{} -Mode @{} -Config (Read-CrewConfig) -Samples @{} -Now $now)
+$health = Get-CrewProjectHealth -Project $project -Jobs @($row) -Alerts $alerts -MonthAgo ($stamp - 30 * 86400000L)
+Check 'a cancelled job does not raise an alert or hurt project health' ($alerts.Count -eq 0 -and $health.health -eq 'healthy')
+$memberJobs = @(Get-CrewAnalyticsJob -Events @($cancelEvent) -Records @($cancelled))
+$figures = @(Get-CrewMemberFigure -Jobs $memberJobs -Records @($cancelled) -Cutoff $stamp -Now $now.ToUnixTimeMilliseconds())
+Check 'crew figures count cancellation separately from failures' ($figures.Count -eq 1 -and $figures[0].tasks -eq 1 -and $figures[0].cancelled -eq 1 -and $figures[0].failed -eq 0)
+}
+
 . Invoke-TestSection -SectionName 'uninstall' -SectionBody {
 $un = pwsh -NoProfile -File (Join-Path $Pkg 'uninstall.ps1') -RemoveFiles 2>&1 | Out-String
 Check 'uninstall removes rules and files' (((Get-Content (Join-Path $claudeDir 'CLAUDE.md') -Raw) -notmatch 'codex-crew:start') -and -not (Test-Path $crew)) $un
 if ($IsWindows) { Check 'uninstall removes the installed crew command' (-not (Test-Path -LiteralPath $shim)) $un }
 
 }
+
+$appTests = node --test (Join-Path (Split-Path $PSScriptRoot) 'tests/app.test.mjs') 2>&1 | Out-String
+Check 'Control Room running-task and refresh logic tests pass' ($LASTEXITCODE -eq 0) $appTests
 
 Write-Output "CHECKS: $checksRun of $expectedChecks"
 if ($checksRun -ne $expectedChecks) {

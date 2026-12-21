@@ -118,7 +118,9 @@ To see how much of each plan you have used and when the allowance renews, run:
 crew status
 ```
 
-Look for `Claude`, `Codex`, `Mode`, and `Queue`. A question mark means the number is not known yet. If Claude's numbers are missing or old in the desktop app, ask Claude to read and save its usage card.
+Look for `Claude`, `Codex`, `Mode`, and `Queue`. Both plans refresh automatically, and each reading shows its age. A question mark means the number is not known yet. If Claude's reading is still old or missing, ask Claude to read its desktop usage card (`get_usage`) and save it with `crew usage -SetClaude5h` as a fallback.
+
+The Control Room's System page shows each reading's source and any refresh error. Use **Refresh now** there or in Settings to request a fresh reading. Readings over 15 minutes old are marked old and do not raise usage alerts, though an active Codex limit still does.
 
 ## See why work is slow and what local models are good at
 
@@ -156,8 +158,15 @@ Read and write jobs receive the configured commands and notes in their prompts; 
 
 Run `crew app`, or open **Crew Control Room** from the Windows Start menu. It starts a small local server in the background if none is running and opens the app in its own window. If port 4777 is already in use, add `-Port 4780`. Stop it with `crew app -Stop`. `crew dashboard` still runs the server in the current terminal.
 
+The **Crew board** on Home and Tasks shows worker slots, the current step and elapsed time, and why each queued task is waiting. Typical times are comparisons, not progress percentages or deadlines. Select a task to open its panel, or select Claude's review count to see tasks awaiting a verdict. **Just finished** shows up to five outcomes from the past ten minutes. After at least two minutes away, a dismissible summary shows what changed. The top bar says **Live** when polling succeeds and **Not connected** when it fails.
+
 - **Simple or Advanced:** the switch is at the top right. It keeps your page, project and open task.
+- **Create a branch:** enable `"controlRoom": { "applyPatches": true }` in crew.json to offer branch creation from a finished write task in either mode. Review the complete patch, then confirm the repository, base commit, branch and files. The changes are committed to a new branch. Your working folder is not touched. Review the copyable `git log`, `git diff` and `git merge` commands yourself; Advanced also shows the commit hash. Delete the branch from the panel only while it has not moved and is not checked out. If the app cannot verify the complete patch or base, create the branch yourself.
 - **Projects:** pick one at the top of the sidebar, or stay in **All projects**. Inside a project, everything you see belongs to it, and the app takes on its colour.
+- **Tasks:** pick Today, 7 days, 30 days, or All time next to the heading. Starting, Running and Waiting tasks stay visible in every range. All time shows all tasks available to the page; crew figures cover the last 90 days.
+- **Model and effort:** the badge uses plain labels in Simple mode; hover for the recorded values, or switch to Advanced for the exact model and effort and sortable columns. Select an Advanced task ID to copy the full ID.
+- **Filter tasks:** open Worker, Model or Effort for values and counts in the current project scope and range. Select a crew card or a row's model badge for a shortcut. Remove a filter with its × or use **Clear filters**. Advanced also has Tier, Category and Session filters.
+- **Cancel waiting work:** run `crew cancel <id>` with the job ID or a unique prefix. Only Waiting (queued) jobs can be cancelled. The task moves to Finished with a neutral Cancelled status and no failure alert.
 - **Project details:** open a project and choose **Edit details**. Empty overrides fall back to what the repository says. To share defaults with a team, add a `project` block to `.crew.json`:
 
 ```json
@@ -216,7 +225,7 @@ The mode tells Claude who should do the work. The percentages below are defaults
 |---|---|
 | Codex is not signed in | Repeat the sign-in and sign-in check in setup step 2. |
 | `pwsh` is missing | Reinstall PowerShell 7.5 or newer, then open a new window and try the version check in step 1. Windows PowerShell 5.1 is not enough. |
-| The status line is missing | The crew status line only appears in terminal sessions. In the desktop app, ask Claude to check its usage card or run the usage command above. The installer also keeps any other status line you already set. |
+| The status line is missing | The crew status line only appears in terminal sessions. Use `crew status` or the Control Room's System page to see usage. The installer keeps any other status line you already set. |
 | A job stays queued | Check the usage and jobs board first. If Codex has reset and a slot is free, read the dispatcher log with the command below. |
 | A desktop resume stalls at its first permission prompt | Scheduled tasks start in the default permission mode. Pick Auto (or your preferred mode) in the app's mode menu before creating new tasks so they keep that mode, or edit the scheduled task's mode in the app. If the mode can't be set, have Claude tell you the reset time instead of scheduling a resume. |
 | Claude can't register the Windows heartbeat with `schtasks` | Run `pwsh -NoProfile -File ./install.ps1 -Heartbeat` from the repo yourself, or run `crew doctor -Fix` in your terminal. |

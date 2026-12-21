@@ -1,17 +1,7 @@
-import { alertRow, block, chip, empty, facts, pill } from './components.js';
-import { byHealth, dayLabel, duration, finite, h, jobDuration, jobGroup, jobName, jobTime, list, num, pct, projectName, quantile, ratio, timestamp, tokens, when, worker } from './lib.js';
+import { alertRow, block, chip, crewBoard, empty, facts, pill } from './components.js';
+import { byHealth, dayLabel, duration, finite, h, jobGroup, jobName, jobTime, list, num, pct, projectName, quantile, ratio, timestamp, tokens, when, worker } from './lib.js';
 import { projectCard, projectTable, projectSummary, dependencies } from './view-projects.js';
 import { dailyChart } from './view-insights.js';
-
-function runningItem(job, ctx) {
-  const elapsed = jobDuration(job) ?? (finite(job.startTs) ? Math.max(0, Date.now() - job.startTs) : null);
-  const typical = ctx.state.typicalMs?.[job.tier];
-  return h('article', { class: 'running-item', 'data-key': job.id }, h('div', { class: 'section-heading' },
-    h('a', { href: ctx.taskHref(job.id) }, jobName(job)), !ctx.projectId && chip(ctx.byId.get(job.projectId), ctx.projectHref(job.projectId, 'home'))),
-  h('div', { class: 'item-meta' }, pill('running'), worker(job.provider), elapsed != null && h('span', { class: 'muted' }, `${duration(elapsed)} elapsed`)),
-  finite(typical) && typical > 0 && h('small', {}, elapsed > typical ? 'Taking longer than usual' : `Usually about ${duration(typical)}`),
-  finite(typical) && typical > 0 && finite(elapsed) && h('progress', { max: typical, value: Math.min(typical, elapsed), 'aria-label': 'Elapsed time compared with typical duration', 'aria-valuetext': `${duration(elapsed)} elapsed; usually about ${duration(typical)}` }));
-}
 
 function recent(ctx) {
   const groups = new Map();
@@ -54,11 +44,11 @@ export function viewHome(ctx) {
     ctx.advanced && block('Tasks per day', h('div', { class: 'panel' }, dailyChart(list(ctx.analytics?.daily), 7))),
     alerts.length > 0 && block('Needs you', h('div', { class: 'panel rows' }, alerts.slice(0, 5).map(alert => alertRow(alert, ctx))),
       h('a', { href: ctx.href(ctx.projectId, 'alerts') }, alerts.length > 5 ? `See all ${num(alerts.length)}` : 'Open alerts')),
-    running.length > 0 && block('Running now', h('div', { class: 'grid' }, running.map(job => runningItem(job, ctx)))),
     !ctx.projectId && block('Projects', projects.length ? ctx.advanced ? projectTable(projects, ctx) : h('div', { class: 'grid' }, projects.map(project => projectCard(project, ctx)))
       : empty('No active projects', 'Start a task in a repository to add it here.'), h('a', { href: ctx.href(null, 'projects', { archived: '1' }) }, 'Browse including archived')),
     ...(ctx.project ? dependencies(ctx.project, ctx) : [])].filter(Boolean);
   return [ctx.project && projectSummary(ctx.project, ctx),
     h(ctx.project ? 'p' : 'h1', { class: 'headline', 'aria-live': 'polite', 'data-key': 'headline' }, headline),
+    crewBoard(ctx),
     h('div', { class: main.length ? 'home' : null, 'data-key': 'home' }, main.length > 0 && h('div', { class: 'home-main' }, main), block('Recent activity', recent(ctx)))];
 }

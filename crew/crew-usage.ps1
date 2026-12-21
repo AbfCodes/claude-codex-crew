@@ -50,6 +50,17 @@ if ($CloseHandoffs) {
 
 $claude = Get-ClaudeUsage
 $codex = Get-CodexUsage
+$oldReading = @($claude, $codex) | Where-Object { -not $_.asOf -or (Get-CrewUsageAge $_.asOf) -gt 5 }
+if ($oldReading) {
+  $wait = [Diagnostics.Stopwatch]::StartNew()
+  $refreshPid = Start-CrewUsageRefresh
+  do {
+    if (-not (Test-CrewUsageRefreshing) -and (-not $refreshPid -or -not (Get-Process -Id $refreshPid -ErrorAction SilentlyContinue))) { break }
+    Start-Sleep -Milliseconds 50
+  } while ($wait.ElapsedMilliseconds -lt 7950)
+  $claude = Get-ClaudeUsage; $codex = Get-CodexUsage
+}
+$refresh = Read-CrewUsageFile $script:UsageRefreshFile
 $m = Get-CrewMode $claude $codex $cfg
 $jobs = @(Read-CrewJobs)
 $running = @($jobs | Where-Object { $_.provider -ne 'ollama' -and (Test-JobAlive $_) }).Count
@@ -61,17 +72,17 @@ $localModels = foreach ($tier in $cfg.tiers.PSObject.Properties.Value | Where-Ob
   "$($tier.model) $availability"
 }
 if ($queued -and -not (Test-CrewDispatcherRunning)) { $null = Start-CrewDispatcher }
-$staleClaude = (-not $claude.asOf) -or (((Get-Date) - [datetime]$claude.asOf).TotalMinutes -gt 30)
+$staleClaude = (-not $claude.asOf) -or ((Get-CrewUsageAge $claude.asOf) -gt 15)
 
 Write-Output ("Claude  5 h {0,-4} resets {1,-9}  {2} resets {3,-9}  [{4}{5}]" -f (Format-Pct $claude.fiveHour), (Format-At -When $claude.fiveHourResets),
-  (Format-CrewWeek $claude $m.claudePace), (Format-At -When $claude.weeklyResets), $(if ($claude.source) { $claude.source } else { 'no reading yet' }),
-  $(if ($claude.asOf) { ', ' + (Format-At -When $claude.asOf -ClockOnly) } else { '' }))
-Write-Output ("Codex   5 h {0,-4} resets {1,-9}  {2} resets {3,-9}  [Codex log{4}]" -f (Format-Pct $codex.fiveHour), (Format-At -When $codex.fiveHourResets),
-  (Format-CrewWeek $codex $m.codexPace), (Format-At -When $codex.weeklyResets), $(if ($codex.asOf) { ', ' + (Format-At -When $codex.asOf -ClockOnly) } else { '' }))
+  (Format-CrewWeek $claude $m.claudePace), (Format-At -When $claude.weeklyResets), $(if ($claude.source) { "$($claude.source), " }), (Format-CrewUsageAge $claude.asOf))
+Write-Output ("Codex   5 h {0,-4} resets {1,-9}  {2} resets {3,-9}  [{4}{5}]" -f (Format-Pct $codex.fiveHour), (Format-At -When $codex.fiveHourResets),
+  (Format-CrewWeek $codex $m.codexPace), (Format-At -When $codex.weeklyResets), $(if ($codex.source) { "$($codex.source), " }), (Format-CrewUsageAge $codex.asOf))
 if ($codex.limitMarker -and ($null -eq $codex.fiveHour -or $null -eq $codex.weekly)) {
   Write-Output "Codex limit marker: $($codex.limitMarker.reason); until $(Format-At -When $codex.limitMarker.until)."
 }
-if ($staleClaude) { Write-Output 'Note: Claude''s reading is missing or older than 30 minutes. In the desktop app, read the usage card (get_usage) and save it with -SetClaude5h.' }
+foreach ($plan in 'claude', 'codex') { if ($refresh.$plan.error) { Write-Output "Note: $($refresh.$plan.error)" } }
+if ($staleClaude) { Write-Output 'Note: Claude''s reading is missing or old. In the desktop app, use get_usage and -SetClaude5h as a fallback.' }
 Write-Output "Local   Ollama $localState; $(if ($localModels) { $localModels -join ', ' } else { 'no local tiers configured' })"
 Write-Output "Mode:    $($m.mode)"
 Write-Output "Advice:  Prefer local models for suitable work, then Codex. Claude plans and reviews. $($m.advice)"
